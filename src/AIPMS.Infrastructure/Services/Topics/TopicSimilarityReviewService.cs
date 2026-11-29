@@ -30,28 +30,41 @@ internal sealed class TopicSimilarityReviewService(AipmsDbContext db, ICurrentUs
     {
         var scope = await Authorize(input, ct);
         var repository = new TopicRepository(db);
+        // Compare against real submitted/active/completed projects (current + prior semesters) and prior-semester published topics only;
+        // exclude unclaimed published topics in the student's current semester.
         var deterministic = await repository.CheckSimilarityAsync(scope.OrganizationId, scope.DepartmentId,
-            input.Title, input.Keywords, input.Domain, 3, scope.TopicId, scope.ProjectId, ct);
-        var periods = await db.ProjectPeriods.AsNoTracking()
-            .Where(p => p.AcademicSemester.OrganizationId == scope.OrganizationId && p.PeriodType == "REGISTRATION")
+            input.Title, input.Keywords, input.Domain, 3, scope.TopicId, scope.ProjectId, ct,
+            excludeTopicSemesterId: scope.SemesterId);
+        var priorPeriods = await db.ProjectPeriods.AsNoTracking()
+            .Where(p => p.AcademicSemester.OrganizationId == scope.OrganizationId
+                && p.PeriodType == "REGISTRATION"
+                && p.AcademicSemesterId != scope.SemesterId)
             .OrderByDescending(p => p.StartAt).ThenByDescending(p => p.Id)
             .Select(p => new { p.Id, p.AcademicSemesterId }).Take(3).ToArrayAsync(ct);
-        var periodIds = periods.Select(p => p.Id).ToArray();
-        var semesterIds = periods.Select(p => p.AcademicSemesterId).Distinct().ToArray();
-        if (semesterIds.Length == 0)
+        var priorPeriodIds = priorPeriods.Select(p => p.Id).ToArray();
+        var semesterIds = new[] { scope.SemesterId }
+            .Concat(priorPeriods.Select(p => p.AcademicSemesterId))
+            .Distinct()
+            .Take(3)
+            .ToArray();
+        if (priorPeriodIds.Length == 0)
         {
-            semesterIds = await db.AcademicSemesters.AsNoTracking()
-                .Where(s => s.OrganizationId == scope.OrganizationId)
+            var fallbackPriorSemesters = await db.AcademicSemesters.AsNoTracking()
+                .Where(s => s.OrganizationId == scope.OrganizationId && s.Id != scope.SemesterId)
                 .OrderByDescending(s => s.StartDate).ThenByDescending(s => s.Id)
-                .Select(s => s.Id).Take(3).ToArrayAsync(ct);
-            if (!semesterIds.Contains(scope.SemesterId))
-                semesterIds = [scope.SemesterId, .. semesterIds.Take(2)];
-            periodIds = await db.ProjectPeriods.AsNoTracking()
-                .Where(p => semesterIds.Contains(p.AcademicSemesterId))
-                .Select(p => p.Id).ToArrayAsync(ct);
+                .Select(s => s.Id).Take(2).ToArrayAsync(ct);
+            semesterIds = [scope.SemesterId, .. fallbackPriorSemesters];
+            if (fallbackPriorSemesters.Length > 0)
+            {
+                priorPeriodIds = await db.ProjectPeriods.AsNoTracking()
+                    .Where(p => fallbackPriorSemesters.Contains(p.AcademicSemesterId))
+                    .Select(p => p.Id).ToArrayAsync(ct);
+            }
         }
         var topics = db.Set<ProjectTopic>().AsNoTracking().Where(t => t.Status == "PUBLISHED"
-            && periodIds.Contains(t.ProjectPeriodId) && t.LeadDepartmentId == scope.DepartmentId
+            && priorPeriodIds.Contains(t.ProjectPeriodId)
+            && t.Period.AcademicSemesterId != scope.SemesterId
+            && t.LeadDepartmentId == scope.DepartmentId
             && (!scope.TopicId.HasValue || t.Id != scope.TopicId.Value));
         var projects = db.Projects.AsNoTracking().Where(p => p.Team.AcademicSemester.OrganizationId == scope.OrganizationId
             && semesterIds.Contains(p.Team.AcademicSemesterId)

@@ -19,7 +19,7 @@ public interface ITopicRepository
     Task<T> InTransactionAsync<T>(Func<Task<T>> action, CancellationToken ct);
     Task<TopicSimilarityResultDto> CheckSimilarityAsync(long organizationId, long? leadDepartmentId, string? title,
         IReadOnlyList<string>? keywords, string? domain, int periodWindow, long? excludeTopicId, long? excludeProjectId, CancellationToken ct,
-        IReadOnlyCollection<long>? departmentIds = null) =>
+        IReadOnlyCollection<long>? departmentIds = null, long? excludeTopicSemesterId = null) =>
         Task.FromResult(new TopicSimilarityResultDto(null, []));
 }
 

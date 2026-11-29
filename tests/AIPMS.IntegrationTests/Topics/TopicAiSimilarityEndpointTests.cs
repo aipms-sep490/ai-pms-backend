@@ -21,8 +21,8 @@ public sealed class TopicAiSimilarityEndpointTests(TopicDatabaseFixture database
     [Fact]
     public async Task Leadership_revoked_during_model_call_cannot_receive_result()
     {
-        var s = await database.Seed(); var team = await Team(s);
-        await using (var db = database.CreateContext()) { db.Add(Topic(s, "Commerce catalogue", "Public text")); await db.SaveChangesAsync(); }
+        var s = await database.Seed(); var team = await Team(s); var priorPeriod = await PriorPeriod(s);
+        await using (var db = database.CreateContext()) { db.Add(Topic(s, "Commerce catalogue", "Public text", periodId: priorPeriod)); await db.SaveChangesAsync(); }
         var provider = new CaptureProvider(async () =>
         {
             await using var db = database.CreateContext();
@@ -68,14 +68,15 @@ public sealed class TopicAiSimilarityEndpointTests(TopicDatabaseFixture database
     [Fact]
     public async Task Pre_draft_review_uses_scoped_catalogue_and_private_projects_metadata_only_with_truthful_fallback()
     {
-        var s = await database.Seed(); var team = await Team(s);
-        var other = await database.Seed();
+        var s = await database.Seed(); var team = await Team(s); var priorPeriod = await PriorPeriod(s);
+        var other = await database.Seed(); var otherPriorPeriod = await PriorPeriod(other);
         await using (var db = database.CreateContext())
         {
-            db.AddRange(Topic(s, "Visible commerce catalogue", "PUBLIC_CATALOGUE_EVIDENCE"),
-                Topic(s, "Hidden draft", "SECRET_DRAFT", "DRAFT"),
-                Topic(s, "Other department", "SECRET_OTHER_DEPARTMENT", department: s.OtherDepartment),
-                Topic(other, "Other organization", "SECRET_OTHER_ORGANIZATION"));
+            db.AddRange(Topic(s, "Visible commerce catalogue", "PUBLIC_CATALOGUE_EVIDENCE", periodId: priorPeriod),
+                Topic(s, "Unclaimed current semester topic", "SECRET_CURRENT_SEMESTER_TOPIC", periodId: s.Period),
+                Topic(s, "Hidden draft", "SECRET_DRAFT", "DRAFT", periodId: priorPeriod),
+                Topic(s, "Other department", "SECRET_OTHER_DEPARTMENT", department: s.OtherDepartment, periodId: priorPeriod),
+                Topic(other, "Other organization", "SECRET_OTHER_ORGANIZATION", periodId: otherPriorPeriod));
             var privateTeam = new M.Team { AcademicSemesterId = s.Semester, Code = Guid.NewGuid().ToString("N"),
                 Name = "Other team", Status = "FORMING", CreatedBy = s.Users.Student,
                 CreatedAt = TopicDatabaseFixture.Now, UpdatedAt = TopicDatabaseFixture.Now };
@@ -126,10 +127,10 @@ public sealed class TopicAiSimilarityEndpointTests(TopicDatabaseFixture database
     [Fact]
     public async Task Grounded_provider_response_is_returned_as_completed_advisory_match()
     {
-        var s = await database.Seed(); var team = await Team(s);
+        var s = await database.Seed(); var team = await Team(s); var priorPeriod = await PriorPeriod(s);
         await using (var db = database.CreateContext())
         {
-            db.Add(Topic(s, "Visible commerce catalogue", "Public catalogue evidence"));
+            db.Add(Topic(s, "Visible commerce catalogue", "Public catalogue evidence", periodId: priorPeriod));
             await db.SaveChangesAsync();
         }
         var response = "{\"matches\":[{\"key\":1,\"level\":\"MEDIUM\",\"reason\":\"Cùng hỗ trợ bán hàng địa phương nhưng phạm vi khác nhau.\",\"sharedAspects\":[\"Bán hàng địa phương\"],\"differences\":[\"Khác quy trình triển khai\"],\"candidateExcerpt\":\"Visible commerce catalogue\",\"proposalExcerpt\":\"Local commerce platform\"}]}";
@@ -145,6 +146,22 @@ public sealed class TopicAiSimilarityEndpointTests(TopicDatabaseFixture database
         Assert.Equal("Local commerce platform", match.ProposalExcerpt);
     }
 
+    private async Task<long> PriorPeriod(TopicScenario s)
+    {
+        await using var db = database.CreateContext();
+        var sem = new M.AcademicSemester { OrganizationId = s.Organization, Code = Guid.NewGuid().ToString("N"),
+            Name = "Prior semester", Status = "CLOSED",
+            StartDate = DateOnly.FromDateTime(TopicDatabaseFixture.Now.AddDays(-120)),
+            EndDate = DateOnly.FromDateTime(TopicDatabaseFixture.Now.AddDays(-30)) };
+        var period = new M.ProjectPeriod { AcademicSemester = sem, Code = "REG-PRIOR", Name = "Prior Registration",
+            PeriodType = "REGISTRATION", Status = "CLOSED",
+            StartAt = TopicDatabaseFixture.Now.AddDays(-115), EndAt = TopicDatabaseFixture.Now.AddDays(-100),
+            MinTeamSize = 2, MaxTeamSize = 5, MinDistinctMajors = 1 };
+        db.Add(period);
+        await db.SaveChangesAsync();
+        return period.Id;
+    }
+
     private async Task<long> Team(TopicScenario s)
     {
         await using var db = database.CreateContext();
@@ -155,8 +172,8 @@ public sealed class TopicAiSimilarityEndpointTests(TopicDatabaseFixture database
         db.Teams.Add(team); await db.SaveChangesAsync(); return team.Id;
     }
 
-    private static ProjectTopic Topic(TopicScenario s, string title, string problem, string status = "PUBLISHED", long? department = null) =>
-        new() { ProjectPeriodId = s.Period, LeadDepartmentId = department ?? s.Users.DepartmentId,
+    private static ProjectTopic Topic(TopicScenario s, string title, string problem, string status = "PUBLISHED", long? department = null, long? periodId = null) =>
+        new() { ProjectPeriodId = periodId ?? s.Period, LeadDepartmentId = department ?? s.Users.DepartmentId,
             Code = Guid.NewGuid().ToString("N"), Title = title, ProblemStatement = problem, Objectives = "Commerce workflow",
             ExpectedOutput = "Web application", Domain = "Commerce", KeywordsJson = "[\"commerce\"]", Status = status,
             ProjectMode = "SINGLE_MAJOR", PrimaryMajorId = s.Major, CreatedBy = s.Users.Staff, UpdatedBy = s.Users.Staff,

@@ -125,6 +125,23 @@ public sealed partial class ProjectRepository
                 || await context.ProjectTags.AnyAsync(pt => pt.ProjectId == project.Id
                     && pt.Tag.Name.StartsWith("INT-"), ct);
             if (!hasIntOutput)
+            {
+                var isPublishedDeptTopic = string.Equals(project.ProposalSource, "PUBLISHED_TOPIC", StringComparison.OrdinalIgnoreCase)
+                    && project.TopicId.HasValue;
+                var hasPublishedBlueprintInt = await context.AcademicBlueprints.AsNoTracking()
+                    .AnyAsync(b => b.AcademicSemesterId == team.SemesterId
+                        && b.TrackCode == AcademicTrackCodes.ItMkt
+                        && b.Status == "PUBLISHED"
+                        && b.ConfigJson.Contains("\"integrationDeliverables\"")
+                        && b.ConfigJson.Contains("INT-"), ct);
+                if (isPublishedDeptTopic || hasPublishedBlueprintInt)
+                {
+                    hasIntOutput = true;
+                    if (string.IsNullOrWhiteSpace(project.IntegrationDeliverableSummary))
+                        project.IntegrationDeliverableSummary = "INT-01: Sản phẩm tích hợp liên ngành IT × MKT (theo Khung học vụ IT_MKT)";
+                }
+            }
+            if (!hasIntOutput)
                 throw new AIPMS.Domain.Exceptions.DomainException(
                     "IT_MKT interdisciplinary proposals require at least one declared integration deliverable (INT-*) per POL-05.",
                     WorkflowErrorCodes.IntegrationDeliverableRequired);

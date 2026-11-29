@@ -95,7 +95,7 @@ public sealed class TopicWorkflow(ITopicRepository repository, ITeamFormationPol
         await repository.GetByIdForSelectionAsync(id, await Actor(ct), ct) ?? throw new NotFoundException("Topic", id);
 
     public async Task<TopicSimilarityResultDto> CheckSimilarity(string? title, string? keywords, long? leadDepartmentId,
-        int periodWindow, CancellationToken ct)
+        int periodWindow, CancellationToken ct, long? excludeTopicId = null, long? excludeProjectId = null)
     {
         var actor = await Actor(ct);
         if (actor.OrganizationId is not long organizationId)
@@ -116,9 +116,11 @@ public sealed class TopicWorkflow(ITopicRepository repository, ITeamFormationPol
         var keywordList = string.IsNullOrWhiteSpace(keywords)
             ? []
             : keywords.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var effectiveExcludeTopicId = excludeTopicId is > 0 ? excludeTopicId : null;
+        var effectiveExcludeProjectId = excludeProjectId is > 0 ? excludeProjectId : null;
 
         return await repository.CheckSimilarityAsync(organizationId, effectiveDepartmentId, title, keywordList, null,
-            periodWindow <= 0 ? 3 : periodWindow, null, null, ct);
+            periodWindow <= 0 ? 3 : periodWindow, effectiveExcludeTopicId, effectiveExcludeProjectId, ct);
     }
 
     public Task<TopicDto> Create(CreateTopicRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>

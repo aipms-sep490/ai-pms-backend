@@ -9628,6 +9628,124 @@
         }
       }
     },
+    "/api/v1/ai/telemetry/summary": {
+      "get": {
+        "tags": [
+          "AiTelemetry"
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiTelemetrySummaryDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiTelemetrySummaryDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiTelemetrySummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/telemetry/eval-reports": {
+      "get": {
+        "tags": [
+          "AiTelemetry"
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiEvalRunDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiEvalRunDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiEvalRunDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/telemetry/reindex-knowledge-embeddings": {
+      "post": {
+        "tags": [
+          "AiTelemetry"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReindexKnowledgeEmbeddingsResultDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReindexKnowledgeEmbeddingsResultDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReindexKnowledgeEmbeddingsResultDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/security/audit-logs": {
       "get": {
         "tags": [
@@ -73576,6 +73694,22 @@
               "format": "int32",
               "default": 3
             }
+          },
+          {
+            "name": "excludeTopicId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "excludeProjectId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -78084,6 +78218,190 @@
         },
         "additionalProperties": false
       },
+      "AiDailyTrendPointDto": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "nullable": true
+          },
+          "totalRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completedRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "fallbackRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "avgLatencyMs": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiEmbeddingRuntimeInfoDto": {
+        "type": "object",
+        "properties": {
+          "modelId": {
+            "type": "string",
+            "nullable": true
+          },
+          "dimension": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "isSemanticActive": {
+            "type": "boolean"
+          },
+          "providerMode": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiEvalRunDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "evalKind": {
+            "type": "string",
+            "nullable": true
+          },
+          "modelVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "datasetVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "nullable": true
+          },
+          "primaryMetricValue": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "primaryMetricName": {
+            "type": "string",
+            "nullable": true
+          },
+          "baselineMetricValue": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "gainOverBaseline": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "metricsJson": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiFeatureKindBreakdownDto": {
+        "type": "object",
+        "properties": {
+          "featureKind": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "totalRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completedRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "fallbackRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completionRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "latencyP50Ms": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiModelVersionBreakdownDto": {
+        "type": "object",
+        "properties": {
+          "modelVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "totalRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completedRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "fallbackRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "insufficientEvidenceRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completionRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "latencyP50Ms": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "latencyP95Ms": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "positiveFeedback": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "negativeFeedback": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "AiRunDto": {
         "type": "object",
         "properties": {
@@ -78206,6 +78524,152 @@
           },
           "isSimulatedFallback": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiTelemetryKpiDto": {
+        "type": "object",
+        "properties": {
+          "totalRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completedRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "fallbackRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "insufficientEvidenceRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failedRuns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completionRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "fallbackRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "latencyP50Ms": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "latencyP95Ms": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "ratedFeedbackCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "positiveFeedbackCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "negativeFeedbackCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "satisfactionRate": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiTelemetrySummaryDto": {
+        "type": "object",
+        "properties": {
+          "generatedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "windowDays": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kpi": {
+            "$ref": "#/components/schemas/AiTelemetryKpiDto"
+          },
+          "vectorIndexHealth": {
+            "$ref": "#/components/schemas/AiVectorIndexHealthDto"
+          },
+          "riskModelInfo": {
+            "$ref": "#/components/schemas/ProgressRiskModelInfo"
+          },
+          "embeddingRuntime": {
+            "$ref": "#/components/schemas/AiEmbeddingRuntimeInfoDto"
+          },
+          "byModelVersion": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiModelVersionBreakdownDto"
+            },
+            "nullable": true
+          },
+          "byFeatureKind": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiFeatureKindBreakdownDto"
+            },
+            "nullable": true
+          },
+          "dailyTrends": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiDailyTrendPointDto"
+            },
+            "nullable": true
+          },
+          "recentEvalRuns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiEvalRunDto"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiVectorIndexHealthDto": {
+        "type": "object",
+        "properties": {
+          "publishedDocuments": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "publishedChunks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "embeddedChunks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "coverageRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "activeEmbeddingModel": {
+            "type": "string",
+            "nullable": true
+          },
+          "activeEmbeddingDim": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -91592,6 +92056,58 @@
         },
         "additionalProperties": false
       },
+      "MlFeatureContributionDto": {
+        "type": "object",
+        "properties": {
+          "feature": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "observedValue": {
+            "type": "number",
+            "format": "double"
+          },
+          "globalImportance": {
+            "type": "number",
+            "format": "double"
+          },
+          "impactScore": {
+            "type": "number",
+            "format": "double"
+          },
+          "direction": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "MlGlobalFeatureImportanceDto": {
+        "type": "object",
+        "properties": {
+          "feature": {
+            "type": "string",
+            "nullable": true
+          },
+          "labelVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "meanAbsShap": {
+            "type": "number",
+            "format": "double"
+          },
+          "normalizedWeight": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
       "MyPeerEvaluationDto": {
         "type": "object",
         "properties": {
@@ -93304,6 +93820,77 @@
           },
           "summary": {
             "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProgressRiskModelInfo": {
+        "type": "object",
+        "properties": {
+          "isLoaded": {
+            "type": "boolean"
+          },
+          "modelVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "featureVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "architecture": {
+            "type": "string",
+            "nullable": true
+          },
+          "augmentation": {
+            "type": "string",
+            "nullable": true
+          },
+          "trainedAtUtc": {
+            "type": "string",
+            "nullable": true
+          },
+          "accuracy": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "macroF1": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "rocAucOvr": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "brierScore": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "ruleBaselineMacroF1": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "macroF1GainOverRule": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "onnxSizeKb": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "topShapFeatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MlGlobalFeatureImportanceDto"
+            },
             "nullable": true
           }
         },
@@ -95024,6 +95611,25 @@
           "healthPulseSignals": {
             "$ref": "#/components/schemas/HealthPulseSignalsDto"
           },
+          "inferenceMode": {
+            "type": "string",
+            "nullable": true
+          },
+          "classProbabilities": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "mlFeatureContributions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MlFeatureContributionDto"
+            },
+            "nullable": true
+          },
           "reasons": {
             "type": "array",
             "items": {
@@ -96016,6 +96622,35 @@
           "consolidatedRevisionNotes": {
             "type": "string",
             "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReindexKnowledgeEmbeddingsResultDto": {
+        "type": "object",
+        "properties": {
+          "processedDocuments": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reindexedChunks": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "embeddingModel": {
+            "type": "string",
+            "nullable": true
+          },
+          "embeddingDim": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "isSemanticActive": {
+            "type": "boolean"
+          },
+          "completedAtUtc": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false

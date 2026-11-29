@@ -210,21 +210,30 @@ internal sealed class TopicRepository(AipmsDbContext db) : ITopicRepository
 
     public async Task<TopicSimilarityResultDto> CheckSimilarityAsync(long organizationId, long? leadDepartmentId, string? title,
         IReadOnlyList<string>? keywords, string? domain, int periodWindow, long? excludeTopicId, long? excludeProjectId, CancellationToken ct,
-        IReadOnlyCollection<long>? departmentIds = null)
+        IReadOnlyCollection<long>? departmentIds = null, long? excludeTopicSemesterId = null)
     {
         var window = Math.Max(1, periodWindow);
         var recentPeriods = await db.ProjectPeriods.AsNoTracking()
             .Where(p => p.AcademicSemester.OrganizationId == organizationId && p.PeriodType == "REGISTRATION")
             .OrderByDescending(p => p.StartAt).ThenByDescending(p => p.Id)
             .Select(p => new { p.Id, p.AcademicSemesterId })
-            .Take(window)
+            .Take(excludeTopicSemesterId.HasValue ? window + 1 : window)
             .ToArrayAsync(ct);
 
-        if (recentPeriods.Length == 0)
+        if (recentPeriods.Length == 0 && !excludeTopicSemesterId.HasValue)
             return new TopicSimilarityResultDto(null, []);
 
-        var recentPeriodIds = recentPeriods.Select(p => p.Id).ToArray();
-        var recentSemesterIds = recentPeriods.Select(p => p.AcademicSemesterId).Distinct().ToArray();
+        var topicPeriodIds = (excludeTopicSemesterId.HasValue
+                ? recentPeriods.Where(p => p.AcademicSemesterId != excludeTopicSemesterId.Value).Take(window)
+                : recentPeriods.Take(window))
+            .Select(p => p.Id)
+            .ToArray();
+        var recentSemesterIds = (excludeTopicSemesterId.HasValue
+                ? new[] { excludeTopicSemesterId.Value }.Concat(recentPeriods.Select(p => p.AcademicSemesterId))
+                : recentPeriods.Take(window).Select(p => p.AcademicSemesterId))
+            .Distinct()
+            .Take(window)
+            .ToArray();
 
         var scopeDepts = new HashSet<long>();
         if (leadDepartmentId.HasValue) scopeDepts.Add(leadDepartmentId.Value);
@@ -234,7 +243,9 @@ internal sealed class TopicRepository(AipmsDbContext db) : ITopicRepository
         }
 
         var topicsQuery = db.Set<ProjectTopic>().AsNoTracking()
-            .Where(t => t.Status == "PUBLISHED" && recentPeriodIds.Contains(t.ProjectPeriodId));
+            .Where(t => t.Status == "PUBLISHED" && topicPeriodIds.Contains(t.ProjectPeriodId));
+        if (excludeTopicSemesterId.HasValue)
+            topicsQuery = topicsQuery.Where(t => t.Period.AcademicSemesterId != excludeTopicSemesterId.Value);
         if (scopeDepts.Count > 0)
             topicsQuery = topicsQuery.Where(t => scopeDepts.Contains(t.LeadDepartmentId)
                 || t.Requirements.Any(r => scopeDepts.Contains(r.DepartmentId)));

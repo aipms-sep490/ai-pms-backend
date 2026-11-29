@@ -30,8 +30,10 @@ public sealed class TopicsController(ISender sender) : ControllerBase
     [ProducesResponseType<TopicSimilarityResultDto>(StatusCodes.Status200OK)]
     public async Task<ActionResult<TopicSimilarityResultDto>> SimilarityCheck([FromQuery] string? title = null,
         [FromQuery] string? keywords = null, [FromQuery] long? leadDepartmentId = null,
-        [FromQuery] int periodWindow = 3, CancellationToken ct = default) =>
-        Ok(await sender.Send(new CheckTopicSimilarityQuery(title, keywords, leadDepartmentId, periodWindow), ct));
+        [FromQuery] int periodWindow = 3, [FromQuery] long? excludeTopicId = null,
+        [FromQuery] long? excludeProjectId = null, CancellationToken ct = default) =>
+        Ok(await sender.Send(new CheckTopicSimilarityQuery(title, keywords, leadDepartmentId, periodWindow,
+            excludeTopicId, excludeProjectId), ct));
 
     [HttpPost("ai-similarity-check")]
     [Authorize(Roles = "STUDENT")]
