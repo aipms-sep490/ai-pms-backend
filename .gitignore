@@ -2,6 +2,16 @@
 [Bb]in/
 [Oo]bj/
 [Aa]rtifacts/
+!src/AIPMS.AI/Models/Artifacts/
+!src/AIPMS.AI/Models/Artifacts/**
+!ml/progress-risk/artifacts/
+!ml/progress-risk/artifacts/onnx_parity_vectors.json
+!ml/progress-risk/artifacts/progress_risk_metadata.json
+ml/progress-risk/data/real_staging_snapshots.*
+ml/progress-risk/data/*.csv
+ml/progress-risk/artifacts/progress_risk_ensemble.onnx
+__pycache__/
+*.pyc
 [Pp]ublish/
 
 # Test and coverage output

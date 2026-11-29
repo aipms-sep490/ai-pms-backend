@@ -1,0 +1,1029 @@
+{
+  "model_version": "ONNX_ENSEMBLE_V1",
+  "feature_version": "FEATURE_SET_2.0",
+  "trained_at_utc": "2026-11-29T08:59:29.977691+00:00",
+  "architecture": "SoftVotingEnsemble(LogisticRegression + RandomForest + GradientBoosting)",
+  "augmentation": "BorderlineSMOTE + BoundedGaussianJitter (train-fold only, zero leakage)",
+  "feature_order": [
+    "overdue_task_ratio",
+    "average_task_delay_days",
+    "blocked_task_ratio",
+    "milestone_completion_rate",
+    "milestone_delay_days",
+    "milestone_near_due_count",
+    "meeting_frequency_count",
+    "unassigned_task_ratio",
+    "stale_task_ratio",
+    "missing_deliverable_ratio",
+    "repeated_return_ratio",
+    "missed_meeting_count",
+    "deadline_coverage_ratio",
+    "task_completion_rate"
+  ],
+  "feature_labels_vi": {
+    "overdue_task_ratio": "Tỉ lệ công việc quá hạn",
+    "average_task_delay_days": "Số ngày trễ trung bình của công việc",
+    "blocked_task_ratio": "Tỉ lệ công việc bị vướng mắc (BLOCKED)",
+    "milestone_completion_rate": "Tỉ lệ hoàn thành mốc tiến độ",
+    "milestone_delay_days": "Số ngày trễ của mốc tiến độ",
+    "milestone_near_due_count": "Số mốc tiến độ sắp đến hạn (<= 7 ngày)",
+    "meeting_frequency_count": "Tần suất họp nhóm trong 30 ngày",
+    "unassigned_task_ratio": "Tỉ lệ công việc chưa phân công",
+    "stale_task_ratio": "Tỉ lệ công việc không cập nhật quá 7 ngày",
+    "missing_deliverable_ratio": "Tỉ lệ hạng mục đến hạn chưa có phiên bản",
+    "repeated_return_ratio": "Tỉ lệ công việc bị trả lại >= 2 lần",
+    "missed_meeting_count": "Số buổi họp ghi nhận vắng mặt",
+    "deadline_coverage_ratio": "Độ phủ thiết lập hạn hoàn thành công việc",
+    "task_completion_rate": "Tỉ lệ hoàn thành tổng thể công việc"
+  },
+  "feature_means": {
+    "overdue_task_ratio": 0.23035,
+    "average_task_delay_days": 5.87548,
+    "blocked_task_ratio": 0.16942,
+    "milestone_completion_rate": 0.53044,
+    "milestone_delay_days": 4.21782,
+    "milestone_near_due_count": 1.15312,
+    "meeting_frequency_count": 4.47344,
+    "unassigned_task_ratio": 0.19164,
+    "stale_task_ratio": 0.29394,
+    "missing_deliverable_ratio": 0.29186,
+    "repeated_return_ratio": 0.22786,
+    "missed_meeting_count": 1.15885,
+    "deadline_coverage_ratio": 0.70999,
+    "task_completion_rate": 0.47364
+  },
+  "feature_stds": {
+    "overdue_task_ratio": 0.2195,
+    "average_task_delay_days": 7.24066,
+    "blocked_task_ratio": 0.18915,
+    "milestone_completion_rate": 0.27646,
+    "milestone_delay_days": 7.92664,
+    "milestone_near_due_count": 1.23586,
+    "meeting_frequency_count": 3.14316,
+    "unassigned_task_ratio": 0.16918,
+    "stale_task_ratio": 0.24764,
+    "missing_deliverable_ratio": 0.27303,
+    "repeated_return_ratio": 0.21454,
+    "missed_meeting_count": 1.41358,
+    "deadline_coverage_ratio": 0.1942,
+    "task_completion_rate": 0.28484
+  },
+  "class_labels": [
+    "LOW",
+    "MEDIUM",
+    "HIGH",
+    "CRITICAL"
+  ],
+  "class_risk_score_weights": [
+    0.0,
+    35.0,
+    70.0,
+    100.0
+  ],
+  "onnx_input_name": "float_input",
+  "onnx_output_names": [
+    "label",
+    "probabilities"
+  ],
+  "onnx_size_kb": 2583.7,
+  "onnx_parity_max_abs_diff": 1.9e-07,
+  "tuning_summary": {
+    "LogisticRegression": {
+      "C": 1.0,
+      "cv_macro_f1": 0.9061
+    },
+    "RandomForest": {
+      "n_estimators": 110,
+      "max_depth": 11,
+      "min_samples_leaf": 2,
+      "cv_macro_f1": 0.9063
+    },
+    "GradientBoosting": {
+      "learning_rate": 0.08,
+      "n_estimators": 100,
+      "max_depth": 4,
+      "cv_macro_f1": 0.9085
+    },
+    "SoftVotingEnsemble": {
+      "weights_lr_rf_gb": [
+        0.3,
+        0.3,
+        0.4
+      ],
+      "cv_macro_f1": 0.9153
+    }
+  },
+  "cv_summary": {
+    "LogisticRegression": {
+      "cv_accuracy_mean": 0.9193,
+      "cv_accuracy_std": 0.0122,
+      "cv_macro_f1_mean": 0.9061,
+      "cv_macro_f1_std": 0.0123,
+      "cv_roc_auc_mean": 0.9901
+    },
+    "RandomForest": {
+      "cv_accuracy_mean": 0.9141,
+      "cv_accuracy_std": 0.0096,
+      "cv_macro_f1_mean": 0.9063,
+      "cv_macro_f1_std": 0.0086,
+      "cv_roc_auc_mean": 0.9891
+    },
+    "GradientBoosting": {
+      "cv_accuracy_mean": 0.9177,
+      "cv_accuracy_std": 0.0137,
+      "cv_macro_f1_mean": 0.9085,
+      "cv_macro_f1_std": 0.0165,
+      "cv_roc_auc_mean": 0.9889
+    },
+    "HistGradientBoosting": {
+      "cv_accuracy_mean": 0.9187,
+      "cv_accuracy_std": 0.0167,
+      "cv_macro_f1_mean": 0.9092,
+      "cv_macro_f1_std": 0.0163,
+      "cv_roc_auc_mean": 0.9887
+    },
+    "XGBoost": {
+      "cv_accuracy_mean": 0.9198,
+      "cv_accuracy_std": 0.0147,
+      "cv_macro_f1_mean": 0.9124,
+      "cv_macro_f1_std": 0.0147,
+      "cv_roc_auc_mean": 0.9905
+    },
+    "LightGBM": {
+      "cv_accuracy_mean": 0.9172,
+      "cv_accuracy_std": 0.0152,
+      "cv_macro_f1_mean": 0.911,
+      "cv_macro_f1_std": 0.0161,
+      "cv_roc_auc_mean": 0.9896
+    },
+    "SoftVotingEnsemble": {
+      "cv_accuracy_mean": 0.9229,
+      "cv_accuracy_std": 0.009,
+      "cv_macro_f1_mean": 0.9153,
+      "cv_macro_f1_std": 0.0108,
+      "cv_roc_auc_mean": 0.9916
+    }
+  },
+  "test_comparison": [
+    {
+      "model": "RuleBasedBaseline",
+      "accuracy": 0.6542,
+      "macro_f1": 0.5953,
+      "weighted_f1": 0.6544,
+      "confusion_matrix": [
+        [
+          159,
+          38,
+          4,
+          1
+        ],
+        [
+          10,
+          85,
+          41,
+          8
+        ],
+        [
+          0,
+          20,
+          22,
+          44
+        ],
+        [
+          0,
+          0,
+          0,
+          48
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9408,
+          "recall": 0.7871,
+          "f1": 0.8571,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.5944,
+          "recall": 0.5903,
+          "f1": 0.5923,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.3284,
+          "recall": 0.2558,
+          "f1": 0.2876,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.4752,
+          "recall": 1.0,
+          "f1": 0.6443,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": null,
+      "brier_score": null,
+      "log_loss": null
+    },
+    {
+      "model": "LogisticRegression",
+      "accuracy": 0.9083,
+      "macro_f1": 0.9009,
+      "weighted_f1": 0.9089,
+      "confusion_matrix": [
+        [
+          189,
+          13,
+          0,
+          0
+        ],
+        [
+          3,
+          125,
+          16,
+          0
+        ],
+        [
+          0,
+          5,
+          74,
+          7
+        ],
+        [
+          0,
+          0,
+          0,
+          48
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9844,
+          "recall": 0.9356,
+          "f1": 0.9594,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8741,
+          "recall": 0.8681,
+          "f1": 0.8711,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.8222,
+          "recall": 0.8605,
+          "f1": 0.8409,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.8727,
+          "recall": 1.0,
+          "f1": 0.932,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.9895,
+      "brier_score": 0.1307,
+      "log_loss": 0.2085
+    },
+    {
+      "model": "RandomForest",
+      "accuracy": 0.9062,
+      "macro_f1": 0.9013,
+      "weighted_f1": 0.9079,
+      "confusion_matrix": [
+        [
+          188,
+          14,
+          0,
+          0
+        ],
+        [
+          2,
+          123,
+          19,
+          0
+        ],
+        [
+          0,
+          4,
+          80,
+          2
+        ],
+        [
+          0,
+          0,
+          4,
+          44
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9895,
+          "recall": 0.9307,
+          "f1": 0.9592,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8723,
+          "recall": 0.8542,
+          "f1": 0.8632,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.7767,
+          "recall": 0.9302,
+          "f1": 0.8466,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.9565,
+          "recall": 0.9167,
+          "f1": 0.9362,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.9866,
+      "brier_score": 0.1519,
+      "log_loss": 0.2618
+    },
+    {
+      "model": "GradientBoosting",
+      "accuracy": 0.9271,
+      "macro_f1": 0.9228,
+      "weighted_f1": 0.9278,
+      "confusion_matrix": [
+        [
+          188,
+          14,
+          0,
+          0
+        ],
+        [
+          2,
+          133,
+          9,
+          0
+        ],
+        [
+          0,
+          4,
+          79,
+          3
+        ],
+        [
+          0,
+          0,
+          3,
+          45
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9895,
+          "recall": 0.9307,
+          "f1": 0.9592,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8808,
+          "recall": 0.9236,
+          "f1": 0.9017,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.8681,
+          "recall": 0.9186,
+          "f1": 0.8927,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.9375,
+          "recall": 0.9375,
+          "f1": 0.9375,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.9903,
+      "brier_score": 0.1219,
+      "log_loss": 0.21
+    },
+    {
+      "model": "HistGradientBoosting",
+      "accuracy": 0.925,
+      "macro_f1": 0.9185,
+      "weighted_f1": 0.9261,
+      "confusion_matrix": [
+        [
+          190,
+          12,
+          0,
+          0
+        ],
+        [
+          1,
+          130,
+          13,
+          0
+        ],
+        [
+          0,
+          4,
+          80,
+          2
+        ],
+        [
+          0,
+          0,
+          4,
+          44
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9948,
+          "recall": 0.9406,
+          "f1": 0.9669,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8904,
+          "recall": 0.9028,
+          "f1": 0.8966,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.8247,
+          "recall": 0.9302,
+          "f1": 0.8743,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.9565,
+          "recall": 0.9167,
+          "f1": 0.9362,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.9903,
+      "brier_score": 0.1249,
+      "log_loss": 0.266
+    },
+    {
+      "model": "XGBoost",
+      "accuracy": 0.9208,
+      "macro_f1": 0.9136,
+      "weighted_f1": 0.9218,
+      "confusion_matrix": [
+        [
+          189,
+          13,
+          0,
+          0
+        ],
+        [
+          2,
+          130,
+          12,
+          0
+        ],
+        [
+          0,
+          4,
+          79,
+          3
+        ],
+        [
+          0,
+          0,
+          4,
+          44
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9895,
+          "recall": 0.9356,
+          "f1": 0.9618,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8844,
+          "recall": 0.9028,
+          "f1": 0.8935,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.8316,
+          "recall": 0.9186,
+          "f1": 0.8729,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.9362,
+          "recall": 0.9167,
+          "f1": 0.9263,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.9911,
+      "brier_score": 0.117,
+      "log_loss": 0.2038
+    },
+    {
+      "model": "LightGBM",
+      "accuracy": 0.9104,
+      "macro_f1": 0.9025,
+      "weighted_f1": 0.9118,
+      "confusion_matrix": [
+        [
+          189,
+          13,
+          0,
+          0
+        ],
+        [
+          2,
+          127,
+          15,
+          0
+        ],
+        [
+          0,
+          6,
+          77,
+          3
+        ],
+        [
+          0,
+          0,
+          4,
+          44
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9895,
+          "recall": 0.9356,
+          "f1": 0.9618,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8699,
+          "recall": 0.8819,
+          "f1": 0.8759,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.8021,
+          "recall": 0.8953,
+          "f1": 0.8462,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.9362,
+          "recall": 0.9167,
+          "f1": 0.9263,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.99,
+      "brier_score": 0.1379,
+      "log_loss": 0.3331
+    },
+    {
+      "model": "SoftVotingEnsemble",
+      "accuracy": 0.9125,
+      "macro_f1": 0.9074,
+      "weighted_f1": 0.9137,
+      "confusion_matrix": [
+        [
+          188,
+          14,
+          0,
+          0
+        ],
+        [
+          2,
+          127,
+          15,
+          0
+        ],
+        [
+          0,
+          5,
+          78,
+          3
+        ],
+        [
+          0,
+          0,
+          3,
+          45
+        ]
+      ],
+      "per_class": {
+        "LOW": {
+          "precision": 0.9895,
+          "recall": 0.9307,
+          "f1": 0.9592,
+          "support": 202
+        },
+        "MEDIUM": {
+          "precision": 0.8699,
+          "recall": 0.8819,
+          "f1": 0.8759,
+          "support": 144
+        },
+        "HIGH": {
+          "precision": 0.8125,
+          "recall": 0.907,
+          "f1": 0.8571,
+          "support": 86
+        },
+        "CRITICAL": {
+          "precision": 0.9375,
+          "recall": 0.9375,
+          "f1": 0.9375,
+          "support": 48
+        }
+      },
+      "roc_auc_ovr": 0.9909,
+      "brier_score": 0.1192,
+      "log_loss": 0.2041
+    }
+  ],
+  "champion_metrics": {
+    "model": "SoftVotingEnsemble",
+    "accuracy": 0.9125,
+    "macro_f1": 0.9074,
+    "weighted_f1": 0.9137,
+    "confusion_matrix": [
+      [
+        188,
+        14,
+        0,
+        0
+      ],
+      [
+        2,
+        127,
+        15,
+        0
+      ],
+      [
+        0,
+        5,
+        78,
+        3
+      ],
+      [
+        0,
+        0,
+        3,
+        45
+      ]
+    ],
+    "per_class": {
+      "LOW": {
+        "precision": 0.9895,
+        "recall": 0.9307,
+        "f1": 0.9592,
+        "support": 202
+      },
+      "MEDIUM": {
+        "precision": 0.8699,
+        "recall": 0.8819,
+        "f1": 0.8759,
+        "support": 144
+      },
+      "HIGH": {
+        "precision": 0.8125,
+        "recall": 0.907,
+        "f1": 0.8571,
+        "support": 86
+      },
+      "CRITICAL": {
+        "precision": 0.9375,
+        "recall": 0.9375,
+        "f1": 0.9375,
+        "support": 48
+      }
+    },
+    "roc_auc_ovr": 0.9909,
+    "brier_score": 0.1192,
+    "log_loss": 0.2041
+  },
+  "rule_baseline_metrics": {
+    "model": "RuleBasedBaseline",
+    "accuracy": 0.6542,
+    "macro_f1": 0.5953,
+    "weighted_f1": 0.6544,
+    "confusion_matrix": [
+      [
+        159,
+        38,
+        4,
+        1
+      ],
+      [
+        10,
+        85,
+        41,
+        8
+      ],
+      [
+        0,
+        20,
+        22,
+        44
+      ],
+      [
+        0,
+        0,
+        0,
+        48
+      ]
+    ],
+    "per_class": {
+      "LOW": {
+        "precision": 0.9408,
+        "recall": 0.7871,
+        "f1": 0.8571,
+        "support": 202
+      },
+      "MEDIUM": {
+        "precision": 0.5944,
+        "recall": 0.5903,
+        "f1": 0.5923,
+        "support": 144
+      },
+      "HIGH": {
+        "precision": 0.3284,
+        "recall": 0.2558,
+        "f1": 0.2876,
+        "support": 86
+      },
+      "CRITICAL": {
+        "precision": 0.4752,
+        "recall": 1.0,
+        "f1": 0.6443,
+        "support": 48
+      }
+    },
+    "roc_auc_ovr": null,
+    "brier_score": null,
+    "log_loss": null
+  },
+  "macro_f1_gain_over_rule": 0.3121,
+  "shap_global_importance": [
+    {
+      "feature": "task_completion_rate",
+      "label_vi": "Tỉ lệ hoàn thành tổng thể công việc",
+      "mean_abs_shap": 0.05648,
+      "normalized_weight": 0.1361
+    },
+    {
+      "feature": "missing_deliverable_ratio",
+      "label_vi": "Tỉ lệ hạng mục đến hạn chưa có phiên bản",
+      "mean_abs_shap": 0.05304,
+      "normalized_weight": 0.1278
+    },
+    {
+      "feature": "overdue_task_ratio",
+      "label_vi": "Tỉ lệ công việc quá hạn",
+      "mean_abs_shap": 0.0474,
+      "normalized_weight": 0.1142
+    },
+    {
+      "feature": "milestone_completion_rate",
+      "label_vi": "Tỉ lệ hoàn thành mốc tiến độ",
+      "mean_abs_shap": 0.0445,
+      "normalized_weight": 0.1073
+    },
+    {
+      "feature": "repeated_return_ratio",
+      "label_vi": "Tỉ lệ công việc bị trả lại >= 2 lần",
+      "mean_abs_shap": 0.04232,
+      "normalized_weight": 0.102
+    },
+    {
+      "feature": "stale_task_ratio",
+      "label_vi": "Tỉ lệ công việc không cập nhật quá 7 ngày",
+      "mean_abs_shap": 0.04153,
+      "normalized_weight": 0.1001
+    },
+    {
+      "feature": "blocked_task_ratio",
+      "label_vi": "Tỉ lệ công việc bị vướng mắc (BLOCKED)",
+      "mean_abs_shap": 0.0349,
+      "normalized_weight": 0.0841
+    },
+    {
+      "feature": "meeting_frequency_count",
+      "label_vi": "Tần suất họp nhóm trong 30 ngày",
+      "mean_abs_shap": 0.03055,
+      "normalized_weight": 0.0736
+    },
+    {
+      "feature": "milestone_delay_days",
+      "label_vi": "Số ngày trễ của mốc tiến độ",
+      "mean_abs_shap": 0.02898,
+      "normalized_weight": 0.0699
+    },
+    {
+      "feature": "unassigned_task_ratio",
+      "label_vi": "Tỉ lệ công việc chưa phân công",
+      "mean_abs_shap": 0.01055,
+      "normalized_weight": 0.0254
+    },
+    {
+      "feature": "average_task_delay_days",
+      "label_vi": "Số ngày trễ trung bình của công việc",
+      "mean_abs_shap": 0.00971,
+      "normalized_weight": 0.0234
+    },
+    {
+      "feature": "deadline_coverage_ratio",
+      "label_vi": "Độ phủ thiết lập hạn hoàn thành công việc",
+      "mean_abs_shap": 0.00658,
+      "normalized_weight": 0.0159
+    },
+    {
+      "feature": "missed_meeting_count",
+      "label_vi": "Số buổi họp ghi nhận vắng mặt",
+      "mean_abs_shap": 0.00431,
+      "normalized_weight": 0.0104
+    },
+    {
+      "feature": "milestone_near_due_count",
+      "label_vi": "Số mốc tiến độ sắp đến hạn (<= 7 ngày)",
+      "mean_abs_shap": 0.00403,
+      "normalized_weight": 0.0097
+    }
+  ],
+  "error_analysis": {
+    "total_test_samples": 480,
+    "total_misclassified": 42,
+    "adjacent_boundary_errors": 42,
+    "adjacent_error_share": 1.0,
+    "non_adjacent_severe_errors": 0,
+    "confusion_pairs": {
+      "MEDIUM -> HIGH": 15,
+      "LOW -> MEDIUM": 14,
+      "HIGH -> MEDIUM": 5,
+      "HIGH -> CRITICAL": 3,
+      "CRITICAL -> HIGH": 3,
+      "MEDIUM -> LOW": 2
+    },
+    "top_confident_errors": [
+      {
+        "test_index": 138,
+        "true_level": "LOW",
+        "predicted_level": "MEDIUM",
+        "predicted_confidence": 0.9505,
+        "overdue_task_ratio": 0.1053,
+        "blocked_task_ratio": 0.1009,
+        "stale_task_ratio": 0.1801,
+        "missing_deliverable_ratio": 0.1196,
+        "milestone_completion_rate": 0.2753
+      },
+      {
+        "test_index": 183,
+        "true_level": "LOW",
+        "predicted_level": "MEDIUM",
+        "predicted_confidence": 0.9459,
+        "overdue_task_ratio": 0.1387,
+        "blocked_task_ratio": 0.1212,
+        "stale_task_ratio": 0.2288,
+        "missing_deliverable_ratio": 0.3662,
+        "milestone_completion_rate": 0.5555
+      },
+      {
+        "test_index": 143,
+        "true_level": "HIGH",
+        "predicted_level": "CRITICAL",
+        "predicted_confidence": 0.9336,
+        "overdue_task_ratio": 0.5297,
+        "blocked_task_ratio": 0.5467,
+        "stale_task_ratio": 0.8226,
+        "missing_deliverable_ratio": 0.8503,
+        "milestone_completion_rate": 0.1535
+      },
+      {
+        "test_index": 303,
+        "true_level": "LOW",
+        "predicted_level": "MEDIUM",
+        "predicted_confidence": 0.9183,
+        "overdue_task_ratio": 0.2172,
+        "blocked_task_ratio": 0.0645,
+        "stale_task_ratio": 0.1883,
+        "missing_deliverable_ratio": 0.246,
+        "milestone_completion_rate": 0.6833
+      },
+      {
+        "test_index": 269,
+        "true_level": "LOW",
+        "predicted_level": "MEDIUM",
+        "predicted_confidence": 0.916,
+        "overdue_task_ratio": 0.2426,
+        "blocked_task_ratio": 0.1365,
+        "stale_task_ratio": 0.4477,
+        "missing_deliverable_ratio": 0.262,
+        "milestone_completion_rate": 0.5893
+      },
+      {
+        "test_index": 449,
+        "true_level": "LOW",
+        "predicted_level": "MEDIUM",
+        "predicted_confidence": 0.8925,
+        "overdue_task_ratio": 0.2054,
+        "blocked_task_ratio": 0.0424,
+        "stale_task_ratio": 0.1249,
+        "missing_deliverable_ratio": 0.0192,
+        "milestone_completion_rate": 0.5115
+      },
+      {
+        "test_index": 132,
+        "true_level": "LOW",
+        "predicted_level": "MEDIUM",
+        "predicted_confidence": 0.892,
+        "overdue_task_ratio": 0.1965,
+        "blocked_task_ratio": 0.0892,
+        "stale_task_ratio": 0.2052,
+        "missing_deliverable_ratio": 0.2802,
+        "milestone_completion_rate": 0.6517
+      },
+      {
+        "test_index": 171,
+        "true_level": "MEDIUM",
+        "predicted_level": "LOW",
+        "predicted_confidence": 0.8458,
+        "overdue_task_ratio": 0.1384,
+        "blocked_task_ratio": 0.0738,
+        "stale_task_ratio": 0.4412,
+        "missing_deliverable_ratio": 0.1064,
+        "milestone_completion_rate": 0.8199
+      }
+    ]
+  },
+  "real_staging_verification": {
+    "project_count": 10,
+    "ml_distribution": {
+      "LOW": 3,
+      "MEDIUM": 1,
+      "HIGH": 5,
+      "CRITICAL": 1
+    },
+    "rule_distribution": {
+      "LOW": 2,
+      "MEDIUM": 1,
+      "HIGH": 0,
+      "CRITICAL": 7
+    },
+    "agreement_rate": 0.4
+  },
+  "dataset_summary": {
+    "feature_version": "FEATURE_SET_2.0",
+    "num_features": 14,
+    "feature_columns": [
+      "overdue_task_ratio",
+      "average_task_delay_days",
+      "blocked_task_ratio",
+      "milestone_completion_rate",
+      "milestone_delay_days",
+      "milestone_near_due_count",
+      "meeting_frequency_count",
+      "unassigned_task_ratio",
+      "stale_task_ratio",
+      "missing_deliverable_ratio",
+      "repeated_return_ratio",
+      "missed_meeting_count",
+      "deadline_coverage_ratio",
+      "task_completion_rate"
+    ],
+    "total_samples": 2400,
+    "train_cv_samples": 1920,
+    "heldout_test_samples": 480,
+    "class_distribution_total": {
+      "LOW": 1008,
+      "MEDIUM": 720,
+      "HIGH": 432,
+      "CRITICAL": 240
+    },
+    "class_distribution_train": {
+      "LOW": 806,
+      "MEDIUM": 576,
+      "HIGH": 346,
+      "CRITICAL": 192
+    },
+    "class_distribution_test": {
+      "LOW": 202,
+      "MEDIUM": 144,
+      "HIGH": 86,
+      "CRITICAL": 48
+    },
+    "real_staging_projects": 10
+  }
+}

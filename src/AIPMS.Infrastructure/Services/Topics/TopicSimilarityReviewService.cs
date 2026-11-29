@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Tasks;
+using AIPMS.Application.Abstractions.AI;
 using AIPMS.Application.Abstractions.Auditing;
 using AIPMS.Application.Abstractions.Security;
 using AIPMS.Application.Common.Exceptions;
@@ -17,7 +18,9 @@ namespace AIPMS.Infrastructure.Services.Topics;
 
 internal sealed class TopicSimilarityReviewService(AipmsDbContext db, ICurrentUser currentUser,
     IAiTextGenerationProvider provider, IConfiguration configuration, IAuditTrail audit, TimeProvider clock,
-    ILogger<TopicSimilarityReviewService>? logger = null)
+    ILogger<TopicSimilarityReviewService>? logger = null,
+    IEmbeddingProvider? embeddingProvider = null,
+    IHybridTextRetriever? hybridRetriever = null)
     : ITopicSimilarityReviewService
 {
     private static readonly string[] ComparableProjectStatuses =
@@ -75,7 +78,7 @@ internal sealed class TopicSimilarityReviewService(AipmsDbContext db, ICurrentUs
             .Concat(metadata.Select(p => new TopicSimilarityCandidate(p.Id, "PROJECT", p.Title, p.SemesterCode,
                 null, null, null, p.Domain, p.Keywords))).ToArray();
         var truncated = total > candidates.Length;
-        var analysis = await TopicSimilarityAnalyzer.Analyze(provider, configuration, input, candidates, truncated, ct, logger);
+        var analysis = await TopicSimilarityAnalyzer.Analyze(provider, configuration, input, candidates, truncated, ct, logger, embeddingProvider, hybridRetriever);
         // Model latency must not permit a former leader or a changed academic scope to receive the result.
         if (await Authorize(input, ct) != scope)
             throw new ConflictException("Phạm vi nhóm đã thay đổi. Hãy tải lại và kiểm tra đề tài lần nữa.");

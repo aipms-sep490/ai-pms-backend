@@ -20,6 +20,8 @@ public sealed class AiAssistantOptions
     public bool KnowledgeEnabled { get; set; } = false;
     public bool DeliverableReviewEnabled { get; set; } = false;
     public bool ProgressRiskEnabled { get; set; } = false;
+    public bool ProgressRiskMlEnabled { get; set; } = true;
+    public string ProgressRiskOnnxModelPath { get; set; } = "";
     public bool TopicSimilarityEnabled { get; set; } = false;
     public bool PreSemesterAiEnabled { get; set; } = false;
     public bool WorkflowAssistanceEnabled { get; set; } = false;
@@ -27,6 +29,22 @@ public sealed class AiAssistantOptions
     public bool SimulateTimeout { get; set; } = false;
     public bool SimulateFailure { get; set; } = false;
     public OpenAiOptions OpenAi { get; set; } = new();
+    public EmbeddingOptions Embedding { get; set; } = new();
+}
+
+public sealed class EmbeddingOptions
+{
+    /// <summary>Supported: LocalOnnx, OpenAI, HashedNgram.</summary>
+    public string Provider { get; set; } = "LocalOnnx";
+    public string ModelPath { get; set; } = "/var/lib/aipms/models/multilingual-e5-small";
+    public string ModelName { get; set; } = "intfloat/multilingual-e5-small-int8";
+    public string Endpoint { get; set; } = "";
+    public string ApiKey { get; set; } = "";
+    public int MaxSequenceLength { get; set; } = 256;
+    public double Bm25Weight { get; set; } = 1.15;
+    public double DenseWeight { get; set; } = 1.0;
+    public int RrfK { get; set; } = 20;
+    public double MinDenseSimilarityFloor { get; set; } = 0.78;
 }
 
 public sealed class OpenAiOptions

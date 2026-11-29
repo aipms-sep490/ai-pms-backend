@@ -30,6 +30,12 @@ services:
         target: /var/lib/aipms/files
         bind:
           create_host_path: false
+      - type: bind
+        source: ${AIPMS_MODELS_PATH:-/home/khaine161/.local/share/aipms/models}
+        target: /var/lib/aipms/models
+        read_only: true
+        bind:
+          create_host_path: false
       - keys:/var/lib/aipms/keys
       - logs:/var/log/aipms
     networks:

@@ -30,8 +30,11 @@ internal static class ProgressRiskExplanation
             if (string.IsNullOrWhiteSpace(summary) || summary.Length > 1200 ||
                 codes.Any(c => !result.Signals.Any(s => s.Code == c)) ||
                 (result.Signals.Count > 0 && codes.Length == 0)) throw new JsonException();
+            var combinedModel = result.ModelVersion.StartsWith("ONNX_", StringComparison.Ordinal)
+                ? $"{result.ModelVersion}+{provider.ModelVersion}"
+                : provider.ModelVersion;
             return result with { Summary = summary, GenerationStatus = "COMPLETED",
-                ModelVersion = provider.ModelVersion[..Math.Min(64, provider.ModelVersion.Length)] };
+                ModelVersion = combinedModel[..Math.Min(64, combinedModel.Length)] };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch

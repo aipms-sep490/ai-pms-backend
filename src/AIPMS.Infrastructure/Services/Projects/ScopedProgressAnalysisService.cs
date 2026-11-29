@@ -15,7 +15,8 @@ namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed class ScopedProgressAnalysisService(AipmsDbContext db, AiActorScope access,
     IProgressAnalysisService calculator, IAiRunStore runs, AiEvidenceCapture capture, TimeProvider clock,
-    IConfiguration configuration, IAiTextGenerationProvider provider)
+    IConfiguration configuration, IAiTextGenerationProvider provider,
+    IMlProgressRiskPredictor? mlPredictor = null)
     : IScopedProgressAnalysisService
 {
     private const int SourceLimit = 2000;
@@ -93,13 +94,27 @@ internal sealed class ScopedProgressAnalysisService(AipmsDbContext db, AiActorSc
                         Limitations = (result.Limitations ?? "") + " Meeting metrics include only meetings the actor is invited to." };
                 }
                 if (configuration.GetValue<bool>("AiAssistant:ProgressRiskEnabled"))
-                    result = await ProgressRiskEnricher.Enrich(db, access, scope, result, capture, now, ct);
+                    result = await ProgressRiskEnricher.Enrich(db, access, scope, result, capture, now, ct, mlPredictor, configuration);
                 result = result with { RunId = runId };
                 await tx.CommitAsync(ct);
             }
             if (record && configuration.GetValue<bool>("AiAssistant:ProgressRiskEnabled"))
                 result = await ProgressRiskExplanation.Explain(result, provider, configuration, ct);
             if (runId.HasValue) await runs.CompleteProgressAsync(runId.Value, result, ct);
+            if (record && result.DataStatus == "SUFFICIENT" && db.Database.IsRelational())
+            {
+                try
+                {
+                    decimal? riskScoreDec = result.RiskScore.HasValue ? (decimal)Math.Round(result.RiskScore.Value, 2) : null;
+                    var progressPctDec = (decimal)Math.Round(result.ProgressSummary.ProgressPercentage, 2);
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        IF OBJECT_ID(N'dbo.risk_history', N'U') IS NOT NULL
+                        INSERT INTO dbo.risk_history (project_id, risk_level, risk_score, overdue_tasks, blocked_tasks, unassigned_tasks, progress_percentage, recorded_at)
+                        VALUES ({projectId}, {result.RiskLevel}, {riskScoreDec}, {result.ProgressSummary.OverdueTasks}, {result.ProgressSummary.BlockedTasks}, {result.ProgressSummary.UnassignedTasks}, {progressPctDec}, {result.AnalysisTimeUtc});
+                        """, ct);
+                }
+                catch { /* Best-effort history recording; never fail the analysis response. */ }
+            }
             return result;
         }
         catch

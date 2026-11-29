@@ -1,0 +1,42 @@
+{
+  "feature_version": "FEATURE_SET_2.0",
+  "num_features": 14,
+  "feature_columns": [
+    "overdue_task_ratio",
+    "average_task_delay_days",
+    "blocked_task_ratio",
+    "milestone_completion_rate",
+    "milestone_delay_days",
+    "milestone_near_due_count",
+    "meeting_frequency_count",
+    "unassigned_task_ratio",
+    "stale_task_ratio",
+    "missing_deliverable_ratio",
+    "repeated_return_ratio",
+    "missed_meeting_count",
+    "deadline_coverage_ratio",
+    "task_completion_rate"
+  ],
+  "total_samples": 2400,
+  "train_cv_samples": 1920,
+  "heldout_test_samples": 480,
+  "class_distribution_total": {
+    "LOW": 1008,
+    "MEDIUM": 720,
+    "HIGH": 432,
+    "CRITICAL": 240
+  },
+  "class_distribution_train": {
+    "LOW": 806,
+    "MEDIUM": 576,
+    "HIGH": 346,
+    "CRITICAL": 192
+  },
+  "class_distribution_test": {
+    "LOW": 202,
+    "MEDIUM": 144,
+    "HIGH": 86,
+    "CRITICAL": 48
+  },
+  "real_staging_projects": 10
+}

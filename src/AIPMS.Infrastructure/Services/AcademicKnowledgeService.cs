@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Text.RegularExpressions;
 using System.Text.Json;
+using AIPMS.Application.Abstractions.AI;
 using AIPMS.Application.Abstractions.Auditing;
 using AIPMS.Application.Abstractions.Security;
 using AIPMS.Application.Abstractions.Storage;
@@ -33,7 +34,9 @@ internal sealed partial class AcademicKnowledgeService(
     IConfiguration configuration,
     ILogger<AcademicKnowledgeService>? logger = null,
     IFileStorage? fileStorage = null,
-    ITopicRepository? topicRepository = null) : IAcademicKnowledgeService
+    ITopicRepository? topicRepository = null,
+    IEmbeddingProvider? embeddingProvider = null,
+    IHybridTextRetriever? hybridRetriever = null) : IAcademicKnowledgeService
 {
     public async Task<PagedResult<KnowledgeDocumentDto>> ListAsync(long? departmentId, string? status, int page, int pageSize, CancellationToken ct)
     {
@@ -57,6 +60,7 @@ internal sealed partial class AcademicKnowledgeService(
         var now = clock.GetUtcNow().UtcDateTime;
         var document = new AcademicKnowledgeDocument { Title = request.Title.Trim(), DocumentType = request.DocumentType.Trim().ToUpperInvariant(), DepartmentId = request.DepartmentId, AcademicSemesterId = request.AcademicSemesterId, ProjectPeriodId = request.ProjectPeriodId, CreatedBy = actor, CreatedAt = now, UpdatedAt = now };
         var version = BuildVersion(document, request.Version, request.Content, request.SourceFileName, request.EffectiveFrom, request.EffectiveTo, request.Chunks, actor, now);
+        await IndexChunksAsync(version, document.Title, ct);
         document.Versions.Add(version); db.Add(document); await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(actor, "ACADEMIC_KNOWLEDGE_DOCUMENT_CREATED", "KNOWLEDGE_DOCUMENT", document.Id, new Dictionary<string, object?> { ["title"] = document.Title, ["documentType"] = document.DocumentType }), ct);
         await transaction.CommitAsync(ct); return ToDto(document);
@@ -70,6 +74,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (document.Status == "RETIRED") throw new ConflictException("A retired knowledge document cannot receive a new version.");
         var now = clock.GetUtcNow().UtcDateTime;
         var version = BuildVersion(document, request.Version, request.Content, request.SourceFileName, request.EffectiveFrom, request.EffectiveTo, request.Chunks, actor, now);
+        await IndexChunksAsync(version, document.Title, ct);
         db.Add(version); document.UpdatedAt = now; await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(actor, "ACADEMIC_KNOWLEDGE_VERSION_CREATED", "KNOWLEDGE_VERSION", version.Id, new Dictionary<string, object?> { ["documentId"] = documentId }), ct);
         await transaction.CommitAsync(ct); return ToVersionDto(version);
@@ -83,6 +88,7 @@ internal sealed partial class AcademicKnowledgeService(
         var version = document.Versions.OrderByDescending(x => x.Id).FirstOrDefault(x => x.Status == "DRAFT") ?? throw new ConflictException("A draft knowledge version is required before publishing.");
         await EnsureDepartmentScope(document.DepartmentId, ct);
         if (string.IsNullOrWhiteSpace(version.Content) || version.Chunks.Count == 0) throw new ConflictException("A knowledge version must contain content and at least one indexed chunk.");
+        await IndexChunksAsync(version, document.Title, ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var old = await db.AcademicKnowledgeDocumentVersions.Where(x => x.DocumentId == documentId && x.Status == "PUBLISHED").ToArrayAsync(ct);
         foreach (var row in old) row.Status = "RETIRED";
@@ -118,6 +124,7 @@ internal sealed partial class AcademicKnowledgeService(
         await EnsureDepartmentScope(version.Document.DepartmentId, ct);
         var now = clock.GetUtcNow().UtcDateTime;
         if (version.Chunks.Count == 0) version.Chunks.Add(new AcademicKnowledgeChunk { Ordinal = 0, Heading = "Nội dung chính", Content = version.Content, SearchText = version.Content.ToLowerInvariant() });
+        await IndexChunksAsync(version, version.Document.Title, ct);
         db.Add(new AcademicKnowledgeIndexJob { DocumentVersionId = version.Id, Status = "COMPLETED", CreatedAt = now, CompletedAt = now });
         await db.SaveChangesAsync(ct); await audit.RecordAsync(new(actor, "ACADEMIC_KNOWLEDGE_REINDEXED", "KNOWLEDGE_VERSION", version.Id, new Dictionary<string, object?> { ["documentId"] = documentId }), ct); await transaction.CommitAsync(ct); return ToVersionDto(version);
     }
@@ -694,10 +701,6 @@ internal sealed partial class AcademicKnowledgeService(
             var periods = await db.ProjectPeriods.Where(p => p.AcademicSemesterId == semesterId && p.Status == "ACTIVE" && p.StartAt <= now && p.EndAt > now).Select(p => p.Id).Take(2).ToArrayAsync(ct);
             if (periods.Length == 1) periodId = periods[0];
         }
-        var stop = new HashSet<string>("tôi toi cần can phải phai những nhung nào nao gì gi của cua với voi cho các cac một mot được duoc không khong hãy hay đang dang thế the này nay là la the what how please".Split(' '));
-        var terms = Regex.Matches(query.ToLowerInvariant(), @"[\p{L}\p{N}]+")
-            .Select(m => m.Value).Where(t => t.Length >= 2 && !stop.Contains(t)).Distinct().Take(12).ToArray();
-        if (terms.Length == 0) return [];
         var rows = db.AcademicKnowledgeChunks.AsNoTracking().Where(c => c.DocumentVersion.Status == "PUBLISHED"
             && c.DocumentVersion.Document.Status == "PUBLISHED"
             && (c.DocumentVersion.EffectiveFrom == null || c.DocumentVersion.EffectiveFrom <= now)
@@ -706,7 +709,73 @@ internal sealed partial class AcademicKnowledgeService(
             && (c.DocumentVersion.Document.DepartmentId != null || c.DocumentVersion.Document.AcademicSemesterId != null)
             && (c.DocumentVersion.Document.AcademicSemesterId == null || c.DocumentVersion.Document.AcademicSemesterId == semesterId)
             && (c.DocumentVersion.Document.ProjectPeriodId == null || c.DocumentVersion.Document.ProjectPeriodId == periodId));
-        // Compose SQL predicates before paging, keeping both query and materialization bounded.
+
+        if (hybridRetriever is not null)
+        {
+            var scopedChunks = await rows
+                .OrderByDescending(c => c.DocumentVersion.PublishedAt).ThenBy(c => c.Id)
+                .Take(500)
+                .Select(c => new
+                {
+                    c.Id, c.Content, c.Heading, c.PageNumber, c.DocumentVersionId,
+                    c.DocumentVersion.DocumentId, c.DocumentVersion.Version, c.DocumentVersion.EffectiveFrom,
+                    c.DocumentVersion.Document.Title, c.DocumentVersion.Document.DocumentType,
+                    c.NormalizedSearchText, c.EmbeddingJson, c.EmbeddingModel
+                })
+                .ToArrayAsync(ct);
+
+            if (scopedChunks.Length == 0) return [];
+
+            float[]? queryEmbedding = null;
+            if (embeddingProvider is not null)
+            {
+                queryEmbedding = await embeddingProvider.EmbedQueryAsync(query, ct);
+            }
+
+            var corpus = new List<HybridDocumentItem>(scopedChunks.Length);
+            foreach (var c in scopedChunks)
+            {
+                var combinedText = string.IsNullOrWhiteSpace(c.Heading)
+                    ? $"{c.Title}\n{c.Content}"
+                    : $"{c.Title} - {c.Heading}\n{c.Content}";
+                float[]? emb = TryParseEmbedding(c.EmbeddingJson);
+                if (emb is null && embeddingProvider is not null && queryEmbedding is not null)
+                {
+                    emb = await embeddingProvider.EmbedPassageAsync(combinedText, ct);
+                }
+                else if (emb is not null && queryEmbedding is not null && emb.Length != queryEmbedding.Length && embeddingProvider is not null)
+                {
+                    emb = await embeddingProvider.EmbedPassageAsync(combinedText, ct);
+                }
+                corpus.Add(new HybridDocumentItem(
+                    c.Id.ToString(),
+                    combinedText,
+                    c.NormalizedSearchText,
+                    emb));
+            }
+
+            var denseFloor = embeddingProvider?.IsSemanticActive == true
+                ? configuration.GetValue<double?>("AiAssistant:Embedding:MinDenseSimilarityFloor") ?? 0.78
+                : 0.12;
+            var ranked = hybridRetriever.Rank(query, queryEmbedding, corpus, topK: 8, minBm25OrDenseFloor: denseFloor);
+            if (ranked.Count > 0)
+            {
+                var byId = scopedChunks.ToDictionary(c => c.Id.ToString(), StringComparer.Ordinal);
+                return ranked
+                    .Where(h => byId.ContainsKey(h.Id))
+                    .Select(h => byId[h.Id])
+                    .Select(c => new KnowledgeCitationDto(c.DocumentId, c.DocumentVersionId, c.Title, c.Version,
+                        c.DocumentType, c.Heading, c.PageNumber, c.EffectiveFrom, c.Content.Length > 1000 ? c.Content[..1000] : c.Content))
+                    .ToArray();
+            }
+            return [];
+        }
+
+        // Legacy lexical fallback when IHybridTextRetriever is not wired (e.g., direct unit-test construction).
+        var stop = new HashSet<string>("tôi toi cần can phải phai những nhung nào nao gì gi của cua với voi cho các cac một mot được duoc không khong hãy hay đang dang thế the này nay là la the what how please".Split(' '));
+        var terms = Regex.Matches(query.ToLowerInvariant(), @"[\p{L}\p{N}]+")
+            .Select(m => m.Value).Where(t => t.Length >= 2 && !stop.Contains(t)).Distinct().Take(12).ToArray();
+        if (terms.Length == 0) return [];
         var matches = rows.Where(_ => false);
         foreach (var term in terms) matches = matches.Union(rows.Where(c => c.SearchText.Contains(term) || c.DocumentVersion.Document.Title.Contains(term)));
         var candidates = await matches.OrderByDescending(c => c.DocumentVersion.PublishedAt).ThenBy(c => c.Id).Take(80)
@@ -770,12 +839,92 @@ internal sealed partial class AcademicKnowledgeService(
         if (string.IsNullOrWhiteSpace(version) || version.Length > 64 || string.IsNullOrWhiteSpace(content) || content.Length > 100000 || file?.Length > 255 || (from.HasValue && to.HasValue && from >= to)) throw new ArgumentException("Invalid version, content or effective dates.");
         if (document.Versions.Any(v => v.Version == version.Trim())) throw new ConflictException("Version already exists.");
         if (inputs?.Count > 100) throw new ArgumentException("At most 100 chunks are allowed.");
-        var chunks = inputs is { Count: > 0 } ? inputs : Enumerable.Range(0, (content.Length + 999) / 1000).Select(i => new KnowledgeChunkInput(null, null, content.Substring(i * 1000, Math.Min(1000, content.Length - i * 1000)))).ToArray();
+        var chunks = inputs is { Count: > 0 } ? inputs : SplitSemanticOverlapChunks(content.Trim(), maxChunkChars: 900, overlapChars: 150);
         if (chunks.Any(c => string.IsNullOrWhiteSpace(c.Content) || c.Content.Length > 4000 || c.Heading?.Length > 500 || c.PageNumber < 1)) throw new ArgumentException("Invalid chunk content, heading or page.");
         var v = new AcademicKnowledgeDocumentVersion { Document = document, Version = version.Trim(), Content = content.Trim(), SourceFileName = file, SourceChecksum = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))), EffectiveFrom = from, EffectiveTo = to, CreatedBy = actor, CreatedAt = now };
         var i = 0;
         foreach (var c in chunks) v.Chunks.Add(new AcademicKnowledgeChunk { Ordinal = i++, Heading = c.Heading, PageNumber = c.PageNumber, Content = c.Content.Trim(), SearchText = c.Content.Trim().ToLowerInvariant() });
         return v;
+    }
+
+    private async Task IndexChunksAsync(AcademicKnowledgeDocumentVersion version, string documentTitle, CancellationToken ct)
+    {
+        foreach (var chunk in version.Chunks)
+        {
+            var combined = string.IsNullOrWhiteSpace(chunk.Heading)
+                ? $"{documentTitle}\n{chunk.Content}"
+                : $"{documentTitle} - {chunk.Heading}\n{chunk.Content}";
+            chunk.SearchText = chunk.Content.Trim().ToLowerInvariant();
+            if (hybridRetriever is not null)
+                chunk.NormalizedSearchText = hybridRetriever.NormalizeForSearch(combined);
+
+            if (embeddingProvider is not null)
+            {
+                var vec = await embeddingProvider.EmbedPassageAsync(combined, ct);
+                chunk.EmbeddingJson = JsonSerializer.Serialize(vec);
+                chunk.EmbeddingModel = embeddingProvider.ModelId;
+                chunk.EmbeddingDim = vec.Length;
+            }
+        }
+    }
+
+    private static float[]? TryParseEmbedding(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<float[]>(json); }
+        catch { return null; }
+    }
+
+    private static IReadOnlyList<KnowledgeChunkInput> SplitSemanticOverlapChunks(string content, int maxChunkChars, int overlapChars)
+    {
+        if (content.Length <= maxChunkChars)
+            return [new KnowledgeChunkInput(null, null, content)];
+
+        var paragraphs = content.Split(["\r\n\r\n", "\n\n"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var result = new List<KnowledgeChunkInput>();
+        var current = new StringBuilder();
+        string? activeHeading = null;
+
+        void FlushCurrent()
+        {
+            var text = current.ToString().Trim();
+            if (text.Length > 0) result.Add(new KnowledgeChunkInput(activeHeading, null, text));
+            var tail = text.Length > overlapChars ? text[^overlapChars..] : text;
+            current.Clear();
+            if (tail.Length > 0 && result.Count < 99) current.Append(tail).Append("\n\n");
+        }
+
+        foreach (var para in paragraphs)
+        {
+            if (result.Count >= 99) break;
+            if (para.Length <= 120 && (para.StartsWith('#') || Regex.IsMatch(para, @"^(Điều|Mục|Chương|Phần|\d+\.)\s", RegexOptions.IgnoreCase)))
+                activeHeading = para.TrimStart('#', ' ');
+
+            if (para.Length > maxChunkChars)
+            {
+                if (current.Length > 0) FlushCurrent();
+                var step = Math.Max(200, maxChunkChars - overlapChars);
+                for (var pos = 0; pos < para.Length && result.Count < 100; pos += step)
+                {
+                    var len = Math.Min(maxChunkChars, para.Length - pos);
+                    result.Add(new KnowledgeChunkInput(activeHeading, null, para.Substring(pos, len).Trim()));
+                    if (pos + len >= para.Length) break;
+                }
+                current.Clear();
+                continue;
+            }
+
+            if (current.Length + para.Length + 2 > maxChunkChars && current.Length > overlapChars)
+                FlushCurrent();
+
+            current.Append(para).Append("\n\n");
+        }
+
+        var remaining = current.ToString().Trim();
+        if (remaining.Length > 0 && result.Count < 100 && (result.Count == 0 || !result[^1].Content.EndsWith(remaining, StringComparison.Ordinal)))
+            result.Add(new KnowledgeChunkInput(activeHeading, null, remaining));
+
+        return result.Count > 0 ? result : [new KnowledgeChunkInput(null, null, content[..Math.Min(1000, content.Length)])];
     }
     private static KnowledgeDocumentDto ToDto(AcademicKnowledgeDocument x) => new(x.Id, x.Title, x.DocumentType, x.DepartmentId, x.AcademicSemesterId, x.ProjectPeriodId, x.Status, x.CurrentVersion, x.CreatedAt, x.UpdatedAt);
     private static KnowledgeVersionDto ToVersionDto(AcademicKnowledgeDocumentVersion x) => new(x.Id, x.DocumentId, x.Version, x.Status, x.SourceFileName, x.EffectiveFrom, x.EffectiveTo, x.CreatedAt, x.PublishedAt, x.Chunks.Count);

@@ -1,0 +1,133 @@
+name: AI & MLOps Quality Gate
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - 'ml/**'
+      - 'eval/**'
+      - 'src/AIPMS.AI/**'
+      - 'src/AIPMS.Infrastructure/Services/AcademicKnowledgeService.cs'
+      - 'src/AIPMS.Infrastructure/Services/Projects/ProgressRisk*.cs'
+      - 'src/AIPMS.Infrastructure/Services/Topics/TopicSimilarity*.cs'
+      - '.github/workflows/ai-mlops-eval.yml'
+  pull_request:
+    paths:
+      - 'ml/**'
+      - 'eval/**'
+      - 'src/AIPMS.AI/**'
+      - '.github/workflows/ai-mlops-eval.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ai-mlops-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ml-progress-risk-gate:
+    name: Train, Evaluate & Gate ONNX Risk Ensemble
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: ml/progress-risk/requirements.txt
+
+      - name: Install Python ML dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r ml/progress-risk/requirements.txt
+
+      - name: Run 5-Fold Stratified CV, SMOTE Augmentation, SHAP & ONNX Export Gate
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+        run: |
+          python ml/progress-risk/train_and_evaluate.py --ci-gate
+
+      - name: Upload ML Model & Evaluation Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: progress-risk-ml-artifacts
+          path: |
+            src/AIPMS.AI/Models/Artifacts/progress_risk_ensemble.onnx
+            src/AIPMS.AI/Models/Artifacts/progress_risk_metadata.json
+            ml/progress-risk/artifacts/onnx_parity_vectors.json
+            ml/progress-risk/reports/
+
+  hybrid-rag-retrieval-gate:
+    name: Golden RAG & Topic Similarity Retrieval Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install RAG eval dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scikit-learn onnxruntime sentencepiece huggingface_hub
+
+      - name: Cache multilingual-e5-small INT8 ONNX model
+        id: e5-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/aipms/models/multilingual-e5-small
+          key: multilingual-e5-small-int8-v1
+
+      - name: Download multilingual-e5-small ONNX if cache miss
+        if: steps.e5-cache.outputs.cache-hit != 'true'
+        run: |
+          python - << 'PY'
+          import os, shutil
+          from huggingface_hub import hf_hub_download
+          out = os.path.expanduser("~/.local/share/aipms/models/multilingual-e5-small")
+          os.makedirs(out, exist_ok=True)
+          for remote, local in [
+              ("onnx/model_quantized.onnx", "model_quantized.onnx"),
+              ("sentencepiece.bpe.model", "sentencepiece.bpe.model"),
+              ("tokenizer.json", "tokenizer.json"),
+              ("config.json", "config.json"),
+          ]:
+              shutil.copyfile(hf_hub_download("Xenova/multilingual-e5-small", remote), os.path.join(out, local))
+          PY
+
+      - name: Run Golden Benchmark Quality Gate (Recall@3, MRR, Topic ABTT)
+        run: |
+          python eval/ai-benchmark/build_golden_datasets.py
+          python eval/ai-benchmark/run_rag_benchmark.py --ci-gate
+
+      - name: Upload RAG Benchmark Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: hybrid-rag-eval-reports
+          path: eval/ai-benchmark/reports/
+
+  dotnet-onnx-parity-tests:
+    name: .NET 8 ONNX Parity, Hybrid RAG & Clean Architecture Tests
+    needs: [ml-progress-risk-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download newly trained ONNX artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: progress-risk-ml-artifacts
+          path: .
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run .NET AI, ONNX Parity, and Architecture Unit Tests
+        run: |
+          dotnet test tests/AIPMS.UnitTests/AIPMS.UnitTests.csproj \
+            --filter "FullyQualifiedName~HybridRagAndOnnxRiskTests|FullyQualifiedName~DependencyRuleTests|FullyQualifiedName~TopicSimilarityAnalyzerTests|FullyQualifiedName~ProjectProgressAnalysisDtoMapperTests|FullyQualifiedName~AiSuiteServiceTests" \
+            --configuration Release \
+            --nologo

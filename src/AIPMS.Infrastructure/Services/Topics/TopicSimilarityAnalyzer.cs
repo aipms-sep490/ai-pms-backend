@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using AIPMS.Application.Abstractions.AI;
 using AIPMS.Application.Features.AiAssistant.Abstractions;
 using AIPMS.Application.Features.Topics.DTOs;
 using AIPMS.Domain.Topics;
@@ -24,13 +25,16 @@ internal static class TopicSimilarityAnalyzer
 
     internal static async Task<TopicSimilarityAnalysis> Analyze(IAiTextGenerationProvider provider,
         IConfiguration configuration, TopicAiSimilarityRequest input, TopicSimilarityCandidate[] candidates,
-        bool truncated, CancellationToken ct, ILogger? logger = null)
+        bool truncated, CancellationToken ct, ILogger? logger = null,
+        IEmbeddingProvider? embeddingProvider = null, IHybridTextRetriever? hybridRetriever = null)
     {
         ct.ThrowIfCancellationRequested();
         if (candidates.Length == 0)
             return new("INSUFFICIENT_DATA", [], "Chưa có đề tài trong phạm vi để đối chiếu ý tưởng.", Advisory,
                 0, "NONE");
-        var selected = Select(input, candidates);
+        var selected = embeddingProvider is not null && hybridRetriever is not null
+            ? await SelectHybridAsync(input, candidates, embeddingProvider, hybridRetriever, ct)
+            : Select(input, candidates);
         var limitation = Advisory + (truncated || selected.Length < candidates.Length
             ? " Tập đối chiếu đã được giới hạn; kết quả không loại trừ đề tài tương tự nằm ngoài tập đã phân tích." : "");
         if (string.IsNullOrWhiteSpace(input.ProblemStatement) || string.IsNullOrWhiteSpace(input.Objectives)
@@ -80,6 +84,41 @@ internal static class TopicSimilarityAnalyzer
         return candidates.Select((candidate, order) => new { candidate, order, score = Overlap(words, Words(Evidence(candidate))) })
             .OrderByDescending(x => x.score).ThenBy(x => x.order).Take(8).Select(x => x.candidate)
             .Concat(candidates.Take(4)).DistinctBy(c => (c.SourceType, c.Id)).Take(MaxCandidates).ToArray();
+    }
+
+    /// <summary>
+    /// Hybrid BM25 + Multilingual Dense Embedding + RRF candidate pre-selector
+    /// that surfaces cross-lingual (VI/EN) and paraphrased similar topics into
+    /// the bounded LLM review window.
+    /// </summary>
+    internal static async Task<TopicSimilarityCandidate[]> SelectHybridAsync(
+        TopicAiSimilarityRequest input,
+        TopicSimilarityCandidate[] candidates,
+        IEmbeddingProvider embeddingProvider,
+        IHybridTextRetriever hybridRetriever,
+        CancellationToken ct)
+    {
+        var proposalText = Proposal(input);
+        var queryEmb = await embeddingProvider.EmbedQueryAsync(proposalText, ct);
+        var corpus = new List<HybridDocumentItem>(candidates.Length);
+        for (var i = 0; i < candidates.Length; i++)
+        {
+            var ev = Evidence(candidates[i]);
+            var emb = await embeddingProvider.EmbedPassageAsync(ev, ct);
+            corpus.Add(new HybridDocumentItem(i.ToString(), ev, null, emb));
+        }
+
+        var hits = hybridRetriever.Rank(proposalText, queryEmb, corpus, topK: 8, minBm25OrDenseFloor: 0.0);
+        var hybridTop = hits
+            .Select(h => int.TryParse(h.Id, out var idx) && idx >= 0 && idx < candidates.Length ? candidates[idx] : null)
+            .Where(c => c is not null)
+            .Cast<TopicSimilarityCandidate>();
+
+        return hybridTop
+            .Concat(candidates)
+            .DistinctBy(c => (c.SourceType, c.Id))
+            .Take(MaxCandidates)
+            .ToArray();
     }
 
     private static HashSet<string> Words(string text) => TopicRules.NormalizeTitle(text)

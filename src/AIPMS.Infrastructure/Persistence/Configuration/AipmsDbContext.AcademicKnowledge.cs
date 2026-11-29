@@ -48,7 +48,19 @@ public partial class AipmsDbContext
         {
             e.ToTable("academic_knowledge_chunks"); e.HasKey(x => x.Id);
             e.Property(x => x.Heading).HasMaxLength(500); e.Property(x => x.Content).IsRequired(); e.Property(x => x.SearchText).IsRequired();
+            e.Property(x => x.EmbeddingModel).HasMaxLength(128);
             e.HasIndex(x => new { x.DocumentVersionId, x.Ordinal }).IsUnique();
+        });
+        model.Entity<AiEvalRun>(e =>
+        {
+            e.ToTable("ai_eval_runs"); e.HasKey(x => x.Id);
+            e.Property(x => x.EvalKind).HasMaxLength(48).IsUnicode(false).IsRequired();
+            e.Property(x => x.ModelVersion).HasMaxLength(128).IsRequired();
+            e.Property(x => x.DatasetVersion).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(24).IsUnicode(false).IsRequired();
+            e.Property(x => x.PrimaryMetricName).HasMaxLength(64).IsUnicode(false);
+            e.Property(x => x.MetricsJson).IsRequired();
+            e.HasIndex(x => new { x.EvalKind, x.CreatedAt });
         });
         model.Entity<AcademicKnowledgeIndexJob>(e =>
         {
@@ -66,7 +78,7 @@ public partial class AipmsDbContext
         });
         // Database-first SQL uses snake_case; restrict this convention to these entities.
         var knowledgeTypes = new[] { typeof(AssistantConversation), typeof(AssistantConversationTurn), typeof(AcademicKnowledgeDocument), typeof(AcademicKnowledgeDocumentVersion),
-            typeof(AcademicKnowledgeChunk), typeof(AcademicKnowledgeIndexJob), typeof(AcademicKnowledgeQueryRun), typeof(AcademicKnowledgePublication) };
+            typeof(AcademicKnowledgeChunk), typeof(AcademicKnowledgeIndexJob), typeof(AcademicKnowledgeQueryRun), typeof(AcademicKnowledgePublication), typeof(AiEvalRun) };
         foreach (var type in knowledgeTypes)
         foreach (var property in model.Entity(type).Metadata.GetProperties())
         {

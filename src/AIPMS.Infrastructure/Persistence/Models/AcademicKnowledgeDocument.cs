@@ -44,7 +44,26 @@ public sealed class AcademicKnowledgeChunk
     public int? PageNumber { get; set; }
     public string Content { get; set; } = "";
     public string SearchText { get; set; } = "";
+    public string? NormalizedSearchText { get; set; }
+    public string? EmbeddingJson { get; set; }
+    public string? EmbeddingModel { get; set; }
+    public int? EmbeddingDim { get; set; }
     public AcademicKnowledgeDocumentVersion DocumentVersion { get; set; } = null!;
+}
+
+public sealed class AiEvalRun
+{
+    public long Id { get; set; }
+    public string EvalKind { get; set; } = "";
+    public string ModelVersion { get; set; } = "";
+    public string DatasetVersion { get; set; } = "";
+    public string Status { get; set; } = "PASSED";
+    public string? PrimaryMetricName { get; set; }
+    public double? PrimaryMetricValue { get; set; }
+    public double? BaselineMetricValue { get; set; }
+    public double? GainOverBaseline { get; set; }
+    public string MetricsJson { get; set; } = "{}";
+    public DateTime CreatedAt { get; set; }
 }
 
 public sealed class AcademicKnowledgeIndexJob

@@ -32,6 +32,9 @@ public sealed record ProjectProgressAnalysisDto(
     public IReadOnlyList<AIPMS.Application.Features.AiAssistant.Models.EvidenceReferenceDto> ProjectEvidence { get; init; } = [];
     public string? HealthPulseStatus { get; init; }
     public AIPMS.Application.Features.ProjectHub.HealthPulseSignalsDto? HealthPulseSignals { get; init; }
+    public string InferenceMode { get; init; } = "RULE_BASED";
+    public IReadOnlyDictionary<string, double>? ClassProbabilities { get; init; }
+    public IReadOnlyList<AIPMS.Application.Abstractions.AI.MlFeatureContributionDto>? MlFeatureContributions { get; init; }
     public IReadOnlyList<RiskFactorDto> Reasons => Factors;
 }
 
