@@ -193,4 +193,22 @@ public sealed partial class SupervisorRequestEndpointTests
         var filtered = await Body<SupervisorRecommendationPreview>(await leader.GetAsync(url + "?pageSize=1"));
         Assert.Equal(1, filtered.Candidates.TotalCount); Assert.Equal(other, Assert.Single(filtered.Candidates.Items).Candidate.Id);
     }
+
+    [Fact]
+    public async Task Recommendations_work_for_pre_approval_draft_projects_without_frozen_snapshot()
+    {
+        var s = await database.SeedAsync();
+        var p = await SeedProject(s);
+        await using (var db = database.CreateContext())
+        {
+            (await db.Projects.FindAsync(p.Id))!.Status = "DRAFT";
+            await db.SaveChangesAsync();
+        }
+        using var app = new SupervisorFactory(database, clock: new Clock());
+        EnableRecommendations(app);
+        using var leader = app.CreateAuthenticatedClient(p.LeaderId);
+        var preview = await Body<SupervisorRecommendationPreview>(await leader.GetAsync(Recommendations(p.Id)));
+        Assert.Equal(1, preview.Candidates.TotalCount);
+        Assert.Equal(s.ProfileId, Assert.Single(preview.Candidates.Items).Candidate.Id);
+    }
 }

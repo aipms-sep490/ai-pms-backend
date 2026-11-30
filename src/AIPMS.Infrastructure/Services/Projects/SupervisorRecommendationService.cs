@@ -41,7 +41,13 @@ internal sealed class SupervisorRecommendationService(AipmsDbContext db, Supervi
         await policy.Read(projectId, ct);
         var actor = await access.EnsureCanReadAsync(ct);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: true);
-        if (scope.Provenance != "FROZEN_REGISTRATION_SNAPSHOT")
+        var hasValidPreApprovalScope = scope.Provenance == "CURRENT_CONFIGURATION"
+            && scope.LeadDepartmentId is > 0
+            && scope.DepartmentIds.Count > 0
+            && scope.MajorIds.Count > 0
+            && scope.MajorDepartmentIds is not null
+            && scope.MajorDepartmentIds.Count == scope.MajorIds.Count;
+        if (scope.Provenance != "FROZEN_REGISTRATION_SNAPSHOT" && !hasValidPreApprovalScope)
             throw new ConflictException("Frozen academic scope is required.", "ACADEMIC_SCOPE_UNKNOWN");
         var assignments = await db.SupervisorAssignments.AsNoTracking().Where(a => a.ProjectId == projectId
             && a.EndedAt == null && a.SupervisorProfile.UserId == actor.UserId)
