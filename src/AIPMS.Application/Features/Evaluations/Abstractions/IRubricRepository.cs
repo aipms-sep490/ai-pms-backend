@@ -38,4 +38,6 @@ public interface IRubricRepository
         ApproveAsync(rubricId, approvalId, actorId, approvalReference, now, ct);
     Task NotifyApprovalRequestedAsync(long rubricId, long actorId, string rubricCode, string rubricName, IReadOnlyCollection<long> departmentIds, DateTime now, CancellationToken ct) =>
         Task.CompletedTask;
+    Task<RubricRecord?> GetPreviousVersionAsync(long rootRubricId, int versionNumber, RubricActor actor, CancellationToken ct) =>
+        Task.FromResult<RubricRecord?>(null);
 }

@@ -129,8 +129,9 @@ public sealed class ProjectsController(ISender sender) : ControllerBase
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ProjectDto>> DeselectTopic(
         long id,
-        CancellationToken cancellationToken) =>
-        Ok(await sender.Send(new DeselectProjectTopicCommand(id), cancellationToken));
+        [FromQuery] string? concurrencyToken = null,
+        CancellationToken cancellationToken = default) =>
+        Ok(await sender.Send(new DeselectProjectTopicCommand(id, concurrencyToken), cancellationToken));
 
     [HttpGet("{id}")]
     [ProducesResponseType<ProjectDto>(StatusCodes.Status200OK)]

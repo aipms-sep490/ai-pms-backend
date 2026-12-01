@@ -98,15 +98,16 @@ public sealed class UpdateProjectActionItemStatusCommandHandler(
         var isAdmin = await repository.HasAdminRoleInDbAsync(actorId, cancellationToken);
         var isLeader = await repository.IsProjectLeaderAsync(projectId, actorId, cancellationToken);
         var isSupervisor = await repository.IsAssignedSupervisorAsync(projectId, actorId, cancellationToken);
+        var isLeadDeptStaff = await repository.IsLeadDepartmentStaffAsync(projectId, actorId, cancellationToken);
 
         var isTerminalReopen = (currentStatus == "DONE" && targetStatus == "IN_PROGRESS")
             || (currentStatus == "CANCELLED" && targetStatus == "TODO");
 
         if (isTerminalReopen)
         {
-            if (!isAdmin && !isLeader && !isSupervisor)
+            if (!isAdmin && !isLeader && !isSupervisor && !isLeadDeptStaff)
             {
-                throw new ForbiddenException("Only the team leader, assigned supervisor, or admin can reopen a completed or cancelled action item.");
+                throw new ForbiddenException("Only the team leader, assigned supervisor, or admin (or lead department staff) can reopen a completed or cancelled action item.");
             }
         }
         else
@@ -114,9 +115,9 @@ public sealed class UpdateProjectActionItemStatusCommandHandler(
             var isAssignee = existing.OwnerId == actorId;
             var isEligibleAssignee = isAssignee && await repository.IsEligibleOwnerAsync(projectId, actorId, cancellationToken);
 
-            if (!isAdmin && !isLeader && !isSupervisor && !isEligibleAssignee)
+            if (!isAdmin && !isLeader && !isSupervisor && !isLeadDeptStaff && !isEligibleAssignee)
             {
-                throw new ForbiddenException("Only the assignee, team leader, assigned supervisor, or admin can update action item status.");
+                throw new ForbiddenException("Only the assignee, team leader, assigned supervisor, or admin (or lead department staff) can update action item status.");
             }
         }
 

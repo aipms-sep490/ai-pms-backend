@@ -146,7 +146,7 @@ internal sealed class PreSemesterRolloverService(
             .Select(v => new { v.ProjectPeriodId, v.Status })
             .ToListAsync(ct);
         var policyDraft = policyVersions.Count(v => v.Status == "DRAFT");
-        var policyPub = policyVersions.Where(v => v.Status == "PUBLISHED").Select(v => v.ProjectPeriodId).Distinct().Count();
+        var policyPub = policyVersions.Where(v => v.Status is "PUBLISHED" or "LOCKED" or "ACTIVE").Select(v => v.ProjectPeriodId).Distinct().Count();
         var policyTotal = policyVersions.Select(v => v.ProjectPeriodId).Distinct().Count();
 
         // 3. Review Gate Templates
@@ -176,8 +176,7 @@ internal sealed class PreSemesterRolloverService(
             .Select(v => new { v.RubricId, v.Status })
             .ToListAsync(ct);
         var rubricPub = rubricVersions.Count(v => v.Status == "PUBLISHED");
-        var rubricDraft = rubricIds.Length - rubricPub - rubricVersions.Count(v => v.Status == "RETIRED");
-        if (rubricDraft < 0) rubricDraft = 0;
+        var rubricDraft = rubricVersions.Count(v => v.Status is "DRAFT" or "PENDING_APPROVAL");
 
         // 5. Cold Report Templates
         var deptMajorIds = deptMajorTokens.Select(m => m.Id).ToArray();

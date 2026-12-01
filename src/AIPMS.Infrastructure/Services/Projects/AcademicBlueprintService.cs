@@ -286,10 +286,10 @@ internal sealed partial class AcademicBlueprintService(
         var oldParticipatingDeptId = bp.ParticipatingDepartmentId;
         bp.Name = request.Name.Trim();
         bp.ParticipatingDepartmentId = nextParticipatingDeptId;
-        bp.PeriodPolicyVersionId = request.PeriodPolicyVersionId ?? bp.PeriodPolicyVersionId;
-        bp.GateTemplateId = request.GateTemplateId ?? bp.GateTemplateId;
-        bp.MilestoneTemplateId = request.MilestoneTemplateId ?? bp.MilestoneTemplateId;
-        bp.RubricId = request.RubricId ?? bp.RubricId;
+        bp.PeriodPolicyVersionId = request.PeriodPolicyVersionId;
+        bp.GateTemplateId = request.GateTemplateId;
+        bp.MilestoneTemplateId = request.MilestoneTemplateId;
+        bp.RubricId = request.RubricId;
         bp.ConfigJson = JsonSerializer.Serialize(request.Config, JsonOpts);
         bp.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         bp.ConcurrencyToken = Guid.NewGuid();

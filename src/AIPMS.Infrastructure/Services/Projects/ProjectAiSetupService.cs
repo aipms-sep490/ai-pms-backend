@@ -521,7 +521,7 @@ internal sealed partial class ProjectAiSetupService(
             {
                 LearningOutcome = node.LearningOutcome?.Trim(),
                 EvidenceGuidance = node.EvidenceGuidance?.Trim(),
-                TargetScope = string.IsNullOrWhiteSpace(node.TargetScope) ? null : node.TargetScope.Trim().ToUpperInvariant(),
+                TargetScope = AssistantSetupPlanParser.NormalizeRubricCriterionTargetScope(node.TargetScope),
                 IsIntegration = node.IsIntegration,
                 Levels = levels,
                 Children = kids

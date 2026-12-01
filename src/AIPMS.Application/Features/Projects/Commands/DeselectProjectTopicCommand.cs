@@ -10,7 +10,7 @@ using MediatR;
 
 namespace AIPMS.Application.Features.Projects.Commands;
 
-public sealed record DeselectProjectTopicCommand(long ProjectId) : IRequest<ProjectDto>;
+public sealed record DeselectProjectTopicCommand(long ProjectId, string? ConcurrencyToken = null) : IRequest<ProjectDto>;
 
 public sealed class DeselectProjectTopicCommandHandler(
     IProjectRepository repository,
@@ -29,6 +29,12 @@ public sealed class DeselectProjectTopicCommandHandler(
 
             if (!await repository.IsTeamLeaderAsync(project.TeamId, actorUserId, ct))
                 throw new ForbiddenException("Only the Team Leader can deselect the project's topic.");
+
+            if (!string.IsNullOrWhiteSpace(request.ConcurrencyToken)
+                && !string.Equals(project.ConcurrencyToken, request.ConcurrencyToken.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ConflictException("The project has been modified by another request. Reload before retrying.");
+            }
 
             if (project.Status is not ("DRAFT" or "REVISION_REQUIRED"))
                 throw new ConflictException("Topic can only be deselected while the project is in DRAFT or REVISION_REQUIRED status.");

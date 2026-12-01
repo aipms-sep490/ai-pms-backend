@@ -280,15 +280,41 @@ public sealed partial class GroundedAiTextGenerationProvider
     private static string GenerateTaskBreakdownFallback(JsonElement root)
     {
         var title = ReadStr(root, "taskTitle", "Công việc đồ án");
+        long? taskMajorId = root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("taskPrimaryMajorId", out var tmProp)
+            && tmProp.ValueKind == JsonValueKind.Number
+            && tmProp.TryGetInt64(out var parsedMajorId)
+            ? parsedMajorId
+            : null;
+        var taskMajorName = ReadStr(root, "taskPrimaryMajorName", "");
         var recs = new List<object>();
         if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("members", out var m) && m.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in m.EnumerateArray().Take(2))
+            var candidates = m.EnumerateArray()
+                .Select(item =>
+                {
+                    var uid = item.TryGetProperty("userId", out var uidEl) && uidEl.ValueKind == JsonValueKind.Number ? uidEl.GetInt64() : 0L;
+                    long? memMajorId = item.TryGetProperty("majorId", out var mIdEl) && mIdEl.ValueKind == JsonValueKind.Number && mIdEl.TryGetInt64(out var mv) ? mv : null;
+                    var memMajorName = ReadStr(item, "majorName", "");
+                    var openCount = item.TryGetProperty("openTaskCount", out var ocEl) && ocEl.ValueKind == JsonValueKind.Number ? ocEl.GetInt32() : 0;
+                    var majorMatch = taskMajorId.HasValue && memMajorId == taskMajorId.Value;
+                    return new { uid, memMajorName, openCount, majorMatch };
+                })
+                .Where(c => c.uid > 0)
+                .OrderByDescending(c => c.majorMatch)
+                .ThenBy(c => c.openCount)
+                .ThenBy(c => c.uid)
+                .Take(2);
+
+            foreach (var c in candidates)
             {
+                var majorNote = c.majorMatch && !string.IsNullOrWhiteSpace(taskMajorName)
+                    ? $"Đúng chuyên ngành {taskMajorName}"
+                    : (!string.IsNullOrWhiteSpace(c.memMajorName) ? $"Chuyên ngành {c.memMajorName}" : "Thành viên nhóm");
                 recs.Add(new
                 {
-                    userId = item.TryGetProperty("userId", out var uid) ? uid.GetInt64() : 0L,
-                    reason = "Phù hợp dựa trên tải công việc hiện tại và vai trò trong nhóm."
+                    userId = c.uid,
+                    reason = $"{majorNote} và đang có tải công việc thấp ({c.openCount} task đang mở)."
                 });
             }
         }
@@ -351,21 +377,121 @@ public sealed partial class GroundedAiTextGenerationProvider
     private static string GenerateTeamSkillGapFallback(JsonElement root)
     {
         var name = ReadStr(root, "teamName", "Nhóm đồ án");
+        var projectMode = ReadStr(root, "projectMode", "SINGLE_MAJOR");
+        var isInterdisciplinary = string.Equals(projectMode, "INTERDISCIPLINARY", StringComparison.OrdinalIgnoreCase);
+
+        var memberList = new List<(long UserId, string FullName, string MajorName, string Role)>();
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("members", out var mArr) && mArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var m in mArr.EnumerateArray())
+            {
+                var uid = m.TryGetProperty("userId", out var uEl) && uEl.ValueKind == JsonValueKind.Number ? uEl.GetInt64() : 0L;
+                var fullName = ReadStr(m, "fullName", $"Thành viên #{uid}");
+                var majorName = ReadStr(m, "majorName", "Chưa xác định");
+                var role = ReadStr(m, "role", "Thành viên");
+                if (uid > 0) memberList.Add((uid, fullName, majorName, role));
+            }
+        }
+
+        static bool IsMarketingMajor(string major) =>
+            major.Contains("MKT", StringComparison.OrdinalIgnoreCase)
+            || major.Contains("Marketing", StringComparison.OrdinalIgnoreCase)
+            || major.Contains("Truyền thông", StringComparison.OrdinalIgnoreCase)
+            || major.Contains("Kinh doanh", StringComparison.OrdinalIgnoreCase);
+
+        var mktMembers = memberList.Where(m => IsMarketingMajor(m.MajorName)).ToList();
+        var techMembers = memberList.Where(m => !IsMarketingMajor(m.MajorName)).ToList();
+
+        var coverage = new List<object>();
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("majorRequirements", out var reqArr) && reqArr.ValueKind == JsonValueKind.Array && reqArr.GetArrayLength() > 0)
+        {
+            foreach (var req in reqArr.EnumerateArray())
+            {
+                var reqMajor = ReadStr(req, "major", "Chuyên ngành");
+                var minReq = req.TryGetProperty("minMembers", out var mn) && mn.ValueKind == JsonValueKind.Number ? mn.GetInt32() : 1;
+                var matched = memberList.Where(m => m.MajorName.Contains(reqMajor, StringComparison.OrdinalIgnoreCase) || reqMajor.Contains(m.MajorName, StringComparison.OrdinalIgnoreCase)).ToList();
+                var st = matched.Count >= minReq ? "COVERED" : matched.Count > 0 ? "WEAK" : "MISSING";
+                coverage.Add(new
+                {
+                    skillOrRole = $"Chuyên môn ngành {reqMajor}",
+                    status = st,
+                    coveredByMembers = matched.Select(x => x.FullName).ToArray(),
+                    note = matched.Count >= minReq
+                        ? $"Đã đạt định mức tối thiểu ({matched.Count}/{minReq} thành viên)."
+                        : $"Cần tối thiểu {minReq} thành viên ngành {reqMajor} (hiện có {matched.Count})."
+                });
+            }
+        }
+        else
+        {
+            coverage.Add(new
+            {
+                skillOrRole = "Phát triển kỹ thuật (Backend / Frontend / Data)",
+                status = techMembers.Count > 0 ? "COVERED" : "MISSING",
+                coveredByMembers = techMembers.Select(x => x.FullName).ToArray(),
+                note = techMembers.Count > 0 ? $"Có {techMembers.Count} thành viên khối kỹ thuật." : "Chưa có thành viên khối kỹ thuật."
+            });
+        }
+
+        if (isInterdisciplinary || mktMembers.Count > 0)
+        {
+            coverage.Add(new
+            {
+                skillOrRole = "Chiến lược Marketing, Go-to-Market & đo lường không trả phí (POL-04)",
+                status = mktMembers.Count > 0 ? "COVERED" : "MISSING",
+                coveredByMembers = mktMembers.Select(x => x.FullName).ToArray(),
+                note = mktMembers.Count > 0
+                    ? $"Phụ trách nghiên cứu thị trường, phễu nội dung và đo lường organic ({mktMembers.Count} thành viên)."
+                    : "Đồ án liên ngành đang thiếu thành viên khối Marketing (POL-04)."
+            });
+            coverage.Add(new
+            {
+                skillOrRole = "Tích hợp liên ngành IT × MKT & Đầu ra chung (INT-01)",
+                status = (techMembers.Count > 0 && mktMembers.Count > 0) ? "WEAK" : "MISSING",
+                coveredByMembers = memberList.Take(2).Select(x => x.FullName).ToArray(),
+                note = "Cần chỉ định đầu mối đồng bộ dữ liệu, tracking và nghiệm thu hạng mục INT-01 xuyên suốt G1–G3."
+            });
+        }
+        else
+        {
+            coverage.Add(new
+            {
+                skillOrRole = "Kiểm thử & Triển khai (QA / DevOps)",
+                status = memberList.Count >= 3 ? "WEAK" : "MISSING",
+                coveredByMembers = memberList.Take(1).Select(x => x.FullName).ToArray(),
+                note = "Cần phân công rõ người phụ trách kiểm thử và CI/CD."
+            });
+        }
+
+        var roleSuggestions = memberList.Select(m =>
+        {
+            var suggestedRole = IsMarketingMajor(m.MajorName)
+                ? (m.Role == "Trưởng nhóm" ? "Trưởng nhóm & Phụ trách Marketing / GTM (POL-04)" : "Phụ trách Chiến lược Marketing & Phân tích người dùng")
+                : (m.Role == "Trưởng nhóm" ? "Trưởng nhóm & Kiến trúc hệ thống / Tích hợp INT-01" : "Kỹ sư phát triển sản phẩm & Kiểm thử");
+            var strengths = IsMarketingMajor(m.MajorName)
+                ? new[] { $"Chuyên ngành {m.MajorName}", "Phân tích thị trường & đo lường organic" }
+                : new[] { $"Chuyên ngành {m.MajorName}", "Thiết kế kỹ thuật & xây dựng hệ thống" };
+            return (object)new { userId = m.UserId, suggestedRole, strengths };
+        }).ToArray();
+
+        var missingCount = coverage.Count(c => (string?)c.GetType().GetProperty("status")?.GetValue(c) == "MISSING");
+        var readinessScore = Math.Clamp(85 - missingCount * 15, 35, 92);
+
+        var onboarding = new List<string>
+        {
+            "Phân công rõ vai trò chính và vai trò dự phòng cho từng mảng chuyên môn.",
+            "Chốt sớm Thỏa thuận làm việc nhóm (Working Agreement) trước khi bắt đầu Sprint 1."
+        };
+        if (isInterdisciplinary)
+            onboarding.Add("Thiết lập quy ước bàn giao giữa nhóm CNTT và Marketing cho đầu ra tích hợp INT-01 ngay từ Gate 1.");
+
         return JsonSerializer.Serialize(new
         {
-            readinessScore = 78,
-            summary = $"Đánh giá cấu trúc chuyên ngành và hồ sơ năng lực của {name} so với phạm vi đề tài.",
-            coverageMatrix = new[]
-            {
-                new { skillOrRole = "Phát triển cốt lõi (Backend / Frontend)", status = "COVERED", coveredByMembers = Array.Empty<string>(), note = "Nhóm có thành viên chuyên ngành liên quan." },
-                new { skillOrRole = "Kiểm thử & Triển khai (QA / DevOps)", status = "WEAK", coveredByMembers = Array.Empty<string>(), note = "Cần phân công rõ người phụ trách kiểm thử và CI/CD." }
-            },
-            roleSuggestions = Array.Empty<object>(),
-            onboardingRecommendations = new[]
-            {
-                "Phân công rõ vai trò chính và vai trò dự phòng cho từng mảng kỹ thuật.",
-                "Chốt sớm Thỏa thuận làm việc nhóm (Working Agreement) trước khi bắt đầu Sprint 1."
-            }
+            readinessScore,
+            summary = $"Đánh giá cấu trúc chuyên ngành ({projectMode}) và hồ sơ năng lực của {name} ({memberList.Count} thành viên) so với phạm vi đề tài.",
+            coverageMatrix = coverage,
+            roleSuggestions,
+            onboardingRecommendations = onboarding
         });
     }
 

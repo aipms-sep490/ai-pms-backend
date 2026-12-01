@@ -210,7 +210,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
         foreach (var r in result.Items)
         {
             var perms = await ComputePermissionsAsync(r, actor, ct);
-            dtos.Add(r.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals));
+            dtos.Add(r.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount));
         }
         return new(dtos.ToArray(), result.Page, result.PageSize, result.TotalCount);
     }
@@ -220,7 +220,14 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
         var actor = await Actor(ct);
         var rubric = await Load(id, actor, false, ct);
         var perms = await ComputePermissionsAsync(rubric, actor, ct);
-        return rubric.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        RubricDto? previous = null;
+        if (rubric.Version > 1)
+        {
+            var prevRecord = await repository.GetPreviousVersionAsync(rubric.RootRubricId, rubric.Version, actor, ct);
+            if (prevRecord is not null)
+                previous = prevRecord.ToDto(requiredLevelCount: options.RequiredLevelCount);
+        }
+        return rubric.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount, previous);
     }
 
     public Task<RubricDto> Create(CreateRubricRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -237,7 +244,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             input.EffectiveFrom, input.EffectiveTo, ct, input.ParticipatingDepartmentId);
         await Audit("RUBRIC_CREATED", rubric, actor.UserId, ct);
         var perms = await ComputePermissionsAsync(rubric, actor, ct);
-        return rubric.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return rubric.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> Update(long id, UpdateRubricRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -256,7 +263,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             input.EffectiveFrom, input.EffectiveTo, ct, input.ParticipatingDepartmentId);
         await Audit("RUBRIC_UPDATED", updated, actor.UserId, ct);
         var perms = await ComputePermissionsAsync(updated, actor, ct);
-        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> SubmitForApproval(long id, SubmitRubricForApprovalRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -287,7 +294,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             ["participatingDepartmentId"] = rubric.ParticipatingDepartmentId
         });
         var perms = await ComputePermissionsAsync(updated, actor, ct);
-        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> Approve(long id, ApproveRubricRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -347,7 +354,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             ["activeDepartmentStaffCount"] = activeStaffCount
         });
         var perms = await ComputePermissionsAsync(updated, actor, ct);
-        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> Reject(long id, RejectRubricRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -393,7 +400,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             ["reason"] = input.Reason.Trim()
         });
         var perms = await ComputePermissionsAsync(updated, actor, ct);
-        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> ChangeStatus(long id, string token, bool publish, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -417,7 +424,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             clock.GetUtcNow().UtcDateTime, ct);
         await Audit(publish ? "RUBRIC_PUBLISHED" : "RUBRIC_RETIRED", updated, actor.UserId, ct);
         var perms = await ComputePermissionsAsync(updated, actor, ct);
-        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject);
+        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, requiredLevelCount: options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> NewVersion(long id, CreateRubricVersionRequest input, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -435,7 +442,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             rubric.EffectiveFrom, rubric.EffectiveTo, ct, rubric.ParticipatingDepartmentId);
         await Audit("RUBRIC_VERSION_CREATED", created, actor.UserId, ct);
         var perms = await ComputePermissionsAsync(created, actor, ct);
-        return created.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return created.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<RubricDto> CloneCriterion(long id, long criterionId, string token, CancellationToken ct) => repository.InTransactionAsync(async () =>
@@ -489,7 +496,7 @@ public sealed class RubricWorkflow(IRubricRepository repository, ICurrentUser cu
             rubric.EvaluationScope, rubric.EffectiveFrom, rubric.EffectiveTo, ct, rubric.ParticipatingDepartmentId);
         await Audit("RUBRIC_CRITERION_CLONED", updated, actor.UserId, ct, new() { ["clonedFromCriterionId"] = criterionId });
         var perms = await ComputePermissionsAsync(updated, actor, ct);
-        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals);
+        return updated.ToDto(perms.CanSubmit, perms.CanApprove, perms.CanReject, perms.RequiresApprovalReferenceForSelfApproval, perms.Approvals, options.RequiredLevelCount);
     }, ct);
 
     public Task<bool> Delete(long id, string token, CancellationToken ct) => repository.InTransactionAsync(async () =>

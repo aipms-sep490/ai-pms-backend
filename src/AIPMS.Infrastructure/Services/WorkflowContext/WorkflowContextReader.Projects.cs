@@ -136,6 +136,8 @@ internal sealed partial class WorkflowContextReader
             Action("reject_project", reviewGate, reviewEvidence, (Transition(ProjectStatus.Rejected), "INVALID_PROJECT_STATE")),
             Action("approve_project", reviewGate, reviewEvidence, (Transition(ProjectStatus.Approved), "INVALID_PROJECT_STATE"),
                 (departmentsApproved, "DEPARTMENT_APPROVALS_INCOMPLETE")),
+            Action("lead_override_approve", reviewGate, reviewEvidence, (project.Status == "UNDER_REVIEW", "INVALID_PROJECT_STATE"),
+                (hybrid, "INTERDISCIPLINARY_REQUIRED"), (academicReview.CanLeadOverride, "LEAD_OVERRIDE_NOT_ELIGIBLE")),
             Action("approve_department", (actor.Staff && actor.Academic.HasActiveDepartmentScope, "DEPARTMENT_STAFF_REQUIRED"),
                 (project.Status == "UNDER_REVIEW", "INVALID_PROJECT_STATE"), (myDecision is not null, "NOT_REQUIRED_DEPARTMENT"),
                 (myDecision?.Decision == "PENDING", "DEPARTMENT_ALREADY_DECIDED")),

@@ -20,6 +20,7 @@ public partial class AipmsDbContext
             e.Property(x => x.ReviewReason).HasMaxLength(1000);
             e.HasOne(x => x.Task).WithMany().HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne(x => x.PredecessorTask).WithMany().HasForeignKey(x => x.PredecessorTaskId).OnDelete(DeleteBehavior.NoAction);
+            e.HasQueryFilter(x => x.Task.DeletedAt == null && x.PredecessorTask.DeletedAt == null);
             e.HasOne(x => x.ReopenHistory).WithMany().HasForeignKey(x => x.ReopenHistoryId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<M.User>().WithMany().HasForeignKey(x => x.ReopenedBy).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<M.User>().WithMany().HasForeignKey(x => x.ReviewedBy).OnDelete(DeleteBehavior.NoAction);

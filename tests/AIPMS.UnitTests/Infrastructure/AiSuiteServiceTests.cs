@@ -334,7 +334,7 @@ public sealed class AiSuiteServiceTests
         Assert.Contains(inter.Components, c => c.Scope == "COMMON" && c.Stage == "DEFENSE" && c.StudentWeightPercent == 28m && c.IsIntegration);
         Assert.Contains(inter.Components, c => c.Scope == "MAJOR_SPECIFIC" && c.MajorId == 1 && c.StudentWeightPercent == 40m);
         Assert.Contains(inter.Components, c => c.Scope == "MAJOR_SPECIFIC" && c.MajorId == 2 && c.StudentWeightPercent == 40m);
-        Assert.Equal(2, inter.Components.Count(c => c.Scope == "INDIVIDUAL" && c.Stage == "ON_GOING" && c.RubricId == 0 && c.RequiredEvaluators == 0 && c.StudentWeightPercent == 20m));
+        Assert.Equal(2, inter.Components.Count(c => c.Scope == "INDIVIDUAL" && c.Stage == "ON_GOING" && c.RubricId == null && c.RequiredEvaluators == 0 && c.StudentWeightPercent == 20m));
 
         // Single-major project 21: 30% COLD + 50% DEFENSE + 20% INDIVIDUAL(POL-03)
         db.Teams.Add(new M.Team { Id = 11, AcademicSemesterId = 1, Code = "T11", Name = "Nhóm Đơn Ngành 11", Status = "ACTIVE", CreatedBy = 1 });
@@ -348,7 +348,7 @@ public sealed class AiSuiteServiceTests
         Assert.Equal(100m, single.Components.Sum(c => c.ProjectWeightPercent));
         Assert.Contains(single.Components, c => c.Scope == "COMMON" && c.Stage == "COLD" && c.StudentWeightPercent == 30m);
         Assert.Contains(single.Components, c => c.Scope == "COMMON" && c.Stage == "DEFENSE" && c.StudentWeightPercent == 50m);
-        Assert.Contains(single.Components, c => c.Scope == "INDIVIDUAL" && c.Stage == "ON_GOING" && c.RubricId == 0 && c.RequiredEvaluators == 0 && c.StudentWeightPercent == 20m);
+        Assert.Contains(single.Components, c => c.Scope == "INDIVIDUAL" && c.Stage == "ON_GOING" && c.RubricId == null && c.RequiredEvaluators == 0 && c.StudentWeightPercent == 20m);
     }
 
     [Fact]

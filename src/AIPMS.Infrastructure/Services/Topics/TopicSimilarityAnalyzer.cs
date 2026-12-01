@@ -43,7 +43,38 @@ internal static class TopicSimilarityAnalyzer
         TopicSimilarityAnalysis Fallback() => new("FALLBACK", [],
             "Chưa hoàn tất kiểm tra ý tưởng bằng AI. Kết quả so tên và từ khóa vẫn có thể dùng để tham khảo.",
             limitation + " Chưa thể kết luận không có ý tưởng trùng.", 0, provider.ModelVersion);
-        if (provider.ModelVersion.StartsWith("GROUNDED_LOCAL", StringComparison.Ordinal)) return Fallback();
+        if (provider.ModelVersion.StartsWith("GROUNDED_LOCAL", StringComparison.Ordinal))
+        {
+            var proposalWords = Words(Proposal(input));
+            var proposalExcerpt = string.IsNullOrWhiteSpace(input.Title) ? "Đề tài đề xuất" : input.Title.Trim();
+            var localMatches = selected
+                .Select(c => new { Candidate = c, Score = Overlap(proposalWords, Words(Evidence(c))) })
+                .Where(x => x.Score > 0d)
+                .OrderByDescending(x => x.Score)
+                .Take(3)
+                .Select(x =>
+                {
+                    var lvl = x.Score >= 0.45 ? "MEDIUM" : "LOW";
+                    var pct = (int)Math.Round(x.Score * 100);
+                    return new TopicAiSimilarityMatchDto(
+                        x.Candidate.Id,
+                        x.Candidate.SourceType,
+                        x.Candidate.Title,
+                        x.Candidate.SemesterCode,
+                        lvl,
+                        $"Đối chiếu cục bộ (Hybrid/Lexical): phát hiện mức trùng lặp từ vựng ~{pct}% về chủ đề/từ khóa với đề tài này.",
+                        [$"Trùng từ khóa / thuật ngữ chính (~{pct}%)"],
+                        ["Cần giảng viên đối chiếu thêm mục tiêu và phạm vi chi tiết do đang chạy chế độ dự phòng cục bộ."],
+                        x.Candidate.Title.Trim(),
+                        proposalExcerpt);
+                })
+                .ToArray();
+            var localSummary = localMatches.Length > 0
+                ? $"Đang chạy chế độ đối chiếu cục bộ (không gọi LLM): tìm thấy {localMatches.Length} đề tài có trùng lặp từ khóa/ngữ cảnh cần tham khảo."
+                : "Chưa hoàn tất kiểm tra ý tưởng bằng AI. Kết quả so tên và từ khóa vẫn có thể dùng để tham khảo.";
+            return new("FALLBACK", localMatches, localSummary,
+                limitation + " Chưa thể kết luận không có ý tưởng trùng.", selected.Length, provider.ModelVersion);
+        }
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

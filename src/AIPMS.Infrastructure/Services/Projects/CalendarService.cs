@@ -31,7 +31,8 @@ internal sealed partial class CalendarService(AipmsDbContext db, ICurrentUser cu
         public string? DeepLink { get; init; }
     }
     private sealed record AccessScope(long Actor, long? DepartmentId, bool Lecturer, long[] Projects, long[] WholeProjects, string[] MajorKeys,
-        long[] CheckpointProjects, long[] StudentProjects, string[] StudentMajorKeys);
+        long[] CheckpointProjects, long[] StudentProjects, string[] StudentMajorKeys,
+        HashSet<long> PrimaryProjects, Dictionary<long, long> MentorMajorByProject);
     private sealed class ScopeRow
     {
         public long ProjectId { get; set; }
@@ -67,7 +68,32 @@ internal sealed partial class CalendarService(AipmsDbContext db, ICurrentUser cu
             page[^1].DueAt, page[^1].SourceId, page[^1].SourceOrder, queryKey)))) : null;
         await tx.CommitAsync(ct);
         return new(page.Select(x => new CalendarItemDto(x.SourceType, x.SourceId, x.ProjectId, x.ProjectCode, x.ProjectTitle, x.Title,
-            Utc(x.StartAt), Utc(x.EndAt), DateTime.SpecifyKind(x.DueAt, DateTimeKind.Utc), x.Status, x.DeepLink)).ToArray(), next, more, true);
+            Utc(x.StartAt), Utc(x.EndAt), DateTime.SpecifyKind(x.DueAt, DateTimeKind.Utc), x.Status, RewriteDeepLink(x, scope))).ToArray(), next, more, true);
+    }
+
+    private static string? RewriteDeepLink(CalendarRow row, AccessScope scope)
+    {
+        var link = row.DeepLink;
+        if (string.IsNullOrEmpty(link)) return link;
+        if (scope.Lecturer && !scope.StudentProjects.Contains(row.ProjectId)
+            && !scope.PrimaryProjects.Contains(row.ProjectId)
+            && scope.MentorMajorByProject.TryGetValue(row.ProjectId, out var majorId))
+        {
+            var supPrefix = $"/supervisor/projects/{row.ProjectId}/";
+            if (link.StartsWith(supPrefix, StringComparison.Ordinal))
+            {
+                var tail = link[supPrefix.Length..];
+                if (tail.StartsWith("tasks/", StringComparison.Ordinal)
+                    || tail.StartsWith("meetings/", StringComparison.Ordinal)
+                    || tail.StartsWith("reports", StringComparison.Ordinal)
+                    || tail.StartsWith("final-submission", StringComparison.Ordinal))
+                {
+                    return $"/mentor/projects/{row.ProjectId}/majors/{majorId}/{tail}";
+                }
+                return $"/mentor/projects/{row.ProjectId}/majors/{majorId}/workspace";
+            }
+        }
+        return link;
     }
     private static DateTime? Utc(DateTime? date) => date.HasValue ? DateTime.SpecifyKind(date.Value, DateTimeKind.Utc) : null;
     private static Cursor? Decode(string? text, string query, DateTime from, DateTime to)
@@ -89,7 +115,7 @@ internal sealed partial class CalendarService(AipmsDbContext db, ICurrentUser cu
             .Select(u => new { u.DepartmentId, Active = u.Department != null && u.Department.IsActive && u.Department.Organization.IsActive,
                 Staff = u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), Student = u.UserRoleUsers.Any(r => r.Role.Code == "STUDENT"),
                 Lecturer = u.UserRoleUsers.Any(r => r.Role.Code == "LECTURER") }).SingleOrDefaultAsync(ct) ?? throw new ForbiddenException();
-        if (!account.Active) return new(actor, account.DepartmentId, false, [], [], [], [], [], []);
+        if (!account.Active) return new(actor, account.DepartmentId, false, [], [], [], [], [], [], [], []);
         // Bound discovery and batch frozen authority; avoid one query per project or calendar item.
         var candidates = await db.Database.SqlQuery<ScopeRow>($"""
             SELECT TOP (1001) p.id ProjectId, sem.organization_id OrganizationId, snap.snapshot_json SnapshotJson,
@@ -130,6 +156,8 @@ internal sealed partial class CalendarService(AipmsDbContext db, ICurrentUser cu
                 if (account.Staff && registration.MajorDepartmentIds![major.MajorId] == account.DepartmentId || mentors.Any(a => a.ProjectId == row.ProjectId && a.MajorId == major.MajorId))
                     majors.Add($"{row.ProjectId}:{major.MajorId}");
         }
-        return new(actor, account.DepartmentId, account.Lecturer, projectIds, whole.ToArray(), majors.ToArray(), checkpoints.ToArray(), students.ToArray(), studentMajors.ToArray());
+        var primaryProjects = valid.Where(x => x.Row.Primary).Select(x => x.Row.ProjectId).ToHashSet();
+        var mentorMajorByProject = mentors.GroupBy(m => m.ProjectId).ToDictionary(g => g.Key, g => g.First().MajorId);
+        return new(actor, account.DepartmentId, account.Lecturer, projectIds, whole.ToArray(), majors.ToArray(), checkpoints.ToArray(), students.ToArray(), studentMajors.ToArray(), primaryProjects, mentorMajorByProject);
     }
 }

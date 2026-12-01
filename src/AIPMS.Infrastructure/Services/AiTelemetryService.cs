@@ -63,7 +63,18 @@ internal sealed class AiTelemetryService(
                 r.FeedbackRating))
             .ToArrayAsync(ct);
 
-        var allRuns = aiRuns.Concat(knowledgeRuns).ToArray();
+        var copilotRuns = await db.Set<AiCopilotSnapshot>().AsNoTracking()
+            .Where(s => s.CreatedAt >= since)
+            .Select(s => new RunSample(
+                "AI_COPILOT_SNAPSHOT",
+                s.Status,
+                s.ModelVersion ?? "UNKNOWN",
+                s.CreatedAt,
+                s.CreatedAt,
+                null))
+            .ToArrayAsync(ct);
+
+        var allRuns = aiRuns.Concat(knowledgeRuns).Concat(copilotRuns).ToArray();
 
         // KPI metrics
         var total = allRuns.Length;

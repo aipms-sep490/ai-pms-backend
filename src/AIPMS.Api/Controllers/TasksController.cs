@@ -50,6 +50,7 @@ public sealed class TasksController(ISender sender) : ControllerBase
         [FromQuery] int pageSize = 10,
         [FromQuery] long? majorId = null,
         [FromQuery] string? disciplineRole = null,
+        [FromQuery] long? sprintId = null,
         CancellationToken cancellationToken = default)
     {
         var query = new GetTasksQuery(
@@ -65,7 +66,7 @@ public sealed class TasksController(ISender sender) : ControllerBase
             isBlocked,
             page,
             pageSize,
-            majorId, disciplineRole);
+            majorId, disciplineRole, sprintId);
 
         return Ok(await sender.Send(query, cancellationToken));
     }

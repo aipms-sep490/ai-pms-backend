@@ -239,6 +239,10 @@ public sealed class ProjectActionItemHandlerTests
         public bool HasAdminRole { get; set; } = false;
         public Task<bool> HasAdminRoleInDbAsync(long userId, CancellationToken cancellationToken = default) =>
             Task.FromResult(HasAdminRole);
+
+        public bool IsLeadDeptStaff { get; set; } = false;
+        public Task<bool> IsLeadDepartmentStaffAsync(long projectId, long userId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(IsLeadDeptStaff);
     }
 
     private sealed class StubProgressRepo : IProgressReportRepository

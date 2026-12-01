@@ -23,7 +23,8 @@ public sealed record ReviewGateDefinitionDto(string Id, string Code, int Sequenc
     DateTime? Start, DateTime? End, string ReviewerPolicy, string ReviewScope, IReadOnlyList<ReviewGateRequirementDto> Requirements,
     decimal? Weight = null);
 public sealed record ReviewGateRequirementDto(string Id, string Code, string Title, string? Description, string Type,
-    string Scope, long? MajorId, long? TargetStudentId, string Verification, bool Required);
+    string Scope, long? MajorId, long? TargetStudentId, string Verification, bool Required,
+    string TargetCardinality = "PROJECT");
 
 public sealed record StudentReviewTimelineDto(string ProjectId, string ProjectCode, string ProjectName, string ProjectMode,
     string Major, string EffectivePolicyVersion, string CurrentGateCode, IReadOnlyList<StudentGateInstanceDto> Gates,
@@ -61,7 +62,7 @@ public sealed record SubmitReviewGateForReviewRequest(string? Notes, string? Con
 public sealed record AssignedReviewItemDto(string Id, string ProjectId, string ProjectCode, string ProjectName, string GateCode,
     string GateTitle, string Scope, DateTime? DueAt, string Status, string? LatestDecision,
     IReadOnlyList<StudentGateRequirementDto> Requirements, string? ReviewerNotes, string ConcurrencyToken,
-    int Page = 1, int PageSize = 100, long TotalCount = 0, long? LatestPackageId = null);
+    int Page = 1, int PageSize = 100, long TotalCount = 0, long? LatestPackageId = null, long? GateInstanceId = null);
 public sealed record VerifyReviewGateEvidenceRequest(string RequirementId, string Decision, string? Feedback, string ConcurrencyToken,
     long? PackageId = null, long? EvidenceId = null, int? EvidenceVersion = null);
 public sealed record SubmitReviewGateDecisionRequest(string Decision, string Notes, string ConcurrencyToken, long? PackageId = null);
@@ -87,7 +88,7 @@ public sealed record ProjectReviewMatrixRowDto(string ProjectId, string ProjectN
     IReadOnlyDictionary<string, IReadOnlyList<string>> BlockingReasons,
     IReadOnlyDictionary<string, string>? HybridScopes, IReadOnlyDictionary<string, string>? HybridScopeLabels = null,
     bool HasTasks = true, IReadOnlyDictionary<string, string>? GateDecisionSources = null,
-    string? ProjectCode = null);
+    string? ProjectCode = null, IReadOnlyDictionary<string, string>? HybridScopeTokens = null);
 public sealed record DefenseReadinessDto(string ProjectId, string ProjectName, bool IsReady, int BlockedCount,
     IReadOnlyList<DefenseConditionDto> Conditions, string? ProjectCode = null);
 public sealed record DefenseConditionDto(string Id, string Title, bool? Satisfied, string Detail, bool IsMandatory);

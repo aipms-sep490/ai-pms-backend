@@ -242,6 +242,8 @@ internal sealed partial class ProjectChecklistService
 
         var status = finalSub is not null ? "LOCKED" : (draft?.LockWorkflowStatus ?? "OPEN");
         var blockers = finalSub is not null ? new List<string>() : await ComputePreDefenseBlockersAsync(projectId, draft, ct);
+        var hasG3Checklist = await db.Set<ProjectGateChecklist>().AsNoTracking()
+            .AnyAsync(c => c.ProjectId == projectId && db.ProjectGateInstances.Any(g => g.Id == c.GateInstanceId && g.Code == "G3"), ct);
 
         return new PreDefenseLockStatusDto(
             projectId,
@@ -256,7 +258,8 @@ internal sealed partial class ProjectChecklistService
             finalSub?.Id,
             coldPkg?.Id,
             draft?.ConcurrencyToken.ToString("N"),
-            blockers);
+            blockers,
+            hasG3Checklist);
     }
 
     public async Task<PreDefenseLockStatusDto> RequestFinalLockAsync(long projectId, string? concurrencyToken = null, CancellationToken ct = default)

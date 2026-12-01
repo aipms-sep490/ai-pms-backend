@@ -658,9 +658,9 @@ internal sealed partial class AiSuiteService
                 baseline.Add(new(
                     "Điểm quá trình cá nhân (POL-03 · 20%)",
                     "INDIVIDUAL", singleMajor?.MajorId, singleMajor?.Name,
-                    0L, "POL-03", "Điểm quá trình cá nhân 3 cổng G1(20%)/G2(35%)/G3(45%)", "ON_GOING",
+                    null, "POL-03", "Điểm quá trình cá nhân 3 cổng G1(20%)/G2(35%)/G3(45%)", "ON_GOING",
                     0m, 20m, 0,
-                    "POL-03: 20% điểm quá trình cá nhân do GVHD chính chốt qua 3 Gate (G1=20%, G2=35%, G3=45%), không sử dụng Rubric hội đồng (RubricId=0, RequiredEvaluators=0).",
+                    "POL-03: 20% điểm quá trình cá nhân do GVHD chính chốt qua 3 Gate (G1=20%, G2=35%, G3=45%), không sử dụng Rubric hội đồng (RubricId=null, RequiredEvaluators=0).",
                     IsIntegration: false));
             }
             else
@@ -710,7 +710,7 @@ internal sealed partial class AiSuiteService
                     baseline.Add(new(
                         $"Điểm quá trình cá nhân {m.Code} (POL-03 · 20%)",
                         "INDIVIDUAL", m.MajorId, m.Name,
-                        0L, "POL-03", "Điểm quá trình cá nhân 3 cổng G1(20%)/G2(35%)/G3(45%)", "ON_GOING",
+                        null, "POL-03", "Điểm quá trình cá nhân 3 cổng G1(20%)/G2(35%)/G3(45%)", "ON_GOING",
                         0m, 20m, 0,
                         $"POL-03: 20% điểm quá trình cá nhân cho sinh viên ngành {m.Name} do GVHD chính chốt qua 3 Gate (20/35/45), không dùng Rubric hội đồng.",
                         IsIntegration: false));
@@ -728,10 +728,10 @@ internal sealed partial class AiSuiteService
                 var prompt = AiSuiteIdentity + " " +
                     "[AI_SUITE_EVAL_SCHEME_SUGGEST] Đề xuất phân bổ Phổ điểm đánh giá cuối kỳ theo chuẩn POL_V4_DECIMAL (POL-01/POL-03/POL-05) chỉ sử dụng rubricId thật trong availablePublishedRubrics. " +
                     "QUY TẮC BẮT BUỘC: " +
-                    "1) Đơn ngành (IT_ONLY/MKT_ONLY): 30% COMMON COLD (projectWeightPercent=37.5, requiredEvaluators>=2) + 50% COMMON DEFENSE (projectWeightPercent=62.5, requiredEvaluators>=3) + 20% INDIVIDUAL ON_GOING (projectWeightPercent=0, rubricId=0, requiredEvaluators=0). " +
-                    "2) Liên ngành (IT_MKT): 12% COMMON COLD (projectWeightPercent=15, requiredEvaluators>=2) + 28% COMMON DEFENSE (projectWeightPercent=35, requiredEvaluators>=3, isIntegration=true) + 40% MAJOR_SPECIFIC mỗi ngành (tổng projectWeightPercent=50, requiredEvaluators>=2) + 20% INDIVIDUAL ON_GOING mỗi ngành (projectWeightPercent=0, rubricId=0, requiredEvaluators=0). " +
+                    "1) Đơn ngành (IT_ONLY/MKT_ONLY): 30% COMMON COLD (projectWeightPercent=37.5, requiredEvaluators>=2) + 50% COMMON DEFENSE (projectWeightPercent=62.5, requiredEvaluators>=3) + 20% INDIVIDUAL ON_GOING (projectWeightPercent=0, rubricId=null, requiredEvaluators=0). " +
+                    "2) Liên ngành (IT_MKT): 12% COMMON COLD (projectWeightPercent=15, requiredEvaluators>=2) + 28% COMMON DEFENSE (projectWeightPercent=35, requiredEvaluators>=3, isIntegration=true) + 40% MAJOR_SPECIFIC mỗi ngành (tổng projectWeightPercent=50, requiredEvaluators>=2) + 20% INDIVIDUAL ON_GOING mỗi ngành (projectWeightPercent=0, rubricId=null, requiredEvaluators=0). " +
                     "3) Tổng projectWeightPercent = 100; với MỖI ngành, tổng studentWeightPercent (COMMON + MAJOR_SPECIFIC + INDIVIDUAL của ngành) = 100; passThreshold = 5.0; sàn liệt cấu phần = 4.00. " +
-                    "Trả ONLY raw JSON: {\"suggestedName\":string,\"suggestedPassThreshold\":5.0,\"summary\":string,\"components\":[{\"name\":string,\"scope\":\"COMMON|MAJOR_SPECIFIC|INDIVIDUAL\",\"majorId\":number|null,\"rubricId\":number,\"stage\":\"ON_GOING|COLD|DEFENSE\",\"projectWeightPercent\":number,\"studentWeightPercent\":number,\"requiredEvaluators\":number,\"isIntegration\":boolean,\"rationale\":string}],\"warnings\":string[]}.";
+                    "Trả ONLY raw JSON: {\"suggestedName\":string,\"suggestedPassThreshold\":5.0,\"summary\":string,\"components\":[{\"name\":string,\"scope\":\"COMMON|MAJOR_SPECIFIC|INDIVIDUAL\",\"majorId\":number|null,\"rubricId\":number|null,\"stage\":\"ON_GOING|COLD|DEFENSE\",\"projectWeightPercent\":number,\"studentWeightPercent\":number,\"requiredEvaluators\":number,\"isIntegration\":boolean,\"rationale\":string}],\"warnings\":string[]}.";
                 try
                 {
                     var raw = await CallAiAsync(prompt, new
@@ -779,7 +779,7 @@ internal sealed partial class AiSuiteService
                                     candidate.Add(new(
                                         ReadString(el, "name", "Điểm quá trình cá nhân (POL-03 · 20%)", 200),
                                         "INDIVIDUAL", mid, mid.HasValue ? majorById[mid.Value] : null,
-                                        0L, "POL-03", "Điểm quá trình cá nhân 3 cổng G1(20%)/G2(35%)/G3(45%)", "ON_GOING",
+                                        null, "POL-03", "Điểm quá trình cá nhân 3 cổng G1(20%)/G2(35%)/G3(45%)", "ON_GOING",
                                         0m, sw, 0,
                                         ReadString(el, "rationale", "POL-03: Điểm quá trình cá nhân 20% qua 3 Gate (20/35/45).", 300),
                                         IsIntegration: false));

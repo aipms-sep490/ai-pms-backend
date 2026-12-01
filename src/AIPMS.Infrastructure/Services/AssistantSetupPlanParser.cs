@@ -139,8 +139,7 @@ internal static class AssistantSetupPlanParser
                     }
                 }
                 var isIntegration = item.TryGetProperty("isIntegration", out var intEl) && intEl.ValueKind == JsonValueKind.True;
-                var targetScope = Text(item, "targetScope", 24)?.ToUpperInvariant();
-                if (targetScope is not (null or "COMMON" or "MAJOR_SPECIFIC" or "INTEGRATION" or "INDIVIDUAL")) targetScope = null;
+                var targetScope = NormalizeRubricCriterionTargetScope(Text(item, "targetScope", 24));
                 criteria.Add(new(tempKey, parentKey, Text(item, "criterionCode", 32), cName, Text(item, "description", 1000),
                     Math.Round(weight, 2), maxScore, required, Text(item, "learningOutcome", 300),
                     Text(item, "evidenceGuidance", 500), levels, isIntegration, targetScope));
@@ -592,6 +591,18 @@ internal static class AssistantSetupPlanParser
         && Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$")
         && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             ? date.ToUniversalTime() : null;
+
+    internal static string? NormalizeRubricCriterionTargetScope(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim().ToUpperInvariant() switch
+        {
+            "PROJECT" or "COMMON" or "INTEGRATION" => "PROJECT",
+            "MAJOR" or "MAJOR_SPECIFIC" => "MAJOR",
+            "STUDENT" or "INDIVIDUAL" => "STUDENT",
+            _ => null
+        };
+    }
 
     private static string[] StringList(JsonElement value, string key, int maxItems, int maxLength)
     {

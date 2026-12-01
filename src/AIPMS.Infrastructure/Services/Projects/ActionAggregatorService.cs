@@ -42,11 +42,11 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
         var reports = await db.ProgressReports.AsNoTracking().Where(r => r.ProjectId == project.Id && r.SubmittedBy == Actor && r.Status == "DRAFT")
             .OrderByDescending(r => r.UpdatedAt).Take(10).Select(r => new { r.Id, r.ReportType }).ToArrayAsync(ct);
         items.AddRange(reports.Select(r => new ActionAggregatorItem("PROGRESS_REPORT", r.Id, project.Id,
-            $"Hoàn tất báo cáo {r.ReportType}", r.ReportType, "NORMAL", null, $"/project/progress-reports/{r.Id}")));
+            $"Hoàn tất báo cáo {r.ReportType}", r.ReportType, "NORMAL", null, $"/project/reports/{r.Id}")));
         var gates = await db.ProjectGateInstances.AsNoTracking().Where(g => g.ProjectId == project.Id && g.Status != "PASSED")
             .OrderBy(g => g.Sequence).Take(10).Select(g => new { g.Id, g.Code, g.Title, g.Status }).ToArrayAsync(ct);
         items.AddRange(gates.Select(g => new ActionAggregatorItem("REVIEW_GATE", g.Id, project.Id, g.Title, g.Status,
-            g.Status == "BLOCKED" ? "HIGH" : "NORMAL", null, $"/project/review-gates/{g.Code}")));
+            g.Status == "BLOCKED" ? "HIGH" : "NORMAL", null, "/project/review-gates")));
         var milestones = await db.Milestones.AsNoTracking()
             .Where(m => m.ProjectId == project.Id && m.Status != "COMPLETED" && m.Status != "CANCELLED")
             .OrderByDescending(m => m.DueDate.HasValue && m.DueDate.Value < DateOnly.FromDateTime(now))
@@ -332,12 +332,12 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             && !g.Assignments.Any(a => a.RevokedAt == null && a.Status != "REVOKED"))
             .OrderBy(g => g.Sequence).Take(50).Select(g => new { g.Id, g.ProjectId, g.Title, g.Status }).ToArrayAsync(ct);
         items.AddRange(unassigned.Select(g => new ActionAggregatorItem("REVIEWER_ASSIGNMENT", g.Id, g.ProjectId,
-            $"Chưa phân reviewer: {g.Title}", g.Status, "HIGH", null, $"/department/projects/{g.ProjectId}/review-gates")));
+            $"Chưa phân reviewer: {g.Title}", g.Status, "HIGH", null, "/department/projects/progress-matrix")));
         var appealCount = await db.Set<ResultAppealRequest>().AsNoTracking().LongCountAsync(a => projectIds.Contains(a.ProjectId) && (a.Status == "PENDING" || a.Status == "UNDER_REVIEW"), ct);
         var appeals = await db.Set<ResultAppealRequest>().AsNoTracking().Where(a => projectIds.Contains(a.ProjectId) && (a.Status == "PENDING" || a.Status == "UNDER_REVIEW"))
             .OrderBy(a => a.RequestedAt).Take(50).Select(a => new { a.Id, a.ProjectId, a.Status, a.RequestedAt }).ToArrayAsync(ct);
         items.AddRange(appeals.Select(a => new ActionAggregatorItem("APPEAL", a.Id, a.ProjectId,
-            "Phúc khảo/đính chính cần xử lý", a.Status, "HIGH", a.RequestedAt, $"/department/projects/{a.ProjectId}/appeals/{a.Id}")));
+            "Phúc khảo/đính chính cần xử lý", a.Status, "HIGH", a.RequestedAt, $"/department/projects/{a.ProjectId}/corrections?request={a.Id}")));
         var ordered = items.OrderByDescending(x => x.Severity == "HIGH").ThenBy(x => !x.DueAt.HasValue).ThenBy(x => x.DueAt).Take(100).ToArray();
         var total = unassignedCount + appealCount;
         return new(Now, departmentId, ordered, total, total > ordered.Length);

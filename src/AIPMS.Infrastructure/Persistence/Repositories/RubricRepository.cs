@@ -51,6 +51,7 @@ internal sealed class RubricRepository(AipmsDbContext context) : IRubricReposito
             && (
                 r.DepartmentId == deptId
                 || (r.ProjectMode == "INTERDISCIPLINARY" && r.Department.Organization.Departments.Any(d => d.Id == deptId && d.IsActive))
+                || (r.EvaluationScope == "MAJOR_SPECIFIC" && r.IsActive && r.Department.Organization.Departments.Any(d => d.Id == deptId && d.IsActive))
             ));
     }
 
@@ -482,6 +483,20 @@ internal sealed class RubricRepository(AipmsDbContext context) : IRubricReposito
 
     public Task<T> InTransactionAsync<T>(Func<Task<T>> action, CancellationToken ct) =>
         Transaction(action, System.Data.IsolationLevel.ReadCommitted, ct);
+
+    public Task<RubricRecord?> GetPreviousVersionAsync(long rootRubricId, int versionNumber, RubricActor actor, CancellationToken ct) =>
+        versionNumber <= 1
+            ? Task.FromResult<RubricRecord?>(null)
+            : Transaction(async () =>
+            {
+                var visibleIds = Visible(actor).Select(r => r.Id);
+                var prevId = await context.Set<RubricVersion>().AsNoTracking()
+                    .Where(v => v.RootRubricId == rootRubricId && v.VersionNumber < versionNumber && visibleIds.Contains(v.RubricId))
+                    .OrderByDescending(v => v.VersionNumber)
+                    .Select(v => (long?)v.RubricId)
+                    .FirstOrDefaultAsync(ct);
+                return prevId.HasValue ? await Read(prevId.Value, ct) : null;
+            }, System.Data.IsolationLevel.RepeatableRead, ct);
 
     private async Task<T> Transaction<T>(Func<Task<T>> action, System.Data.IsolationLevel isolation, CancellationToken ct)
     {

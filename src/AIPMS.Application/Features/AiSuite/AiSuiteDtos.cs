@@ -349,7 +349,7 @@ public sealed record EvaluationSchemeSuggestComponentDto(
     string Scope,
     long? MajorId,
     string? MajorName,
-    long RubricId,
+    long? RubricId,
     string RubricCode,
     string RubricName,
     string Stage,

@@ -44,7 +44,8 @@ public sealed record GenerateReportingCyclesRequest(
 public sealed record GeneratedReportingCycleSlotDto(
     DateTime PeriodStart,
     DateTime PeriodEnd,
-    DateTime Deadline);
+    DateTime Deadline,
+    bool AdjustedForHolidayOrWeekend = false);
 
 public sealed record GenerateReportingCyclesResultDto(
     long ProjectPeriodId,

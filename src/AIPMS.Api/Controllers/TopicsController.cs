@@ -36,7 +36,7 @@ public sealed class TopicsController(ISender sender) : ControllerBase
             excludeTopicId, excludeProjectId), ct));
 
     [HttpPost("ai-similarity-check")]
-    [Authorize(Roles = "STUDENT")]
+    [Authorize(Roles = "STUDENT,LECTURER,DEPARTMENT_STAFF")]
     [AIPMS.Api.Filters.AiFeatureGate(AIPMS.Api.Filters.AiFeatureArea.TopicSimilarity)]
     [EnableRateLimiting("ai-assistant")]
     [ProducesResponseType<TopicAiSimilarityResultDto>(StatusCodes.Status200OK)]

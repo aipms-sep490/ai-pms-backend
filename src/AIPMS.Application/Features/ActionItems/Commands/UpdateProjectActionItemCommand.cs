@@ -53,10 +53,11 @@ public sealed class UpdateProjectActionItemCommandHandler(
         var isAdmin = await repository.HasAdminRoleInDbAsync(actorId, cancellationToken);
         var isLeader = await repository.IsProjectLeaderAsync(projectId, actorId, cancellationToken);
         var isSupervisor = await repository.IsAssignedSupervisorAsync(projectId, actorId, cancellationToken);
+        var isLeadDeptStaff = await repository.IsLeadDepartmentStaffAsync(projectId, actorId, cancellationToken);
         var isCreator = existing.CreatedBy == actorId;
 
-        if (!isAdmin && !isLeader && !isSupervisor && !isCreator)
-            throw new ForbiddenException("Only the creator, team leader, assigned supervisor, or admin can edit action item details.");
+        if (!isAdmin && !isLeader && !isSupervisor && !isLeadDeptStaff && !isCreator)
+            throw new ForbiddenException("Only the creator, team leader, assigned supervisor, or admin (or lead department staff) can edit action item details.");
 
         var req = command.Request;
         if (string.IsNullOrWhiteSpace(req.Title))

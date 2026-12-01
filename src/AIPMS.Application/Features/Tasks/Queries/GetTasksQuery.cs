@@ -24,7 +24,8 @@ public sealed record GetTasksQuery(
     int Page = 1,
     int PageSize = 10,
     long? MajorId = null,
-    string? DisciplineRole = null) : IRequest<PagedResult<TaskDto>>;
+    string? DisciplineRole = null,
+    long? SprintId = null) : IRequest<PagedResult<TaskDto>>;
 
 public sealed class GetTasksQueryHandler(
     ITaskRepository repository,
@@ -72,6 +73,28 @@ public sealed class GetTasksQueryHandler(
                 }
                 allowedMajorIds = actorScope.AllowedMajorIds;
             }
+        }
+
+        if (request.SprintId.HasValue)
+        {
+            return await repository.GetTasksWithSprintAsync(
+                request.ProjectId,
+                request.MilestoneId,
+                request.SprintId,
+                request.Status,
+                request.Priority,
+                request.AssigneeUserId,
+                request.Search,
+                request.DueFrom,
+                request.DueTo,
+                request.IsOverdue,
+                request.IsBlocked,
+                request.Page,
+                request.PageSize,
+                request.MajorId,
+                allowedMajorIds,
+                cancellationToken,
+                request.DisciplineRole);
         }
 
         if (allowedMajorIds is not null)

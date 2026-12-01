@@ -66,9 +66,46 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
             cancellationToken,
             disciplineRole);
 
-    public async Task<PagedResult<TaskDto>> GetTasksScopedAsync(
+    public Task<PagedResult<TaskDto>> GetTasksScopedAsync(
         long projectId,
         long? milestoneId,
+        string? status,
+        string? priority,
+        long? assigneeUserId,
+        string? search,
+        DateTime? dueFrom,
+        DateTime? dueTo,
+        bool? isOverdue,
+        bool? isBlocked,
+        int page,
+        int pageSize,
+        long? majorId,
+        IReadOnlyCollection<long>? allowedMajorIds,
+        CancellationToken cancellationToken = default,
+        string? disciplineRole = null) =>
+        GetTasksWithSprintAsync(
+            projectId,
+            milestoneId,
+            sprintId: null,
+            status,
+            priority,
+            assigneeUserId,
+            search,
+            dueFrom,
+            dueTo,
+            isOverdue,
+            isBlocked,
+            page,
+            pageSize,
+            majorId,
+            allowedMajorIds,
+            cancellationToken,
+            disciplineRole);
+
+    public async Task<PagedResult<TaskDto>> GetTasksWithSprintAsync(
+        long projectId,
+        long? milestoneId,
+        long? sprintId,
         string? status,
         string? priority,
         long? assigneeUserId,
@@ -103,6 +140,11 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         if (milestoneId.HasValue)
         {
             query = query.Where(t => t.MilestoneId == milestoneId.Value);
+        }
+
+        if (sprintId.HasValue)
+        {
+            query = query.Where(t => t.SprintId == sprintId.Value);
         }
 
         if (!string.IsNullOrWhiteSpace(status))

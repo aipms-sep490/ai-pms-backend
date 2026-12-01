@@ -23,7 +23,7 @@ public sealed record SupervisorErrataResponseRequest(string ConcurrencyToken, st
     IReadOnlyList<GateProcessAmendmentInput> GateAmendments);
 public sealed record AppealDecisionRequest(string ConcurrencyToken, string Decision, string Reason, string? ConfirmationToken,
     IReadOnlyList<DefenseRecoveredScoreInput>? RecoveredDefenseScores = null);
-public sealed record WithdrawAppealRequest(string ConcurrencyToken, string Reason);
+public sealed record WithdrawAppealRequest(string ConcurrencyToken, string? Reason = null);
 public sealed record EligibleAppealReviewerDto(long UserId, string FullName, string? Email, long DepartmentId, string? DepartmentName);
 public sealed record AppealFileDto(long FileId, string FileName, string ContentType, long SizeBytes, string Sha256, string DownloadUrl);
 public sealed record AppealEventDto(long Id, string Action, long ActorId, DateTime At, string? Reason,

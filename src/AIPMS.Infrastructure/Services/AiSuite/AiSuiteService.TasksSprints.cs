@@ -25,6 +25,8 @@ internal sealed partial class AiSuiteService
 
         var scopedTasks = ScopedTasksQuery(projectId, scope);
 
+        long? taskPrimaryMajorId = null;
+        string? taskPrimaryMajorName = null;
         if (request.TaskId is long taskId && taskId > 0)
         {
             var existingTask = await scopedTasks
@@ -34,6 +36,18 @@ internal sealed partial class AiSuiteService
             if (string.IsNullOrWhiteSpace(taskDescription)) taskDescription = existingTask.Description ?? string.Empty;
             scopeId = taskId;
             scopeType = "TASK";
+            var primaryDiscipline = await (
+                from td in db.TaskDisciplines.AsNoTracking()
+                join maj in db.Majors.AsNoTracking() on td.MajorId equals maj.Id
+                where td.TaskId == taskId
+                orderby td.Role == "PRIMARY" descending, td.MajorId
+                select new { td.MajorId, maj.Name }
+            ).FirstOrDefaultAsync(ct);
+            if (primaryDiscipline is not null)
+            {
+                taskPrimaryMajorId = primaryDiscipline.MajorId;
+                taskPrimaryMajorName = primaryDiscipline.Name;
+            }
         }
 
         if (taskTitle.Length is < 3 or > 500)
@@ -51,6 +65,7 @@ internal sealed partial class AiSuiteService
             {
                 m.UserId,
                 m.User.FullName,
+                MajorId = m.User.MajorId,
                 MajorName = m.User.Major != null ? m.User.Major.Name : null,
                 IsLeader = m.IsLeader
             })
@@ -72,6 +87,7 @@ internal sealed partial class AiSuiteService
         {
             m.UserId,
             m.FullName,
+            m.MajorId,
             m.MajorName,
             Role = m.IsLeader ? "Trưởng nhóm" : "Thành viên",
             OpenTaskCount = openCounts.GetValueOrDefault(m.UserId, 0)
@@ -89,6 +105,8 @@ internal sealed partial class AiSuiteService
             projectTitle = project.Title,
             taskTitle,
             taskDescription = Clip(taskDescription, 1500),
+            taskPrimaryMajorId,
+            taskPrimaryMajorName,
             members = memberCatalog,
             existingTasks
         }, ct);

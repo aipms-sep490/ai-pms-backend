@@ -49,6 +49,8 @@ public sealed record RubricDto(long Id, long? DepartmentId, long? AcademicSemest
     public bool CanApprove { get; init; }
     public bool CanReject { get; init; }
     public bool RequiresApprovalReferenceForSelfApproval { get; init; }
+    public int? RequiredLevelCount { get; init; }
+    public RubricDto? PreviousVersion { get; init; }
     public IReadOnlyList<RubricApprovalDto> Approvals { get; init; } = [];
 }
 public sealed record CreateRubricRequest(long DepartmentId, long AcademicSemesterId, string Code,
@@ -88,7 +90,9 @@ public static class RubricDtoMapper
         bool canApprove = false,
         bool canReject = false,
         bool requiresApprovalReferenceForSelfApproval = false,
-        IReadOnlyList<RubricApprovalRecord>? approvals = null)
+        IReadOnlyList<RubricApprovalRecord>? approvals = null,
+        int? requiredLevelCount = null,
+        RubricDto? previousVersion = null)
     {
         var ordered = RubricHierarchy.WithEffectiveWeights(r.Criteria);
         var byParent = ordered.ToLookup(c => c.ParentId);
@@ -126,6 +130,8 @@ public static class RubricDtoMapper
             CanApprove = canApprove,
             CanReject = canReject,
             RequiresApprovalReferenceForSelfApproval = requiresApprovalReferenceForSelfApproval,
+            RequiredLevelCount = requiredLevelCount,
+            PreviousVersion = previousVersion,
             Approvals = (approvals ?? []).Select(a => new RubricApprovalDto(
                 a.Id, a.DepartmentId, a.ScopeRole, a.SubmittedBy, a.SubmittedAt,
                 a.DecidedBy, a.DecidedAt, a.Decision, a.Reason, a.IsSingleStaffSelfApproval)).ToArray()

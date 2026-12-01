@@ -22,6 +22,7 @@ public partial class AipmsDbContext
             e.HasKey(x => x.Id);
             e.Property(x => x.Title).HasMaxLength(500);
             e.HasOne(x => x.Task).WithMany().HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.Cascade);
+            e.HasQueryFilter(x => x.Task.DeletedAt == null);
             e.HasOne<M.User>().WithMany().HasForeignKey(x => x.CompletedBy).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<M.User>().WithMany().HasForeignKey(x => x.CreatedBy).OnDelete(DeleteBehavior.NoAction);
             e.HasIndex(x => new { x.TaskId, x.SortOrder, x.Id });

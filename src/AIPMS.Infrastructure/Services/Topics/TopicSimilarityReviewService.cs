@@ -111,14 +111,22 @@ internal sealed class TopicSimilarityReviewService(AipmsDbContext db, ICurrentUs
         if (!currentUser.IsAuthenticated || currentUser.UserId is not long userId) throw new UnauthorizedException();
         var repository = new TopicRepository(db);
         var actor = await repository.GetActorAsync(userId, currentUser.Roles, ct);
-        if (actor is not { IsStudent: true, HasEligibleStudentProfile: true, OrganizationId: not null, DepartmentId: not null })
-            throw new ForbiddenException("Chỉ sinh viên có hồ sơ học vụ hợp lệ được kiểm tra đề tài của nhóm.");
+        var hasStudentClaim = currentUser.Roles.Contains("STUDENT", StringComparer.OrdinalIgnoreCase);
+        var hasLecturerClaim = currentUser.Roles.Contains("LECTURER", StringComparer.OrdinalIgnoreCase);
+        var hasStaffClaim = currentUser.Roles.Contains("DEPARTMENT_STAFF", StringComparer.OrdinalIgnoreCase);
+
+        var isEligibleStudent = hasStudentClaim && actor is { IsStudent: true, HasEligibleStudentProfile: true };
+        var isEligibleLecturerOrStaff = (hasLecturerClaim && actor is { IsLecturer: true }) || (hasStaffClaim && actor is { IsStaff: true });
+
+        if (actor is null || actor.OrganizationId is not long orgId || actor.DepartmentId is not long actorDepartmentId || (!isEligibleStudent && !isEligibleLecturerOrStaff))
+            throw new ForbiddenException("Chỉ sinh viên có hồ sơ học vụ hợp lệ, giảng viên hoặc cán bộ bộ môn được kiểm tra đề tài.");
+
         var team = await db.Teams.AsNoTracking().Where(t => t.Id == input.TeamId
-            && t.AcademicSemester.OrganizationId == actor.OrganizationId
-            && t.TeamMembers.Any(m => m.UserId == userId && m.IsLeader && m.LeftAt == null))
+            && t.AcademicSemester.OrganizationId == orgId
+            && (!isEligibleStudent || isEligibleLecturerOrStaff || t.TeamMembers.Any(m => m.UserId == userId && m.IsLeader && m.LeftAt == null)))
             .Select(t => new { t.Id, t.AcademicSemesterId }).SingleOrDefaultAsync(ct);
         if (team is null)
-            throw new ForbiddenException("Chỉ trưởng nhóm hiện tại được kiểm tra đề tài trong phạm vi nhóm của mình.");
+            throw new ForbiddenException("Chỉ trưởng nhóm hiện tại, giảng viên hoặc cán bộ bộ môn trong phạm vi trường được kiểm tra đề tài của nhóm này.");
         long? projectId = null;
         long? topicId = null;
         if (input.ProjectId.HasValue)
@@ -142,10 +150,10 @@ internal sealed class TopicSimilarityReviewService(AipmsDbContext db, ICurrentUs
         }
         var configuration = await db.Set<TeamAcademicConfiguration>().AsNoTracking()
             .Where(s => s.TeamId == input.TeamId).Select(s => new { s.LeadDepartmentId, s.ConcurrencyToken }).SingleOrDefaultAsync(ct);
-        var departmentId = configuration?.LeadDepartmentId ?? actor.DepartmentId.Value;
-        if (!await repository.IsActiveDepartmentAsync(departmentId, actor.OrganizationId.Value, ct))
+        var departmentId = configuration?.LeadDepartmentId ?? actorDepartmentId;
+        if (!await repository.IsActiveDepartmentAsync(departmentId, orgId, ct))
             throw new ForbiddenException("Phạm vi khoa chủ trì của nhóm không còn hợp lệ.");
-        return new(userId, actor.OrganizationId.Value, departmentId, team.AcademicSemesterId, projectId, topicId, configuration?.ConcurrencyToken);
+        return new(userId, orgId, departmentId, team.AcademicSemesterId, projectId, topicId, configuration?.ConcurrencyToken);
     }
 
     private static string[] Keywords(string json)

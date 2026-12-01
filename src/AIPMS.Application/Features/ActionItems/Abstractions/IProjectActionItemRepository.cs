@@ -83,4 +83,6 @@ public interface IProjectActionItemRepository
     Task<bool> IsActiveTeamMemberAsync(long projectId, long userId, CancellationToken cancellationToken = default);
 
     Task<bool> HasAdminRoleInDbAsync(long userId, CancellationToken cancellationToken = default);
+
+    Task<bool> IsLeadDepartmentStaffAsync(long projectId, long userId, CancellationToken cancellationToken = default);
 }

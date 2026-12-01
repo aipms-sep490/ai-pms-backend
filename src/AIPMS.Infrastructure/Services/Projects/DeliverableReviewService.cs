@@ -71,8 +71,11 @@ internal sealed class DeliverableReviewService(AipmsDbContext db, AiActorScope a
         var started = clock.GetUtcNow().UtcDateTime;
         var (scope, version, department) = await Read(projectId, versionId, ct);
         if (request.Scope != (version.Deliverable.EvidenceScope ?? "COMMON")) throw new ArgumentException("Phạm vi phải trùng với hạng mục đã chọn.");
-        if (!await db.TeamMembers.AnyAsync(m => m.TeamId == version.Deliverable.Project.TeamId && m.UserId == current.UserId && m.LeftAt == null, ct))
-            throw new ForbiddenException("Chỉ thành viên hiện tại của nhóm được yêu cầu kiểm tra.");
+        var isTeamMember = await db.TeamMembers.AnyAsync(m => m.TeamId == version.Deliverable.Project.TeamId && m.UserId == current.UserId && m.LeftAt == null, ct);
+        var isAssignedSupervisor = !isTeamMember && await db.SupervisorAssignments.AsNoTracking()
+            .AnyAsync(a => a.ProjectId == projectId && a.EndedAt == null && a.SupervisorProfile.UserId == current.UserId, ct);
+        if (!isTeamMember && !isAssignedSupervisor)
+            throw new ForbiddenException("Chỉ thành viên hiện tại của nhóm hoặc giảng viên hướng dẫn được phân công được yêu cầu kiểm tra.");
         if (request.RubricId <= 0 || (request.ChecklistId.HasValue && request.ChecklistId <= 0)) throw new ArgumentException("Rubric/checklist không hợp lệ.");
         var rubric = (await Rubrics(projectId, department, ct)).SingleOrDefault(r => r.Id == request.RubricId);
         var options = await OptionsAsync(projectId, versionId, ct);

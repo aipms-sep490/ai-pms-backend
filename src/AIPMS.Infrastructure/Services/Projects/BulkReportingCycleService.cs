@@ -106,7 +106,7 @@ internal sealed class BulkReportingCycleService(
             while (!WorkingDayMath.IsWorkingDay(DateOnly.FromDateTime(vnDeadline.Date), mask, holidays) && guard++ < 30)
                 vnDeadline = vnDeadline.AddDays(1);
             var deadlineUtc = vnDeadline.UtcDateTime;
-            slots.Add(new GeneratedReportingCycleSlotDto(cursor, slotEnd, deadlineUtc));
+            slots.Add(new GeneratedReportingCycleSlotDto(cursor, slotEnd, deadlineUtc, guard > 0));
             cursor = slotEnd;
         }
 

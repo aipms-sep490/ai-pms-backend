@@ -478,6 +478,20 @@ public sealed class ProjectActionItemRepository(AipmsDbContext context, ICurrent
             .AsNoTracking()
             .AnyAsync(ur => ur.UserId == userId && ur.User.Status == "ACTIVE" && ur.Role.Code == AppRoles.Admin, cancellationToken);
 
+    public async Task<bool> IsLeadDepartmentStaffAsync(long projectId, long userId, CancellationToken cancellationToken = default)
+    {
+        var staffDeptId = await context.Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId && u.Status == "ACTIVE" && u.DepartmentId != null
+                && u.UserRoleUsers.Any(ur => ur.Role.Code == AppRoles.DepartmentStaff))
+            .Select(u => u.DepartmentId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (!staffDeptId.HasValue) return false;
+        var scope = await AIPMS.Infrastructure.Services.Projects.ProjectAcademicScopeReader.ReadAsync(
+            context, projectId, cancellationToken, requireFrozenScope: false);
+        return scope.LeadDepartmentId.HasValue && scope.LeadDepartmentId.Value == staffDeptId.Value;
+    }
+
     private static ProjectActionItemDto ToDto(ProjectActionItem x) =>
         new(
             x.Id,

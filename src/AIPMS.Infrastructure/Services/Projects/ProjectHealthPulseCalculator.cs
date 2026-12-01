@@ -1,7 +1,9 @@
 using System.Threading.Tasks;
 using AIPMS.Application.Features.ProjectHub;
+using AIPMS.Application.Features.ProjectLabels;
 using AIPMS.Application.Features.Projects.Abstractions;
 using AIPMS.Infrastructure.Persistence.Generated;
+using M = AIPMS.Infrastructure.Persistence.Generated.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace AIPMS.Infrastructure.Services.Projects;
@@ -63,12 +65,23 @@ internal sealed class ProjectHealthPulseCalculator(AipmsDbContext db) : IProject
                 && distinctIds.Contains(t.Milestone.ProjectId))
             .Select(t => new
             {
+                t.Id,
                 t.Milestone.ProjectId,
                 t.Status,
                 t.BlockedSinceAt,
                 t.TaskCategory
             })
             .ToArrayAsync(ct);
+
+        var taskIds = tasks.Select(t => t.Id).ToArray();
+        var primaryMajorByTask = taskIds.Length == 0
+            ? new Dictionary<long, string>()
+            : (await db.Set<M.TaskDiscipline>().AsNoTracking()
+                .Where(td => taskIds.Contains(td.TaskId) && td.Role == "PRIMARY")
+                .Join(db.Majors.AsNoTracking(), td => td.MajorId, m => m.Id, (td, m) => new { td.TaskId, MajorCode = m.Code })
+                .ToArrayAsync(ct))
+                .GroupBy(x => x.TaskId)
+                .ToDictionary(g => g.Key, g => g.First().MajorCode ?? string.Empty);
 
         var reportCutoff = nowUtc.AddDays(-14);
         var reports = await db.ProgressReports.AsNoTracking()
@@ -111,8 +124,28 @@ internal sealed class ProjectHealthPulseCalculator(AipmsDbContext db) : IProject
                 && (string.Equals(meta.TrackCode, "IT_MKT", StringComparison.OrdinalIgnoreCase) || meta.MajorCount > 1);
             if (isInter)
             {
-                var itCount = projTasks.Count(t => t.TaskCategory != null && t.TaskCategory.StartsWith("IT_", StringComparison.OrdinalIgnoreCase));
-                var mktCount = projTasks.Count(t => t.TaskCategory != null && t.TaskCategory.StartsWith("MKT_", StringComparison.OrdinalIgnoreCase));
+                var itCount = 0;
+                var mktCount = 0;
+                foreach (var t in projTasks)
+                {
+                    var disc = TaskTaxonomyCatalog.ResolveCategoryDiscipline(t.TaskCategory);
+                    if (disc is null or "UNKNOWN")
+                    {
+                        if (t.TaskCategory != null && t.TaskCategory.StartsWith("IT_", StringComparison.OrdinalIgnoreCase))
+                            disc = "IT";
+                        else if (t.TaskCategory != null && t.TaskCategory.StartsWith("MKT_", StringComparison.OrdinalIgnoreCase))
+                            disc = "MKT";
+                        else if (primaryMajorByTask.TryGetValue(t.Id, out var code) && !string.IsNullOrWhiteSpace(code))
+                        {
+                            var upper = code.Trim().ToUpperInvariant();
+                            disc = upper.Contains("MKT") || upper.Contains("MARKETING") || upper.Contains("MGT") || upper.Contains("BUS")
+                                ? "MKT"
+                                : "IT";
+                        }
+                    }
+                    if (disc == "IT") itCount++;
+                    else if (disc == "MKT") mktCount++;
+                }
                 if (itCount + mktCount > 0)
                 {
                     var max = Math.Max(itCount, mktCount);

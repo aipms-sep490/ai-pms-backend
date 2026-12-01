@@ -328,10 +328,10 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
         entity.CompletedWork = completedWork;
         entity.PlannedWork = plannedWork;
         entity.IssuesAndRisks = issuesAndRisks;
-        if (inProgressWork != null) entity.InProgressWork = inProgressWork;
-        if (blockers != null) entity.Blockers = blockers;
-        if (risks != null) entity.Risks = risks;
-        if (nextActions != null) entity.NextActions = nextActions;
+        if (inProgressWork != null) entity.InProgressWork = string.IsNullOrWhiteSpace(inProgressWork) ? null : inProgressWork.Trim();
+        if (blockers != null) entity.Blockers = string.IsNullOrWhiteSpace(blockers) ? null : blockers.Trim();
+        if (risks != null) entity.Risks = string.IsNullOrWhiteSpace(risks) ? null : risks.Trim();
+        if (nextActions != null) entity.NextActions = string.IsNullOrWhiteSpace(nextActions) ? null : nextActions.Trim();
         entity.UpdatedAt = now;
         entity.ConcurrencyToken = Guid.NewGuid();
 

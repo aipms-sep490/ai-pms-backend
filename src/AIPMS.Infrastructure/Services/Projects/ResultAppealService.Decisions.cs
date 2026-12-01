@@ -24,7 +24,7 @@ internal sealed partial class ResultAppealService
         Token(row.ConcurrencyToken, input.ConcurrencyToken);
         if (row.Status != "PENDING")
             throw new ConflictException("The appeal is already under review and cannot be withdrawn.", "APPEAL_NOT_PENDING");
-        var reason = Reason(input.Reason);
+        var reason = string.IsNullOrWhiteSpace(input.Reason) ? "Sinh viên tự rút yêu cầu" : Reason(input.Reason);
         row.Status = "WITHDRAWN";
         row.DecisionReason = reason;
         row.DecidedBy = Actor;

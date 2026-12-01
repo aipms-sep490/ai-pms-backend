@@ -56,6 +56,7 @@ public sealed class CreateProjectActionItemCommandHandler(
         var isAdmin = await repository.HasAdminRoleInDbAsync(actorId, cancellationToken);
         var isLeader = await repository.IsProjectLeaderAsync(projectId, actorId, cancellationToken);
         var isSupervisor = await repository.IsAssignedSupervisorAsync(projectId, actorId, cancellationToken);
+        var isLeadDeptStaff = await repository.IsLeadDepartmentStaffAsync(projectId, actorId, cancellationToken);
 
         if (sourceType == "MEETING")
         {
@@ -76,7 +77,7 @@ public sealed class CreateProjectActionItemCommandHandler(
             var isParticipant = await repository.IsMeetingParticipantAsync(req.MeetingId.Value, actorId, cancellationToken);
             var isActiveMember = await repository.IsActiveTeamMemberAsync(projectId, actorId, cancellationToken);
 
-            if (!isAdmin && !isLeader && !isSupervisor && !isCreator && !(isParticipant && isActiveMember))
+            if (!isAdmin && !isLeader && !isSupervisor && !isLeadDeptStaff && !isCreator && !(isParticipant && isActiveMember))
                 throw new ForbiddenException("You do not have permission to create an action item for this meeting.");
         }
         else // PROGRESS_REPORT
@@ -92,8 +93,8 @@ public sealed class CreateProjectActionItemCommandHandler(
 
             var isActiveMember = await repository.IsActiveTeamMemberAsync(projectId, actorId, cancellationToken);
 
-            if (!isAdmin && !isActiveMember && !isSupervisor)
-                throw new ForbiddenException("Only active team members or assigned supervisors can create action items from progress reports.");
+            if (!isAdmin && !isActiveMember && !isSupervisor && !isLeadDeptStaff)
+                throw new ForbiddenException("Only active team members, assigned supervisors, or lead department staff can create action items from progress reports.");
         }
 
         if (req.OwnerId.HasValue)

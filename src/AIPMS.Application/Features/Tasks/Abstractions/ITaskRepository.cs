@@ -169,6 +169,28 @@ public interface ITaskRepository
         string? disciplineRole = null) =>
         GetTasksAsync(projectId, milestoneId, status, priority, assigneeUserId, search, dueFrom, dueTo, isOverdue, isBlocked, page, pageSize, majorId, cancellationToken, disciplineRole);
 
+    Task<PagedResult<TaskDto>> GetTasksWithSprintAsync(
+        long projectId,
+        long? milestoneId,
+        long? sprintId,
+        string? status,
+        string? priority,
+        long? assigneeUserId,
+        string? search,
+        DateTime? dueFrom,
+        DateTime? dueTo,
+        bool? isOverdue,
+        bool? isBlocked,
+        int page,
+        int pageSize,
+        long? majorId,
+        IReadOnlyCollection<long>? allowedMajorIds,
+        CancellationToken cancellationToken = default,
+        string? disciplineRole = null) =>
+        allowedMajorIds is not null
+            ? GetTasksScopedAsync(projectId, milestoneId, status, priority, assigneeUserId, search, dueFrom, dueTo, isOverdue, isBlocked, page, pageSize, majorId, allowedMajorIds, cancellationToken, disciplineRole)
+            : GetTasksAsync(projectId, milestoneId, status, priority, assigneeUserId, search, dueFrom, dueTo, isOverdue, isBlocked, page, pageSize, majorId, cancellationToken, disciplineRole);
+
     Task<(IReadOnlyList<TaskDto> Overdue, IReadOnlyList<TaskDto> Blocked)> GetOverdueAndBlockedScopedAsync(
         long projectId,
         IReadOnlyCollection<long>? allowedMajorIds,

@@ -88,14 +88,15 @@ internal sealed class IndividualProcessScoringService(
                 viewerRole = "PRIMARY_SUPERVISOR";
                 canEdit = project.Status is "ACTIVE" or "FINAL_SUBMISSION";
             }
-            else if (isStaffOrAdmin)
-            {
-                viewerRole = actor.IsAdmin ? "ADMIN" : "DEPARTMENT_STAFF";
-            }
             else if (mentorMajors.Length > 0)
             {
                 viewerRole = "DISCIPLINE_MENTOR";
+                canEdit = project.Status is "ACTIVE" or "FINAL_SUBMISSION";
                 filterMajors = mentorMajors.ToHashSet();
+            }
+            else if (isStaffOrAdmin)
+            {
+                viewerRole = actor.IsAdmin ? "ADMIN" : "DEPARTMENT_STAFF";
             }
             else if (isEvaluator)
             {
