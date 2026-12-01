@@ -111,6 +111,7 @@ public static class WorkflowErrorCodes
     public const string GateReviewPanelRequired = "GATE_REVIEW_PANEL_REQUIRED";
     public const string UseOverrideOrRoundDecision = "USE_OVERRIDE_OR_ROUND_DECISION";
     public const string GateImmutableLocked = "GATE_IMMUTABLE_LOCKED";
+    public const string GateNotInReview = "GATE_NOT_IN_REVIEW";
     public const string GateWindowClosed = "GATE_WINDOW_CLOSED";
     public const string IndividualProcessManagedBySupervisor = "INDIVIDUAL_PROCESS_MANAGED_BY_SUPERVISOR";
     public const string PrimarySupervisorRequired = "PRIMARY_SUPERVISOR_REQUIRED";

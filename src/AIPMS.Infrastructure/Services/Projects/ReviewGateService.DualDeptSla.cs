@@ -196,6 +196,97 @@ internal sealed partial class ReviewGateService
         return consensus with { GateStatus = gate.Status };
     }, ct);
 
+    private async Task SyncReviewerDecisionToRoundScopeAsync(
+        GateReviewerAssignment row,
+        int roundNumber,
+        string decision,
+        string notes,
+        CancellationToken ct)
+    {
+        if (decision is not ("PASSED" or "REVISION_REQUIRED")) return;
+
+        var scope = await ProjectAcademicScopeReader.ReadAsync(db, row.GateInstance.ProjectId, ct, requireFrozenScope: false);
+        if (scope.MajorIds.Count < 2) return;
+
+        var resolved = await ResolveAssignmentMajorScopeAsync(row, scope, ct);
+        if (resolved is null) return;
+
+        var (majorId, deptId) = resolved.Value;
+        var scopeKey = majorId.ToString();
+        var existing = await db.Set<ProjectGateRoundScopeDecision>()
+            .SingleOrDefaultAsync(x => x.GateInstanceId == row.GateInstanceId && x.RoundNumber == roundNumber && x.Scope == scopeKey, ct);
+
+        // Preserve explicit department staff vetoes (REVISION_REQUIRED) or audited overrides.
+        if (existing is not null)
+        {
+            if (decision == "PASSED" && existing.Decision != "PENDING") return;
+            if (decision == "REVISION_REQUIRED" && existing.Decision == "OVERRIDDEN_PASS") return;
+        }
+
+        var reviewerName = await db.Users.AsNoTracking()
+            .Where(u => u.Id == row.ReviewerId)
+            .Select(u => u.FullName)
+            .SingleOrDefaultAsync(ct) ?? $"PB#{row.ReviewerId}";
+        var formattedNote = $"[Phản biện · {reviewerName}] {notes}";
+        if (formattedNote.Length > 1000) formattedNote = formattedNote[..1000];
+
+        if (existing is null)
+        {
+            db.Set<ProjectGateRoundScopeDecision>().Add(new ProjectGateRoundScopeDecision
+            {
+                ProjectId = row.GateInstance.ProjectId,
+                GateInstanceId = row.GateInstanceId,
+                RoundNumber = roundNumber,
+                Scope = scopeKey,
+                DepartmentId = deptId,
+                MajorId = majorId,
+                Decision = decision,
+                Notes = formattedNote,
+                DecidedBy = Actor,
+                DecidedAt = Now,
+                ConcurrencyToken = Guid.NewGuid()
+            });
+        }
+        else
+        {
+            existing.Decision = decision;
+            existing.Notes = formattedNote;
+            existing.DecidedBy = Actor;
+            existing.DecidedAt = Now;
+            existing.ConcurrencyToken = Guid.NewGuid();
+        }
+    }
+
+    private async Task<(long MajorId, long? DepartmentId)?> ResolveAssignmentMajorScopeAsync(
+        GateReviewerAssignment row,
+        ProjectAcademicScope scope,
+        CancellationToken ct)
+    {
+        if (row.MajorId.HasValue && scope.MajorIds.Contains(row.MajorId.Value))
+        {
+            long? deptId = null;
+            if (scope.MajorDepartmentIds is not null && scope.MajorDepartmentIds.TryGetValue(row.MajorId.Value, out var d))
+                deptId = d;
+            return (row.MajorId.Value, deptId);
+        }
+
+        if (scope.MajorDepartmentIds is null || scope.MajorDepartmentIds.Count == 0)
+            return null;
+
+        var reviewerDeptId = await db.Users.AsNoTracking()
+            .Where(u => u.Id == row.ReviewerId)
+            .Select(u => u.DepartmentId)
+            .SingleOrDefaultAsync(ct);
+
+        if (!reviewerDeptId.HasValue) return null;
+
+        var matchingMajors = scope.MajorIds
+            .Where(mId => scope.MajorDepartmentIds.TryGetValue(mId, out var dId) && dId == reviewerDeptId.Value)
+            .ToArray();
+
+        return matchingMajors.Length == 1 ? (matchingMajors[0], reviewerDeptId.Value) : null;
+    }
+
     private async Task<GateRoundConsensusDto> BuildRoundConsensusAsync(
         long projectId,
         ProjectGateInstance gate,
@@ -212,20 +303,111 @@ internal sealed partial class ReviewGateService
             ? scope.MajorIds.Select(id => id.ToString()).ToArray()
             : ["COMMON"];
 
-        var allPassed = requiredScopes.All(reqScope =>
-            rows.Any(r => r.Scope == reqScope && r.Decision is "PASSED" or "OVERRIDDEN_PASS"));
-
-        var revisionNotes = rows
-            .Where(r => r.Decision == "REVISION_REQUIRED" && !string.IsNullOrWhiteSpace(r.Notes))
-            .Select(r => $"[{r.Scope}] {r.Notes!.Trim()}")
-            .ToArray();
-        var consolidated = revisionNotes.Length > 0 ? string.Join(" | ", revisionNotes) : null;
-
         var dtos = rows.Select(r => new RoundScopeDecisionDto(
             r.Id, r.GateInstanceId, r.RoundNumber, r.Scope, r.DepartmentId, r.MajorId,
             r.Decision, r.Notes, r.DecidedBy,
             r.DecidedAt.HasValue ? DateTime.SpecifyKind(r.DecidedAt.Value, DateTimeKind.Utc) : null,
-            r.ConcurrencyToken.ToString("N"))).ToArray();
+            r.ConcurrencyToken.ToString("N"))).ToList();
+
+        // For interdisciplinary gates on the latest active round, mirror any already-decided
+        // major-specific reviewer verdict into missing POL-02 scope slots so reviewers & department
+        // consensus stay consistent without requiring duplicate department sign-off.
+        if (scope.MajorIds.Count >= 2)
+        {
+            var latestRound = await db.Set<ReviewGatePackage>().AsNoTracking()
+                .Where(p => p.GateInstanceId == gate.Id)
+                .Select(p => (int?)p.RoundNumber)
+                .MaxAsync(ct) ?? 1;
+
+            if (roundNumber == latestRound)
+            {
+                var explicitByScope = dtos.ToDictionary(d => d.Scope, StringComparer.OrdinalIgnoreCase);
+                var missingScopes = requiredScopes
+                    .Where(reqScope => !explicitByScope.TryGetValue(reqScope, out var d) || d.Decision == "PENDING")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                if (missingScopes.Count > 0)
+                {
+                    var decidedAssignments = await db.GateReviewerAssignments.AsNoTracking()
+                        .Where(a => a.GateInstanceId == gate.Id
+                            && a.Status != "REVOKED"
+                            && (a.LatestDecision == "PASSED" || a.LatestDecision == "REVISION_REQUIRED"))
+                        .OrderBy(a => a.Id)
+                        .ToArrayAsync(ct);
+
+                    if (decidedAssignments.Length > 0)
+                    {
+                        var reviewerIds = decidedAssignments.Select(a => a.ReviewerId).Distinct().ToArray();
+                        var reviewers = await db.Users.AsNoTracking()
+                            .Where(u => reviewerIds.Contains(u.Id))
+                            .Select(u => new { u.Id, u.FullName, u.DepartmentId })
+                            .ToDictionaryAsync(u => u.Id, ct);
+
+                        foreach (var assignment in decidedAssignments)
+                        {
+                            long? matchedMajorId = null;
+                            long? matchedDeptId = null;
+
+                            if (assignment.MajorId.HasValue && scope.MajorIds.Contains(assignment.MajorId.Value))
+                            {
+                                matchedMajorId = assignment.MajorId.Value;
+                                if (scope.MajorDepartmentIds is not null && scope.MajorDepartmentIds.TryGetValue(matchedMajorId.Value, out var dId))
+                                    matchedDeptId = dId;
+                            }
+                            else if (assignment.Scope != "COMMON"
+                                && scope.MajorDepartmentIds is { Count: > 0 }
+                                && reviewers.TryGetValue(assignment.ReviewerId, out var rev)
+                                && rev.DepartmentId.HasValue)
+                            {
+                                var depts = scope.MajorIds
+                                    .Where(mId => scope.MajorDepartmentIds.TryGetValue(mId, out var dId) && dId == rev.DepartmentId.Value)
+                                    .ToArray();
+                                if (depts.Length == 1)
+                                {
+                                    matchedMajorId = depts[0];
+                                    matchedDeptId = rev.DepartmentId.Value;
+                                }
+                            }
+
+                            if (!matchedMajorId.HasValue) continue;
+                            var scopeKey = matchedMajorId.Value.ToString();
+                            if (!missingScopes.Remove(scopeKey)) continue;
+
+                            var reviewerName = reviewers.TryGetValue(assignment.ReviewerId, out var rInfo)
+                                ? rInfo.FullName
+                                : $"PB#{assignment.ReviewerId}";
+                            var noteText = string.IsNullOrWhiteSpace(assignment.ReviewerNotes)
+                                ? $"[Đồng bộ từ phản biện · {reviewerName}]"
+                                : $"[Phản biện · {reviewerName}] {assignment.ReviewerNotes.Trim()}";
+                            if (noteText.Length > 1000) noteText = noteText[..1000];
+
+                            dtos.RemoveAll(d => string.Equals(d.Scope, scopeKey, StringComparison.OrdinalIgnoreCase) && d.Decision == "PENDING");
+                            dtos.Add(new RoundScopeDecisionDto(
+                                0,
+                                gate.Id,
+                                roundNumber,
+                                scopeKey,
+                                matchedDeptId,
+                                matchedMajorId,
+                                assignment.LatestDecision!,
+                                noteText,
+                                assignment.ReviewerId,
+                                null,
+                                string.Empty));
+                        }
+                    }
+                }
+            }
+        }
+
+        var allPassed = requiredScopes.All(reqScope =>
+            dtos.Any(r => r.Scope == reqScope && r.Decision is "PASSED" or "OVERRIDDEN_PASS"));
+
+        var revisionNotes = dtos
+            .Where(r => r.Decision == "REVISION_REQUIRED" && !string.IsNullOrWhiteSpace(r.Notes))
+            .Select(r => $"[{r.Scope}] {r.Notes!.Trim()}")
+            .ToArray();
+        var consolidated = revisionNotes.Length > 0 ? string.Join(" | ", revisionNotes) : null;
 
         return new GateRoundConsensusDto(projectId, gate.Code, roundNumber, gate.Status, allPassed, consolidated, dtos);
     }

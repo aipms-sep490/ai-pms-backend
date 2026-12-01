@@ -274,6 +274,9 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 throw new ValidationException(new Dictionary<string, string[]> { ["weights"] = ["Either leave all gate weights unset, or provide non-negative weights totaling 100."] });
             foreach (var requirement in input.Gates.SelectMany(g => g.Requirements ?? []))
             {
+                var trimmedCode = requirement.Code?.Trim() ?? string.Empty;
+                if (trimmedCode.Length is < 1 or > 50 || !System.Text.RegularExpressions.Regex.IsMatch(trimmedCode, "^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$"))
+                    throw new ValidationException(new Dictionary<string, string[]> { ["requirements"] = ["Mã yêu cầu minh chứng chỉ được gồm chữ không dấu (A-Z), chữ số (0-9), dấu gạch ngang (-) hoặc gạch dưới (_), viết liền không khoảng trắng (tối đa 50 ký tự)."] });
                 var normalizedScope = requirement.Scope.Trim().ToUpperInvariant();
                 var isEachStudent = string.Equals(requirement.TargetCardinality, "EACH_STUDENT", StringComparison.OrdinalIgnoreCase);
                 var validTarget = normalizedScope is "COMMON" or "INTEGRATION" && requirement.MajorId is null && requirement.TargetStudentId is null
@@ -536,28 +539,34 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
     {
         var now = Now;
         var query = db.GateReviewerAssignments.AsNoTracking()
-            .Where(x => x.ReviewerId == Actor && x.Status != "DECIDED" && x.Status != "REVOKED"
-                && (x.ValidFrom == null || x.ValidFrom <= now)
-                && (x.ValidUntil == null || now <= x.ValidUntil)
+            .Where(x => x.ReviewerId == Actor && x.Status != "REVOKED"
+                && (x.Status == "DECIDED"
+                    || ((x.ValidFrom == null || x.ValidFrom <= now)
+                        && (x.ValidUntil == null || now <= x.ValidUntil)))
                 && !db.SupervisorAssignments.Any(a => a.ProjectId == x.GateInstance.ProjectId
                     && ((a.IsPrimary && a.AssignmentType == "PRIMARY") || a.EndedAt == null)
                     && a.SupervisorProfile.UserId == Actor));
         var total = await query.LongCountAsync(ct);
-        var ids = await query.OrderBy(x => x.GateInstance.WindowEnd).ThenBy(x => x.Id)
+        var ids = await query
+            .OrderBy(x => x.Status == "DECIDED" ? 1 : 0)
+            .ThenBy(x => x.GateInstance.WindowEnd)
+            .ThenBy(x => x.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).Select(x => x.Id).ToArrayAsync(ct);
         if (ids.Length == 0) return new([], page, pageSize, total);
 
         var rows = await db.GateReviewerAssignments.AsNoTracking().AsSplitQuery()
             .Include(x => x.GateInstance).ThenInclude(x => x.Requirements).ThenInclude(x => x.Evidence)
-            .Where(x => ids.Contains(x.Id) && x.ReviewerId == Actor && x.Status != "DECIDED" && x.Status != "REVOKED"
-                && (x.ValidFrom == null || x.ValidFrom <= now)
-                && (x.ValidUntil == null || now <= x.ValidUntil))
+            .Where(x => ids.Contains(x.Id) && x.ReviewerId == Actor && x.Status != "REVOKED"
+                && (x.Status == "DECIDED"
+                    || ((x.ValidFrom == null || x.ValidFrom <= now)
+                        && (x.ValidUntil == null || now <= x.ValidUntil))))
             .ToArrayAsync(ct);
         var byId = rows.ToDictionary(x => x.Id);
         var projectIds = rows.Select(x => x.GateInstance.ProjectId).Distinct().ToArray();
         var projects = await db.Projects.AsNoTracking().Where(x => projectIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, ct);
-        var submitterNames = await LoadSubmitterNamesAsync(rows.Select(x => x.GateInstance), ct);
-        var gateIds = rows.Select(x => x.GateInstanceId).Distinct().ToArray();
+        var gates = rows.Select(x => x.GateInstance).GroupBy(g => g.Id).Select(g => g.First()).ToArray();
+        var submitterNames = await LoadSubmitterNamesAsync(gates, ct);
+        var gateIds = gates.Select(g => g.Id).ToArray();
         var latestPackageByGate = gateIds.Length == 0
             ? new Dictionary<long, long>()
             : (await db.Set<ReviewGatePackage>().AsNoTracking()
@@ -566,9 +575,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 .ToListAsync(ct))
                 .GroupBy(p => p.GateInstanceId)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.RoundNumber).First().Id);
+        var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync(gates, latestPackageByGate, ct);
         return new(ids.Where(byId.ContainsKey).Select(id =>
             AssignmentDto(byId[id], projects[byId[id].GateInstance.ProjectId], submitterNames,
-                latestPackageByGate.TryGetValue(byId[id].GateInstanceId, out var pkgId) ? pkgId : null)).ToArray(), page, pageSize, total);
+                latestPackageByGate.TryGetValue(byId[id].GateInstanceId, out var pkgId) ? pkgId : null,
+                verificationsByReq, requiredCountByReq)).ToArray(), page, pageSize, total);
     }
 
     public async Task<FileDownload> DownloadEvidence(long projectId, string gateCode, long requirementId, int version, CancellationToken ct)
@@ -759,6 +770,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("ReviewGateAssignment", assignmentId);
         RequireActiveAssignment(row);
         await RequireReviewerCanAct(row, token);
+        if (row.GateInstance.Status != "IN_REVIEW")
+            throw new ConflictException("Nhóm sinh viên chưa bấm Gửi hồ sơ thẩm định để đóng băng gói hồ sơ (trạng thái cổng phải là Đang thẩm định / IN_REVIEW).", WorkflowErrorCodes.GateNotInReview);
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         var requirementId = ParseId(input.RequirementId, "requirementId");
         var requirement = row.GateInstance.Requirements.SingleOrDefault(x => x.Id == requirementId) ?? throw new NotFoundException("ReviewGateRequirement", requirementId);
@@ -801,7 +814,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_EVIDENCE_VERIFIED", "REVIEW_GATE_ASSIGNMENT", row.Id,
             new Dictionary<string, object?> { ["requirementId"] = requirement.Id, ["evidenceId"] = evidence.Id, ["evidenceVersion"] = evidence.Version, ["packageId"] = latestPackage?.Id, ["decision"] = input.Decision }), token);
         var project = await db.Projects.AsNoTracking().SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
-        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPackage?.Id);
+        var pkgMap = latestPackage is not null
+            ? new Dictionary<long, long> { [row.GateInstanceId] = latestPackage.Id }
+            : new Dictionary<long, long>();
+        var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync([row.GateInstance], pkgMap, token);
+        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPackage?.Id, verificationsByReq, requiredCountByReq);
     }, ct);
 
     private async Task RecomputeRequirementAggregateStatusAsync(
@@ -819,8 +836,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
         var verifications = await db.GateEvidenceVerifications.AsNoTracking()
             .Where(v => coveringIds.Contains(v.AssignmentId)
-                && ((latestPackageId.HasValue && v.PackageId == latestPackageId.Value && (v.RequirementId == requirement.Id || v.EvidenceId == evidence.Id))
-                    || (!latestPackageId.HasValue && v.EvidenceId == evidence.Id)))
+                && (v.EvidenceId == evidence.Id
+                    || (latestPackageId.HasValue && v.PackageId == latestPackageId.Value && v.RequirementId == requirement.Id)))
             .OrderByDescending(v => v.Id)
             .ToArrayAsync(ct);
 
@@ -868,6 +885,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("ReviewGateAssignment", assignmentId);
         RequireActiveAssignment(row);
         await RequireReviewerCanAct(row, token);
+        if (row.GateInstance.Status != "IN_REVIEW")
+            throw new ConflictException("Nhóm sinh viên chưa bấm Gửi hồ sơ thẩm định để đóng băng gói hồ sơ (trạng thái cổng phải là Đang thẩm định / IN_REVIEW).", WorkflowErrorCodes.GateNotInReview);
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         if (input.Decision is not ("PASSED" or "REVISION_REQUIRED") || string.IsNullOrWhiteSpace(input.Notes)) throw new ValidationException(new Dictionary<string, string[]> { ["decision"] = ["A decision and notes are required."] });
         var latestPkg = await db.Set<ReviewGatePackage>().AsNoTracking()
@@ -907,6 +926,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
         db.GateDecisions.Add(new GateDecision { AssignmentId = row.Id, PackageId = latestPkgId, Decision = input.Decision, Notes = input.Notes.Trim(), DecidedBy = Actor, DecidedAt = Now });
         row.LatestDecision = input.Decision; row.ReviewerNotes = input.Notes.Trim(); row.Status = input.Decision == "PASSED" ? "DECIDED" : "PENDING_REVIEW"; row.ConcurrencyToken = Guid.NewGuid();
+        await SyncReviewerDecisionToRoundScopeAsync(row, latestPkg?.RoundNumber ?? 1, input.Decision, input.Notes.Trim(), token);
         var activeAssignments = await db.GateReviewerAssignments.Where(x => x.GateInstanceId == row.GateInstanceId && x.Status != "REVOKED").ToArrayAsync(token);
         var panel = activeAssignments.Select(x => x.ReviewerId).Distinct().ToArray();
 
@@ -926,7 +946,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         if (gatePassed) await OpenNextGate(row.GateInstance, token);
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_DECISION_RECORDED", "REVIEW_GATE_ASSIGNMENT", row.Id, new Dictionary<string, object?> { ["decision"] = input.Decision }), token);
         var project = await db.Projects.AsNoTracking().SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
-        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPkgId);
+        var pkgMap = latestPkgId.HasValue
+            ? new Dictionary<long, long> { [row.GateInstanceId] = latestPkgId.Value }
+            : new Dictionary<long, long>();
+        var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync([row.GateInstance], pkgMap, token);
+        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPkgId, verificationsByReq, requiredCountByReq);
     }, ct);
 
     public Task<AssignedReviewItemDto> Assign(CreateReviewGateAssignmentRequest input, CancellationToken ct) => transactions.InTransactionAsync(async token =>
@@ -939,6 +963,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await RequireProjectRead(projectId, scope, token);
         var gate = await db.ProjectGateInstances.Include(x => x.Requirements).ThenInclude(x => x.Evidence).SingleOrDefaultAsync(x => x.ProjectId == projectId && x.Code == input.GateCode, token)
             ?? throw new NotFoundException("ProjectGate", 0);
+        if (gate.Status == "LOCKED")
+            throw new ConflictException("Cổng thẩm định chưa mở do cổng trước chưa đạt, chưa thể phân công phản biện.", WorkflowErrorCodes.GateNotInReview);
         if (input.Scope is not ("COMMON" or "MAJOR_SPECIFIC" or "INDIVIDUAL")) throw new ValidationException(new Dictionary<string, string[]> { ["scope"] = ["Unsupported review scope."] });
         if (input.Scope == "MAJOR_SPECIFIC" && (!input.MajorId.HasValue || !scope.MajorIds.Contains(input.MajorId.Value))) throw new ValidationException(new Dictionary<string, string[]> { ["majorId"] = ["Major is outside the frozen project scope."] });
         if (input.Scope == "INDIVIDUAL" && (!input.StudentId.HasValue || !await db.TeamMembers.AnyAsync(m => m.Team.Project != null && m.Team.Project.Id == projectId && m.UserId == input.StudentId && m.LeftAt == null, token)))
@@ -1525,25 +1551,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var latestPackages = allPackages
             .GroupBy(p => p.GateInstanceId)
             .ToDictionary(grp => grp.Key, grp => grp.OrderByDescending(p => p.RoundNumber).First());
-        var allReqIds = gates.SelectMany(g => g.Requirements).Select(r => r.Id).Distinct().ToArray();
-        var rawVerifications = allReqIds.Length == 0
-            ? []
-            : await db.GateEvidenceVerifications.AsNoTracking()
-                .Where(v => v.RequirementId.HasValue && allReqIds.Contains(v.RequirementId.Value))
-                .Join(db.Users.AsNoTracking(), v => v.ReviewerId, u => u.Id,
-                    (v, u) => new { v.Id, RequirementId = v.RequirementId!.Value, v.AssignmentId, v.PackageId, v.ReviewerId, ReviewerName = u.FullName, v.Decision, v.Feedback, v.CreatedAt })
-                .OrderByDescending(v => v.Id)
-                .ToArrayAsync(ct);
-        var verificationsByReq = rawVerifications
-            .GroupBy(v => v.RequirementId)
-            .ToDictionary(
-                g => g.Key,
-                g => (IReadOnlyList<GateEvidenceVerificationSummaryDto>)g
-                    .GroupBy(v => v.AssignmentId)
-                    .Select(ag => ag.First())
-                    .OrderBy(v => v.AssignmentId)
-                    .Select(v => new GateEvidenceVerificationSummaryDto(v.AssignmentId, v.ReviewerId, v.ReviewerName, v.Decision, v.Feedback, DateTime.SpecifyKind(v.CreatedAt, DateTimeKind.Utc)))
-                    .ToArray());
+        var latestPackageIds = latestPackages.ToDictionary(kv => kv.Key, kv => kv.Value.Id);
+        var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync(gates, latestPackageIds, ct);
         var timelineGatesList = new List<StudentGateInstanceDto>(gates.Length);
         foreach (var g in gates)
         {
@@ -1561,7 +1570,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 visibleRequirements.Select(r => new StudentGateRequirementDto(
                     r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
                     r.VerificationStatus, Artifact(r, g.Code, submitterNames), r.ReviewerFeedback,
-                    r.MajorId, r.TargetStudentId, verificationsByReq.GetValueOrDefault(r.Id))).ToArray(),
+                    r.MajorId, r.TargetStudentId, verificationsByReq.GetValueOrDefault(r.Id),
+                    requiredCountByReq.GetValueOrDefault(r.Id, 1))).ToArray(),
                 g.ConcurrencyToken.ToString("N"), g.Weight, g.DecisionSource, pkg?.Id, pkg?.RoundNumber));
         }
         var timelineGates = timelineGatesList.ToArray();
@@ -1768,10 +1778,107 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
     }
 
     private static ReviewGateTemplateDto Map(ReviewGateTemplate x) => new(x.Id.ToString(), x.ProjectPeriodId, x.Code, x.Name, x.Mode, x.Major, x.Status, x.Version.ToString("0.##"), x.ConcurrencyToken.ToString("N"), x.Gates.Count, x.Gates.OrderBy(g => g.Sequence).Select(g => new ReviewGateDefinitionDto(g.Id.ToString(), g.Code, g.Sequence, g.Title, g.Objective, g.Required, g.BlockNextGate, g.BlocksDefense, g.WindowStart, g.WindowEnd, g.WindowStart, g.WindowEnd, g.ReviewerPolicy, g.ReviewScope, g.Requirements.OrderBy(r => r.Id).Select(r => new ReviewGateRequirementDto(r.Id.ToString(), r.Code, r.Title, r.Description, r.Type, r.Scope, r.MajorId, r.TargetStudentId, r.Verification, r.Required, string.IsNullOrWhiteSpace(r.TargetCardinality) ? "PROJECT" : r.TargetCardinality)).ToArray(), g.Weight)).ToArray());
-    private static AssignedReviewItemDto AssignmentDto(GateReviewerAssignment x, AIPMS.Infrastructure.Persistence.Generated.Models.Project project, IReadOnlyDictionary<long, string>? submitterNames = null, long? latestPackageId = null) => new(x.Id.ToString(), project.Id.ToString(), project.Code, project.Title, x.GateInstance.Code, x.GateInstance.Title, x.Scope, x.GateInstance.WindowEnd, x.Status, x.LatestDecision,
+    private async Task<(IReadOnlyDictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>> Verifications, IReadOnlyDictionary<long, int> RequiredCounts)> LoadRequirementVerificationMetaAsync(
+        IEnumerable<ProjectGateInstance> gates,
+        IReadOnlyDictionary<long, long> latestPackageByGate,
+        CancellationToken ct)
+    {
+        var gateList = gates.ToArray();
+        var gateIds = gateList.Select(g => g.Id).Distinct().ToArray();
+        var reqList = gateList.SelectMany(g => g.Requirements).ToArray();
+        var allReqIds = reqList.Select(r => r.Id).Distinct().ToArray();
+        var requiredCounts = new Dictionary<long, int>();
+        if (allReqIds.Length == 0)
+            return (new Dictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>>(), requiredCounts);
+
+        var projectIds = gateList.Select(g => g.ProjectId).Distinct().ToArray();
+        var majorCountByProject = await db.ProjectMajors.AsNoTracking()
+            .Where(pm => projectIds.Contains(pm.ProjectId))
+            .GroupBy(pm => pm.ProjectId)
+            .Select(grp => new { ProjectId = grp.Key, Count = grp.Count() })
+            .ToDictionaryAsync(x => x.ProjectId, x => x.Count, ct);
+
+        var activeAssignments = gateIds.Length == 0
+            ? []
+            : await db.GateReviewerAssignments.AsNoTracking()
+                .Where(a => gateIds.Contains(a.GateInstanceId) && a.Status != "REVOKED")
+                .ToArrayAsync(ct);
+        var assignmentsByGate = activeAssignments
+            .GroupBy(a => a.GateInstanceId)
+            .ToDictionary(g => g.Key, g => g.ToArray());
+
+        var gateByReqId = new Dictionary<long, ProjectGateInstance>();
+        var latestEvidenceIdByReq = new Dictionary<long, long?>();
+        foreach (var g in gateList)
+        {
+            var isInterdisciplinary = majorCountByProject.GetValueOrDefault(g.ProjectId, 1) > 1;
+            var gateAssigns = assignmentsByGate.GetValueOrDefault(g.Id) ?? [];
+            foreach (var r in g.Requirements)
+            {
+                gateByReqId[r.Id] = g;
+                latestEvidenceIdByReq[r.Id] = r.LatestEvidenceId ?? r.Evidence.OrderByDescending(e => e.Version).FirstOrDefault()?.Id;
+                var coveringCount = gateAssigns.Count(a => CoversRequirement(a, r));
+                var minRequired = (r.Scope is "COMMON" or "INTEGRATION" && isInterdisciplinary) ? 2 : 1;
+                requiredCounts[r.Id] = Math.Max(minRequired, coveringCount);
+            }
+        }
+
+        var activeAssignmentIds = activeAssignments.Select(a => a.Id).ToHashSet();
+        var rawVerifications = await db.GateEvidenceVerifications.AsNoTracking()
+            .Where(v => v.RequirementId.HasValue && allReqIds.Contains(v.RequirementId.Value))
+            .Join(db.Users.AsNoTracking(), v => v.ReviewerId, u => u.Id,
+                (v, u) => new { v.Id, RequirementId = v.RequirementId!.Value, v.EvidenceId, v.AssignmentId, v.PackageId, v.ReviewerId, ReviewerName = u.FullName, v.Decision, v.Feedback, v.CreatedAt })
+            .OrderByDescending(v => v.Id)
+            .ToArrayAsync(ct);
+
+        var verificationsByReq = new Dictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>>();
+        foreach (var grp in rawVerifications.GroupBy(v => v.RequirementId))
+        {
+            var reqId = grp.Key;
+            var gate = gateByReqId.GetValueOrDefault(reqId);
+            long? latestPkgId = gate is not null && latestPackageByGate.TryGetValue(gate.Id, out var pid) ? pid : null;
+            var latestEvId = latestEvidenceIdByReq.GetValueOrDefault(reqId);
+
+            // Prefer verifications on the active evidence/package; if none match (e.g. legacy seeded rows), fall back to all non-revoked rows.
+            var nonRevoked = activeAssignmentIds.Count > 0
+                ? grp.Where(v => activeAssignmentIds.Contains(v.AssignmentId)).ToArray()
+                : grp.ToArray();
+            var scoped = nonRevoked.Where(v =>
+                (latestEvId.HasValue && v.EvidenceId == latestEvId.Value)
+                || (latestPkgId.HasValue && v.PackageId == latestPkgId.Value)).ToArray();
+            var source = (latestEvId.HasValue || latestPkgId.HasValue) ? scoped : nonRevoked;
+
+            var latestPerAssignment = source
+                .GroupBy(v => v.AssignmentId)
+                .Select(ag => ag.First())
+                .OrderBy(v => v.AssignmentId)
+                .Select(v => new GateEvidenceVerificationSummaryDto(v.AssignmentId, v.ReviewerId, v.ReviewerName, v.Decision, v.Feedback, DateTime.SpecifyKind(v.CreatedAt, DateTimeKind.Utc)))
+                .ToArray();
+            if (latestPerAssignment.Length > 0)
+                verificationsByReq[reqId] = latestPerAssignment;
+        }
+
+        return (verificationsByReq, requiredCounts);
+    }
+
+    private static AssignedReviewItemDto AssignmentDto(
+        GateReviewerAssignment x,
+        AIPMS.Infrastructure.Persistence.Generated.Models.Project project,
+        IReadOnlyDictionary<long, string>? submitterNames = null,
+        long? latestPackageId = null,
+        IReadOnlyDictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>>? verificationsByReq = null,
+        IReadOnlyDictionary<long, int>? requiredCountByReq = null) => new(
+        x.Id.ToString(), project.Id.ToString(), project.Code, project.Title, x.GateInstance.Code, x.GateInstance.Title,
+        x.Scope, x.GateInstance.WindowEnd, x.Status, x.LatestDecision,
         x.GateInstance.Requirements.Where(r => CoversRequirement(x, r))
-            .Select(r => new StudentGateRequirementDto(r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required, r.VerificationStatus, Artifact(r, x.GateInstance.Code, submitterNames), r.ReviewerFeedback, r.MajorId, r.TargetStudentId)).ToArray(),
-        x.ReviewerNotes, x.ConcurrencyToken.ToString("N"), LatestPackageId: latestPackageId, GateInstanceId: x.GateInstanceId);
+            .Select(r => new StudentGateRequirementDto(
+                r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
+                r.VerificationStatus, Artifact(r, x.GateInstance.Code, submitterNames), r.ReviewerFeedback,
+                r.MajorId, r.TargetStudentId,
+                verificationsByReq?.GetValueOrDefault(r.Id),
+                requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1)).ToArray(),
+        x.ReviewerNotes, x.ConcurrencyToken.ToString("N"), LatestPackageId: latestPackageId, GateInstanceId: x.GateInstanceId,
+        GateStatus: x.GateInstance.Status);
     private async Task<ProjectReviewMatrixRowDto> MatrixRow(long projectId, CancellationToken ct)
     {
         var project = await db.Projects.AsNoTracking().Include(x => x.ProjectMajors).ThenInclude(x => x.Major).ThenInclude(x => x.Department).SingleAsync(x => x.Id == projectId, ct);

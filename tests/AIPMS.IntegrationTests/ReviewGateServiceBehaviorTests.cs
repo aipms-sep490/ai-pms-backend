@@ -1162,7 +1162,7 @@ public sealed class ReviewGateServiceBehaviorTests(ReviewGateBehaviorFixture fix
             Code = "G1",
             Sequence = 1,
             Title = "Gate 1",
-            Status = "PLANNED",
+            Status = "IN_REVIEW",
             ReviewEligibility = "READY",
             Required = true,
             BlockNextGate = true,

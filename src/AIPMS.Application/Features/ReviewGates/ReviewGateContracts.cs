@@ -46,7 +46,8 @@ public sealed record GateEvidenceVerificationSummaryDto(long AssignmentId, long 
 public sealed record StudentGateRequirementDto(string Id, string Code, string Title, string Type, string Scope, bool IsMandatory,
     string VerificationStatus, ReviewGateArtifactDto? LatestArtifact, string? ReviewerFeedback,
     long? MajorId = null, long? TargetStudentId = null,
-    IReadOnlyList<GateEvidenceVerificationSummaryDto>? Verifications = null);
+    IReadOnlyList<GateEvidenceVerificationSummaryDto>? Verifications = null,
+    int RequiredReviewerCount = 1);
 public sealed record ReviewGateArtifactDto(int Version, string Filename, DateTime SubmittedAt, string SubmittedBy, string? Notes,
     string ContentType = "application/octet-stream", long SizeBytes = 0, string Sha256 = "", string DownloadUrl = "", string? LinkUrl = null,
     long? EvidenceId = null, string ScanStatus = "READY", string? ScanDetails = null,
@@ -62,7 +63,8 @@ public sealed record SubmitReviewGateForReviewRequest(string? Notes, string? Con
 public sealed record AssignedReviewItemDto(string Id, string ProjectId, string ProjectCode, string ProjectName, string GateCode,
     string GateTitle, string Scope, DateTime? DueAt, string Status, string? LatestDecision,
     IReadOnlyList<StudentGateRequirementDto> Requirements, string? ReviewerNotes, string ConcurrencyToken,
-    int Page = 1, int PageSize = 100, long TotalCount = 0, long? LatestPackageId = null, long? GateInstanceId = null);
+    int Page = 1, int PageSize = 100, long TotalCount = 0, long? LatestPackageId = null, long? GateInstanceId = null,
+    string? GateStatus = null);
 public sealed record VerifyReviewGateEvidenceRequest(string RequirementId, string Decision, string? Feedback, string ConcurrencyToken,
     long? PackageId = null, long? EvidenceId = null, int? EvidenceVersion = null);
 public sealed record SubmitReviewGateDecisionRequest(string Decision, string Notes, string ConcurrencyToken, long? PackageId = null);
