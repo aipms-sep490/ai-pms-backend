@@ -230,9 +230,10 @@ internal sealed partial class AcademicKnowledgeService
             upload = file;
         }
 
-        var extracted = AssistantAttachmentReader.ReadForKnowledgeIngestion(upload, ct, out var wasTruncated);
+        var readableUpload = await AssistantAttachmentReader.ConvertLegacyOfficeIfNeededAsync(upload, officePdfConverter, ct);
+        var extracted = AssistantAttachmentReader.ReadForKnowledgeIngestion(readableUpload, ct, out var wasTruncated);
         if (string.IsNullOrWhiteSpace(extracted.Text))
-            throw new ArgumentException("Không đọc được nội dung văn bản từ tệp này (hỗ trợ PDF có lớp chữ, DOCX, XLSX, TXT, MD, CSV, JSON).");
+            throw new ArgumentException("Không đọc được nội dung văn bản từ tệp này (hỗ trợ PDF có lớp chữ, DOC/DOCX, XLS/XLSX, PPT/PPTX, TXT, MD, CSV, JSON).");
 
         var rawText = extracted.Text.Trim();
         var fallbackTitle = defaultTitle ?? Path.GetFileNameWithoutExtension(upload.FileName).Replace('_', ' ').Replace('-', ' ').Trim();

@@ -18,6 +18,7 @@ using AIPMS.Application.Features.Cold.Abstractions;
 using AIPMS.Application.Features.Evaluations.Commands;
 using AIPMS.Application.Features.Evaluations.DTOs;
 using AIPMS.Application.Features.Evaluations.Models;
+using AIPMS.Application.Features.Files.Abstractions;
 using AIPMS.Application.Features.ReviewGates;
 using AIPMS.Application.Features.ReviewGates.Abstractions;
 using AIPMS.Application.Features.Semesters;
@@ -46,7 +47,8 @@ internal sealed class PreSemesterRolloverService(
     IAuditTrail audit,
     TimeProvider clock,
     IConfiguration configuration,
-    ILogger<PreSemesterRolloverService>? logger = null) : IPreSemesterSetupService
+    ILogger<PreSemesterRolloverService>? logger = null,
+    IOfficePdfConverter? officePdfConverter = null) : IPreSemesterSetupService
 {
     private sealed record ActorScope(long UserId, long? DepartmentId, string? DepartmentName, long? OrganizationId, bool IsAdmin, bool IsStaff);
 
@@ -446,11 +448,12 @@ internal sealed class PreSemesterRolloverService(
             throw new ArgumentException("Tệp kế hoạch học kỳ phải có dung lượng từ 1 byte đến 10 MB.");
 
         var readiness = await GetReadinessAsync(targetSemesterId, actor.DepartmentId, ct);
-        var attachments = AssistantAttachmentReader.Read([file], ct);
-        if (attachments.Count == 0 || string.IsNullOrWhiteSpace(attachments[0].Text))
-            throw new ArgumentException("Không trích xuất được văn bản từ tệp kế hoạch học kỳ (hỗ trợ PDF có lớp chữ, DOCX, XLSX, TXT, MD).");
+        var readableFile = await AssistantAttachmentReader.ConvertLegacyOfficeIfNeededAsync(file, officePdfConverter, ct);
+        var extracted = AssistantAttachmentReader.ReadForKnowledgeIngestion(readableFile, ct, out _);
+        if (string.IsNullOrWhiteSpace(extracted.Text))
+            throw new ArgumentException("Không trích xuất được văn bản từ tệp kế hoạch học kỳ (hỗ trợ PDF có lớp chữ, DOC/DOCX, XLS/XLSX, PPT/PPTX, TXT, MD).");
 
-        var docText = attachments[0].Text!;
+        var docText = extracted.Text;
         var periods = await db.ProjectPeriods.AsNoTracking()
             .Where(p => p.AcademicSemesterId == targetSemesterId)
             .Select(p => new { p.Code, p.Name, p.PeriodType, p.Status, start = p.StartAt.ToString("yyyy-MM-dd"), end = p.EndAt.ToString("yyyy-MM-dd") })

@@ -15,6 +15,7 @@ using AIPMS.Application.Features.AcademicKnowledge;
 using AIPMS.Application.Features.AcademicKnowledge.Abstractions;
 using AIPMS.Application.Features.AiAssistant.Abstractions;
 using AIPMS.Application.Features.AiAssistant.Models;
+using AIPMS.Application.Features.Files.Abstractions;
 using AIPMS.Application.Features.Topics.Abstractions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
@@ -36,7 +37,8 @@ internal sealed partial class AcademicKnowledgeService(
     IFileStorage? fileStorage = null,
     ITopicRepository? topicRepository = null,
     IEmbeddingProvider? embeddingProvider = null,
-    IHybridTextRetriever? hybridRetriever = null) : IAcademicKnowledgeService
+    IHybridTextRetriever? hybridRetriever = null,
+    IOfficePdfConverter? officePdfConverter = null) : IAcademicKnowledgeService
 {
     public async Task<PagedResult<KnowledgeDocumentDto>> ListAsync(long? departmentId, string? status, int page, int pageSize, CancellationToken ct)
     {
@@ -185,7 +187,15 @@ internal sealed partial class AcademicKnowledgeService(
             if (emit != null) await emit(new("status", "Đang đọc ngữ cảnh và tiến độ đồ án…"));
             context = await projectContext.RetrieveProjectContextAsync(request.ProjectId.Value, request.ToolMode == "PROGRESS" ? "progress deadline risk" : query, ct);
         }
-        var attachments = AssistantAttachmentReader.Read(files, ct);
+        IReadOnlyList<AssistantUpload> normalizedFiles = files;
+        if (files.Count > 0)
+        {
+            var prepared = new List<AssistantUpload>(files.Count);
+            foreach (var f in files)
+                prepared.Add(await AssistantAttachmentReader.ConvertLegacyOfficeIfNeededAsync(f, officePdfConverter, ct));
+            normalizedFiles = prepared;
+        }
+        var attachments = AssistantAttachmentReader.Read(normalizedFiles, ct);
         if (attachments.Count > 0 && provider.ModelVersion.StartsWith("GROUNDED_LOCAL", StringComparison.Ordinal))
             throw new ConflictException("Cần kết nối model AI để phân tích tệp đính kèm.", "AI_ATTACHMENTS_UNAVAILABLE");
         var images = attachments.Where(a => a.Image is not null).Select(a => a.Image!).ToArray();
@@ -295,7 +305,7 @@ internal sealed partial class AcademicKnowledgeService(
                 "toolMode PROJECT_SETUP: design a tailored setup plan matching the project's actual title, domain, majors, members and existing milestones in projectOverview (reuse existingMilestoneId when fitting and avoid duplicating existing tasks/deliverables). " +
                 "Return draft:{kind:\"PROJECT_SETUP\",title:\"...\",description:\"...\",setupPlan:{summary:\"...\",milestones:[{tempKey:\"M1\",existingMilestoneId:null,title:\"...\",description:\"...\",startDate:\"yyyy-MM-dd\",dueDate:\"yyyy-MM-dd\"}],deliverables:[{tempKey:\"D1\",title:\"...\",description:\"...\",deliverableType:\"REPORT|DOCUMENT|SOURCE_CODE|DESIGN|SLIDE|OTHER\",milestoneRef:\"M1\",evidenceScope:\"COMMON|MAJOR_SPECIFIC\",targetMajorName:null,dueAt:null,acceptanceCriteria:[\"...\"]}],tasks:[{tempKey:\"T1\",title:\"...\",description:\"...\",priority:\"LOW|MEDIUM|HIGH|CRITICAL\",milestoneRef:\"M1\",dueAt:null,assigneeNames:[],primaryMajorName:null,acceptanceCriteria:[\"...\"],dependsOnRefs:[]}],warnings:[]}}. " +
                 "Every proposed deliverable and task should include 2-4 concrete, verifiable acceptanceCriteria tailored to the project. Only copy exact member/major names from projectOverview; leave ambiguous assignees empty. Use ISO8601 +07:00 for dueAt when dates are requested. Ensure dependsOnRefs is acyclic. Never claim data is already saved; the user will review and click Apply. " +
-                "toolMode RUBRIC_SETUP: design an editable draft grading rubric tailored to the user's request (V4.0 QD-07: single-major rubrics are published by 1 department staff, interdisciplinary rubrics require dual-department approval; mark integration criteria with isIntegration=true and targetScope=\"COMMON|MAJOR_SPECIFIC|INTEGRATION|INDIVIDUAL\"). Return draft:{kind:\"RUBRIC_SETUP\",title:\"...\",description:\"...\",rubricSetup:{code:\"RUBRIC_...\",name:\"...\",description:\"...\",projectMode:\"SINGLE_MAJOR|INTERDISCIPLINARY\",evaluationStage:\"ON_GOING|COLD|DEFENSE\",evaluationScope:\"COMMON|MAJOR_SPECIFIC|INDIVIDUAL\",majorName:null,criteria:[{tempKey:\"C1\",parentTempKey:null,criterionCode:\"C1\",name:\"...\",description:\"...\",weightPercent:30,maxScore:10,isRequired:true,isIntegration:false,targetScope:\"COMMON\",learningOutcome:\"...\",evidenceGuidance:\"...\",levels:[{levelOrder:1,label:\"Xuất sắc\",descriptor:\"...\",scoreFrom:8.5,scoreTo:10}]}],warnings:[]}}. " +
+                "toolMode RUBRIC_SETUP: design an editable draft grading rubric tailored to the user's request (V4.0 QD-07: single-major rubrics are published by 1 department staff, interdisciplinary rubrics require dual-department approval; mark integration criteria with isIntegration=true and targetScope=\"PROJECT|MAJOR|STUDENT\"). Return draft:{kind:\"RUBRIC_SETUP\",title:\"...\",description:\"...\",rubricSetup:{code:\"RUBRIC_...\",name:\"...\",description:\"...\",projectMode:\"SINGLE_MAJOR|INTERDISCIPLINARY\",evaluationStage:\"ON_GOING|COLD|DEFENSE\",evaluationScope:\"COMMON|MAJOR_SPECIFIC|INDIVIDUAL\",majorName:null,criteria:[{tempKey:\"C1\",parentTempKey:null,criterionCode:\"C1\",name:\"...\",description:\"...\",weightPercent:30,maxScore:10,isRequired:true,isIntegration:false,targetScope:\"PROJECT\",learningOutcome:\"...\",evidenceGuidance:\"...\",levels:[{levelOrder:1,label:\"Xuất sắc\",descriptor:\"...\",scoreFrom:8.5,scoreTo:10}]}],warnings:[]}}. " +
                 "Root criteria weightPercent MUST sum to exactly 100. If a criterion has children, its children's weightPercent MUST sum to 100. Include 4 clear scoring levels per leaf criterion. Mark draft as needing human approval/publishing. " +
                 "toolMode REVIEW_GATE_SETUP: design an editable draft Review Gate template strictly fixed at 3 gates (G1, G2, G3; default POL-03 weights 20/35/45 = 100%) from attached syllabus/schedule or prompt, aligned with academicSetupContext.targetPeriod, publishedBlueprints (QD-01) and availableMajors. " +
                 "QD-09: NEVER use reviewerPolicy=\"SUPERVISOR\" (independent 2-reviewer panel per gate: use COUNCIL, ASSIGNED_REVIEWER, LECTURER or DEPARTMENT_STAFF). Support scope=\"COMMON|MAJOR_SPECIFIC|INTEGRATION\" (include INT-* integration artifact for IT_MKT) and targetCardinality=\"PROJECT|TEAM|EACH_STUDENT\". " +
