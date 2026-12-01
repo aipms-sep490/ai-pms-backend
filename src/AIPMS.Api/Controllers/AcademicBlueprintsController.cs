@@ -63,6 +63,10 @@ public sealed class AcademicBlueprintsController(
     public async Task<ActionResult<IReadOnlyList<SemesterTrackPresetDto>>> GetSemesterTrackPresets(long semesterId, CancellationToken ct) =>
         Ok(await service.GetSemesterTrackPresetsAsync(semesterId, ct));
 
+    [HttpGet("api/v1/projects/{projectId:long}/blueprint-snapshot")]
+    public async Task<ActionResult<ProjectAppliedBlueprintDto>> GetProjectBlueprintSnapshot(long projectId, CancellationToken ct) =>
+        Ok(await service.GetProjectBlueprintSnapshotAsync(projectId, ct));
+
     [HttpPost("api/v1/projects/{projectId:long}/blueprint-plan/dry-run")]
     public async Task<ActionResult<BlueprintDryRunDiffDto>> DryRunPlan(long projectId, [FromQuery] long? blueprintId, CancellationToken ct) =>
         Ok(await service.DryRunProjectPlanAsync(projectId, blueprintId, ct));

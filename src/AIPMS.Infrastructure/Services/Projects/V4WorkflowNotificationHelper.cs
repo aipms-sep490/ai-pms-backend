@@ -93,4 +93,21 @@ internal static class V4WorkflowNotificationHelper
             .Select(u => u.Id)
             .Distinct()
             .ToArrayAsync(ct);
+
+    public static async Task<long[]> GetActiveDepartmentStudentIdsAsync(
+        AipmsDbContext db,
+        IEnumerable<long> departmentIds,
+        CancellationToken ct)
+    {
+        var deptList = departmentIds.Where(id => id > 0).Distinct().ToArray();
+        if (deptList.Length == 0) return [];
+        return await db.Users.AsNoTracking()
+            .Where(u => u.Status == "ACTIVE"
+                && u.DepartmentId.HasValue
+                && deptList.Contains(u.DepartmentId.Value)
+                && u.UserRoleUsers.Any(r => r.Role.Code == "STUDENT"))
+            .Select(u => u.Id)
+            .Distinct()
+            .ToArrayAsync(ct);
+    }
 }
