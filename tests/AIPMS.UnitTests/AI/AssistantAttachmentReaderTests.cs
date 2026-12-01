@@ -106,4 +106,41 @@ public sealed class AssistantAttachmentReaderTests
         }
         Assert.Throws<ArgumentException>(() => AssistantAttachmentReader.Read([new("macro.xlsx", macroStream.ToArray())], default));
     }
+
+    [Fact]
+    public void ReadsLargeDocxForKnowledgeIngestionAndTruncatesCleanly()
+    {
+        byte[] BuildDocx(string bodyText)
+        {
+            using var stream = new MemoryStream();
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+            using (var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+            {
+                writer.Write($"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{bodyText}</w:t></w:r></w:p></w:body></w:document>""");
+            }
+            return stream.ToArray();
+        }
+
+        var mediumDocx = BuildDocx(new string('A', 30000));
+        // Interactive chat attachment reader keeps strict 20k char limit
+        Assert.Throws<ArgumentException>(() => AssistantAttachmentReader.Read([new("rds.docx", mediumDocx)], default));
+
+        // Knowledge base ingestion reader accepts full real-world templates up to 98k chars
+        var extracted = AssistantAttachmentReader.ReadForKnowledgeIngestion(new("rds.docx", mediumDocx), default, out var truncatedMedium);
+        Assert.False(truncatedMedium);
+        Assert.Equal(30000, extracted.Text!.Length);
+
+        // Huge documents truncate gracefully instead of throwing 400
+        var hugeDocx = BuildDocx(new string('B', 110000));
+        var truncatedExtract = AssistantAttachmentReader.ReadForKnowledgeIngestion(new("huge.docx", hugeDocx), default, out var truncatedHuge);
+        Assert.True(truncatedHuge);
+        Assert.Equal(AssistantAttachmentReader.MaxKnowledgeTextLength, truncatedExtract.Text!.Length);
+
+        // Hostile XXE still rejected
+        using var xxeStream = new MemoryStream();
+        using (var zip = new ZipArchive(xxeStream, ZipArchiveMode.Create, true))
+        using (var writer = new StreamWriter(zip.CreateEntry("word/document.xml").Open()))
+            writer.Write("""<!DOCTYPE x [<!ENTITY secret SYSTEM "file:///private">]><x>&secret;</x>""");
+        Assert.Throws<ArgumentException>(() => AssistantAttachmentReader.ReadForKnowledgeIngestion(new("bad.docx", xxeStream.ToArray()), default, out _));
+    }
 }

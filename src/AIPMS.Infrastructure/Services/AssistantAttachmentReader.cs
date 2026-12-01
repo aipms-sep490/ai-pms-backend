@@ -108,8 +108,134 @@ internal static class AssistantAttachmentReader
         return result;
     }
 
-    internal static string ExtractXlsx(byte[] content, CancellationToken ct)
+    internal const int MaxKnowledgeTextLength = 98000;
+    private const int MaxKnowledgePdfPages = 200;
+    private const int MaxKnowledgeDocxEntries = 2500;
+    private const long MaxKnowledgeDocxExpandedBytes = 64L * 1024 * 1024;
+    private const long MaxKnowledgeDocxXmlBytes = 8L * 1024 * 1024;
+    private const int MaxKnowledgeXlsxSheets = 10;
+    private const int MaxKnowledgeXlsxRowsPerSheet = 500;
+
+    /// <summary>
+    /// Reads a full academic document for Knowledge Base ingestion/chunking (higher text &amp; DOCX ceiling
+    /// than interactive chat attachments, truncating gracefully at 98,000 chars instead of rejecting large templates).
+    /// </summary>
+    public static AssistantAttachment ReadForKnowledgeIngestion(AssistantUpload file, CancellationToken ct, out bool wasTruncated)
     {
+        ct.ThrowIfCancellationRequested();
+        wasTruncated = false;
+        if (file.Content.Length is 0 or > MaxFileBytes)
+            throw new ArgumentException("Tệp trích xuất phải có nội dung và không vượt quá 10 MB.");
+        var name = Path.GetFileName(file.FileName.Replace('\\', '/'));
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 200 || name.Any(char.IsControl))
+            throw new ArgumentException("Tên tệp không hợp lệ.");
+        var extension = Path.GetExtension(name).ToLowerInvariant();
+        string? text;
+        string mediaType;
+        try
+        {
+            switch (extension)
+            {
+                case ".pdf":
+                    if (!file.Content.AsSpan().StartsWith("%PDF-"u8)) throw new InvalidDataException();
+                    mediaType = "application/pdf";
+                    using (var pdf = PdfDocument.Open(file.Content))
+                    {
+                        var content = new StringBuilder();
+                        var pageCount = 0;
+                        var hasAnyText = false;
+                        foreach (var page in pdf.GetPages())
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            pageCount++;
+                            if (pageCount > MaxKnowledgePdfPages) { wasTruncated = true; break; }
+                            if (!string.IsNullOrWhiteSpace(page.Text)) hasAnyText = true;
+                            var line = $"[Trang {page.Number}] {page.Text}";
+                            if (content.Length + line.Length + 2 > MaxKnowledgeTextLength)
+                            {
+                                var remaining = MaxKnowledgeTextLength - content.Length;
+                                if (remaining > 0) content.Append(line.AsSpan(0, Math.Min(remaining, line.Length)));
+                                wasTruncated = true;
+                                break;
+                            }
+                            content.AppendLine(line);
+                        }
+                        if (!hasAnyText)
+                            throw new ArgumentException("PDF chưa có lớp văn bản (PDF scan ảnh). Hãy chuyển sang PDF có lớp chữ hoặc DOCX/TXT.");
+                        text = content.ToString();
+                    }
+                    break;
+                case ".docx":
+                    mediaType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                    using (var stream = new MemoryStream(file.Content))
+                    using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                    {
+                        if (zip.Entries.Count > MaxKnowledgeDocxEntries || zip.Entries.Sum(e => e.Length) > MaxKnowledgeDocxExpandedBytes)
+                            throw new InvalidDataException();
+                        var document = zip.GetEntry("word/document.xml") ?? throw new InvalidDataException();
+                        if (document.Length > MaxKnowledgeDocxXmlBytes) throw new InvalidDataException();
+                        using var input = document.Open();
+                        using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxKnowledgeDocxXmlBytes });
+                        var xml = XDocument.Load(reader);
+                        XNamespace ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+                        var sb = new StringBuilder();
+                        foreach (var p in xml.Descendants(ns + "p"))
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var para = string.Concat(p.Descendants(ns + "t").Select(t => t.Value)).Trim();
+                            if (string.IsNullOrEmpty(para)) continue;
+                            if (sb.Length > 0)
+                            {
+                                if (sb.Length + 1 >= MaxKnowledgeTextLength) { wasTruncated = true; break; }
+                                sb.Append('\n');
+                            }
+                            if (sb.Length + para.Length > MaxKnowledgeTextLength)
+                            {
+                                sb.Append(para.AsSpan(0, MaxKnowledgeTextLength - sb.Length));
+                                wasTruncated = true;
+                                break;
+                            }
+                            sb.Append(para);
+                        }
+                        text = sb.ToString();
+                    }
+                    break;
+                case ".xlsx":
+                    mediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                    text = ExtractXlsx(file.Content, ct, MaxKnowledgeTextLength, MaxKnowledgeXlsxSheets, MaxKnowledgeXlsxRowsPerSheet, out wasTruncated);
+                    break;
+                case ".txt": case ".md": case ".csv": case ".json":
+                    mediaType = "text/plain";
+                    var decoded = new UTF8Encoding(false, true).GetString(file.Content).TrimStart('\uFEFF');
+                    if (decoded.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t'))) throw new InvalidDataException();
+                    if (decoded.Length > MaxKnowledgeTextLength)
+                    {
+                        decoded = decoded[..MaxKnowledgeTextLength];
+                        wasTruncated = true;
+                    }
+                    text = decoded;
+                    break;
+                default:
+                    throw new ArgumentException("Trích xuất kho tri thức hỗ trợ PDF có lớp chữ, DOCX, XLSX, TXT, Markdown, CSV và JSON.");
+            }
+        }
+        catch (Exception ex) when (ex is not (ArgumentException or OperationCanceledException))
+        {
+            throw new ArgumentException("Không đọc được tệp tài liệu. Kiểm tra định dạng, mã hóa UTF-8 hoặc mật khẩu bảo vệ.");
+        }
+
+        if (string.IsNullOrWhiteSpace(text))
+            throw new ArgumentException("Không tìm thấy nội dung văn bản trong tệp này.");
+
+        return new(name, mediaType, Convert.ToHexString(SHA256.HashData(file.Content)), text, null);
+    }
+
+    internal static string ExtractXlsx(byte[] content, CancellationToken ct) =>
+        ExtractXlsx(content, ct, MaxTextLength, MaxXlsxSheets, MaxXlsxRowsPerSheet, out _);
+
+    private static string ExtractXlsx(byte[] content, CancellationToken ct, int maxTextLength, int maxSheets, int maxRowsPerSheet, out bool wasTruncated)
+    {
+        wasTruncated = false;
         if (!IsSafeXlsxPackage(content))
             throw new ArgumentException("Tệp XLSX không hợp lệ hoặc chứa macro/liên kết ngoài không được hỗ trợ.");
 
@@ -121,7 +247,7 @@ internal static class AssistantAttachmentReader
         foreach (var sheet in workbook.Worksheets)
         {
             ct.ThrowIfCancellationRequested();
-            if (sheetsRead >= MaxXlsxSheets) break;
+            if (sheetsRead >= maxSheets) { wasTruncated = true; break; }
             var used = sheet.RangeUsed();
             if (used is null) continue;
             sheetsRead++;
@@ -130,7 +256,8 @@ internal static class AssistantAttachmentReader
             builder.AppendLine($"[Sheet: {sheet.Name}]");
 
             var firstRow = used.FirstRow().RowNumber();
-            var lastRow = Math.Min(used.LastRow().RowNumber(), firstRow + MaxXlsxRowsPerSheet - 1);
+            var lastRow = Math.Min(used.LastRow().RowNumber(), firstRow + maxRowsPerSheet - 1);
+            if (used.LastRow().RowNumber() > lastRow) wasTruncated = true;
             var firstCol = used.FirstColumn().ColumnNumber();
             var lastCol = Math.Min(used.LastColumn().ColumnNumber(), firstCol + MaxXlsxColsPerRow - 1);
 
@@ -150,9 +277,10 @@ internal static class AssistantAttachmentReader
                 if (!hasValue) continue;
                 while (cells.Count > 0 && string.IsNullOrEmpty(cells[^1])) cells.RemoveAt(cells.Count - 1);
                 var line = string.Join(" | ", cells);
-                if (builder.Length + line.Length + 60 > MaxTextLength)
+                if (builder.Length + line.Length + 60 > maxTextLength)
                 {
-                    builder.AppendLine("...[Nội dung bảng Excel được rút gọn theo giới hạn 20.000 ký tự]");
+                    wasTruncated = true;
+                    builder.AppendLine($"...[Nội dung bảng Excel được rút gọn theo giới hạn {maxTextLength:N0} ký tự]");
                     return builder.ToString().Trim();
                 }
                 builder.AppendLine(line);

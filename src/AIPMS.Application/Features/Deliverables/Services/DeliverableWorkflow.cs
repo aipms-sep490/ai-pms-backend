@@ -124,6 +124,19 @@ public sealed class DeliverableWorkflow(IDeliverableRepository repository, IFile
             throw new ForbiddenException("Only the current student leader or assigned supervisor can manage deliverables.");
     }
 
+    private async Task RequireOwnershipForStudentMutationAsync(SupervisorAccount actor, DeliverableProject project, DeliverableDto existing, CancellationToken ct)
+    {
+        if (IsSupervisor(actor, project) || !IsStudent(actor, project)) return;
+        if (existing.IsSupervisorCreated)
+            throw new ForbiddenException("Mandatory deliverables created by a supervisor or department cannot be edited or deleted by students.");
+        if (existing.CreatedBy != actor.UserId)
+        {
+            var creator = await accounts.GetAccountAsync(existing.CreatedBy, ct);
+            if (creator is not null && (creator.Roles.Contains(AppRoles.Lecturer) || creator.Roles.Contains(AppRoles.DepartmentStaff) || creator.Roles.Contains(AppRoles.Admin)))
+                throw new ForbiddenException("Mandatory deliverables created by a supervisor or department cannot be edited or deleted by students.");
+        }
+    }
+
     private static void RequireMutable(DeliverableProject project)
     {
         if (project.Status != "ACTIVE") throw new ConflictException("Project mutations require ACTIVE status.", WorkflowErrorCodes.ProjectNotActive);
@@ -173,10 +186,14 @@ public sealed class DeliverableWorkflow(IDeliverableRepository repository, IFile
             var project = await ProjectAsync(actor, actualProjectId, token);
             RequireMutable(project);
             RequirePlanner(actor, project);
+            if (before is not null) await RequireOwnershipForStudentMutationAsync(actor, project, before, token);
             if (before?.Status is "ACCEPTED" or "CLOSED") throw new ConflictException("The deliverable is locked.", WorkflowErrorCodes.DeliverableLocked);
+            var now = Now;
+            if (data.DueAt.HasValue && (before is null || before.DueAt != data.DueAt) && data.DueAt.Value <= now)
+                throw new ValidationException(new Dictionary<string, string[]> { ["dueAt"] = ["Deliverable due date must be in the future."] });
             if (data.MilestoneId.HasValue && !await repository.MilestoneBelongsAsync(data.MilestoneId.Value, actualProjectId, token))
                 throw new ConflictException("The milestone must belong to this project.", WorkflowErrorCodes.MilestoneNotInProject);
-            var after = await repository.SaveAsync(id, actualProjectId, data, actor.UserId, Now, token);
+            var after = await repository.SaveAsync(id, actualProjectId, data, actor.UserId, now, token);
             await AuditAsync(actor.UserId, before is null ? "DELIVERABLE_CREATED" : "DELIVERABLE_UPDATED", "DELIVERABLE", after.Id, before, after, token);
             return after;
         }, ct);
@@ -189,6 +206,7 @@ public sealed class DeliverableWorkflow(IDeliverableRepository repository, IFile
         var project = await ProjectAsync(actor, before.ProjectId, token);
         RequireMutable(project);
         RequirePlanner(actor, project);
+        await RequireOwnershipForStudentMutationAsync(actor, project, before, token);
         if (before.LatestVersion > 0 || before.Status is not ("DRAFT" or "OPEN"))
             throw new ConflictException("Deliverables with submitted history cannot be deleted.", WorkflowErrorCodes.DeliverableHasSubmittedHistory);
         await repository.DeleteAsync(id, token);

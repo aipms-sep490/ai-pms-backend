@@ -379,6 +379,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         return await Timeline(projectId, ct);
     }
 
+    private static bool IsExternalLinkRequirement(string? type) =>
+        string.Equals(type, "EXTERNAL_LINK", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(type, "LINK", StringComparison.OrdinalIgnoreCase);
+
     public Task<StudentReviewTimelineDto> SubmitEvidence(long projectId, string gateCode, SubmitReviewGateEvidenceRequest input, CancellationToken ct) =>
         transactions.InTransactionAsync(async token =>
         {
@@ -397,7 +401,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             var requirementId = ParseId(input.RequirementId, "requirementId");
             var req = gate.Requirements.SingleOrDefault(x => x.Id == requirementId) ?? throw new NotFoundException("ReviewGateRequirement", requirementId);
             await RequireEvidenceDraftUploader(projectId, req, token);
-            var externalLink = string.Equals(req.Type, "EXTERNAL_LINK", StringComparison.OrdinalIgnoreCase);
+            var externalLink = IsExternalLinkRequirement(req.Type);
             if (string.Equals(req.Type, "FILE", StringComparison.OrdinalIgnoreCase))
                 throw new ValidationException(new Dictionary<string, string[]> { ["file"] = ["FILE requirements must use multipart upload."] });
             if (externalLink)
@@ -451,8 +455,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 var requirementId = ParseId(input.RequirementId, "requirementId");
                 var req = gate.Requirements.SingleOrDefault(x => x.Id == requirementId) ?? throw new NotFoundException("ReviewGateRequirement", requirementId);
                 await RequireEvidenceDraftUploader(projectId, req, token);
-                if (string.Equals(req.Type, "EXTERNAL_LINK", StringComparison.OrdinalIgnoreCase))
-                    throw new ValidationException(new Dictionary<string, string[]> { ["file"] = ["EXTERNAL_LINK requirements are not supported by this contract."] });
+                if (IsExternalLinkRequirement(req.Type))
+                    throw new ValidationException(new Dictionary<string, string[]> { ["file"] = ["LINK and EXTERNAL_LINK requirements require an HTTPS link instead of file upload."] });
                 CheckToken(gate.ConcurrencyToken, input.ConcurrencyToken);
                 var latest = await db.GateEvidence.Where(x => x.RequirementId == req.Id).OrderByDescending(x => x.Version).FirstOrDefaultAsync(token);
                 if (input.ExpectedVersion != (latest?.Version ?? 0)) throw new ConflictException("The evidence changed; reload before submitting.");

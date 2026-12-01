@@ -230,11 +230,11 @@ internal sealed partial class AcademicKnowledgeService
             upload = file;
         }
 
-        var extracted = AssistantAttachmentReader.Read([upload], ct);
-        if (extracted.Count == 0 || string.IsNullOrWhiteSpace(extracted[0].Text))
+        var extracted = AssistantAttachmentReader.ReadForKnowledgeIngestion(upload, ct, out var wasTruncated);
+        if (string.IsNullOrWhiteSpace(extracted.Text))
             throw new ArgumentException("Không đọc được nội dung văn bản từ tệp này (hỗ trợ PDF có lớp chữ, DOCX, XLSX, TXT, MD, CSV, JSON).");
 
-        var rawText = extracted[0].Text!.Trim();
+        var rawText = extracted.Text.Trim();
         var fallbackTitle = defaultTitle ?? Path.GetFileNameWithoutExtension(upload.FileName).Replace('_', ' ').Replace('-', ' ').Trim();
         if (string.IsNullOrWhiteSpace(fallbackTitle)) fallbackTitle = "Tài liệu học vụ mới";
         if (fallbackTitle.Length > 255) fallbackTitle = fallbackTitle[..255];
@@ -242,6 +242,8 @@ internal sealed partial class AcademicKnowledgeService
         var fallbackChunks = SplitKnowledgeChunksDeterministically(rawText);
         var fallbackType = GuessDocumentType(upload.FileName, rawText);
         var warnings = new List<string>();
+        if (wasTruncated)
+            warnings.Add("Tài liệu gốc vượt ngưỡng 98.000 ký tự nên hệ thống đã trích xuất phần đầu để lập chỉ mục an toàn.");
         var usedAi = false;
 
         string suggestedTitle = fallbackTitle;

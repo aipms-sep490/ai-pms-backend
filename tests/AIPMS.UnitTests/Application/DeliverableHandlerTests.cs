@@ -313,6 +313,44 @@ public sealed class DeliverableHandlerTests
         }
         public Task CleanupPrepared() => workflow.CleanupPreparedForActorAsync(10, "TASK", 5, new string('a', 32), default);
         public Task<FileDownload> Download() => workflow.DownloadAsync(8, default);
+        public Task<DeliverableDto> Save(long? id, SaveDeliverableRequest request) => workflow.SaveAsync(id, 20, request, default);
+        public Task<bool> Delete(long id) => workflow.DeleteAsync(id, default);
+    }
+
+    [Fact]
+    public async Task Save_rejects_past_due_date_on_create_and_due_change_but_allows_preserving_unchanged_due()
+    {
+        var f = new Fixture();
+        f.Repository.Project = f.Repository.Project with { IsLeader = true };
+        var pastDue = DateTime.UtcNow.AddDays(-2);
+        var futureDue = DateTime.UtcNow.AddDays(5);
+
+        await Assert.ThrowsAsync<ValidationException>(() => f.Save(null, new(null, "Past SRS", null, "SRS", pastDue)));
+
+        var created = await f.Save(null, new(null, "Future SRS", null, "SRS", futureDue));
+        Assert.Equal("Future SRS", created.Title);
+
+        f.Repository.Item = f.Repository.Item with { Status = "OPEN", DueAt = pastDue, CreatedBy = 10, IsSupervisorCreated = false };
+        var preserved = await f.Save(1, new(null, "Updated Title Only", null, "SRS", pastDue));
+        Assert.Equal("Updated Title Only", preserved.Title);
+
+        await Assert.ThrowsAsync<ValidationException>(() => f.Save(1, new(null, "Changed To Older Past", null, "SRS", pastDue.AddHours(-1))));
+    }
+
+    [Fact]
+    public async Task Student_leader_cannot_edit_or_delete_supervisor_created_deliverable()
+    {
+        var f = new Fixture();
+        f.Repository.Project = f.Repository.Project with { IsLeader = true };
+        f.Repository.Item = f.Repository.Item with { Status = "OPEN", LatestVersion = 0, CreatedBy = 99, IsSupervisorCreated = true };
+
+        await Assert.ThrowsAsync<ForbiddenException>(() => f.Save(1, new(null, "Tamper", null, "SRS", DateTime.UtcNow.AddDays(3))));
+        await Assert.ThrowsAsync<ForbiddenException>(() => f.Delete(1));
+
+        // Own internal deliverable remains editable and deletable by leader
+        f.Repository.Item = f.Repository.Item with { CreatedBy = 10, IsSupervisorCreated = false };
+        Assert.Equal("Internal Draft", (await f.Save(1, new(null, "Internal Draft", null, "DOCUMENT", DateTime.UtcNow.AddDays(3)))).Title);
+        Assert.True(await f.Delete(1));
     }
 
     private sealed class Actor : ICurrentUser
@@ -422,10 +460,20 @@ public sealed class DeliverableHandlerTests
             Assert.True(Locked);
             return Task.FromResult(new DeliverableVersionDto(2, id, number, actorId, note, "SUBMITTED", now, []));
         }
-        public Task<bool> MilestoneBelongsAsync(long milestoneId, long projectId, CancellationToken ct) => throw new NotSupportedException();
+        public Task<bool> MilestoneBelongsAsync(long milestoneId, long projectId, CancellationToken ct) => Task.FromResult(true);
         public Task<PagedResult<DeliverableDto>> SearchAsync(DeliverableSearch search, CancellationToken ct) => throw new NotSupportedException();
-        public Task<DeliverableDto> SaveAsync(long? id, long projectId, SaveDeliverableRequest data, long actorId, DateTime now, CancellationToken ct) => throw new NotSupportedException();
-        public Task DeleteAsync(long id, CancellationToken ct) => throw new NotSupportedException();
+        public Task<DeliverableDto> SaveAsync(long? id, long projectId, SaveDeliverableRequest data, long actorId, DateTime now, CancellationToken ct)
+        {
+            Assert.True(InTransaction);
+            Assert.True(Locked);
+            return Task.FromResult(Item with { Id = id ?? 99, Title = data.Title.Trim(), DueAt = data.DueAt, EvidenceScope = data.EvidenceScope, TargetMajorId = data.TargetMajorId });
+        }
+        public Task DeleteAsync(long id, CancellationToken ct)
+        {
+            Assert.True(InTransaction);
+            Assert.True(Locked);
+            return Task.CompletedTask;
+        }
         public Task<DeliverableVersionDto?> GetVersionAsync(long id, CancellationToken ct) => throw new NotSupportedException();
         public Task<PagedResult<DeliverableVersionDto>> VersionsAsync(long deliverableId, int page, int pageSize, CancellationToken ct) => throw new NotSupportedException();
         public Task<DeliverableFeedbackDto> ReviewAsync(long versionId, long assignmentId, long actorId, string decision, string feedback, DateTime now, CancellationToken ct) => throw new NotSupportedException();

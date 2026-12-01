@@ -2,7 +2,8 @@ namespace AIPMS.Application.Features.Deliverables.DTOs;
 
 public sealed record DeliverableDto(long Id, long ProjectId, long? MilestoneId, string Title,
     string? Description, string? DeliverableType, DateTime? DueAt, string Status, long CreatedBy, int LatestVersion,
-    string? EvidenceScope = null, long? TargetMajorId = null, long? TargetStudentId = null);
+    string? EvidenceScope = null, long? TargetMajorId = null, long? TargetStudentId = null,
+    bool IsSupervisorCreated = false);
 public sealed record ProjectFileDto(long Id, string ParentType, long ParentId, string FileName,
     string ContentType, long SizeBytes, string Sha256, long UploadedBy, DateTime CreatedAt,
     string? UploadedByName = null)
