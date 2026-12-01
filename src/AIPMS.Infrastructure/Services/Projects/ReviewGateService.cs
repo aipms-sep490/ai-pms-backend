@@ -1553,10 +1553,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 if (await CanReadEvidence(project.Id, scope, r, ct, forTimeline: true))
                     visibleRequirements.Add(r);
             }
-            var blockingReasons = g.ReviewEligibility == "BLOCKED"
-                ? (IReadOnlyList<ReviewGateBlockingReasonDto>)[new("PREVIOUS_GATE_REQUIRED", null, "Cổng trước chưa đạt.")]
-                : visibleRequirements.Where(x => x.Required && x.VerificationStatus != "ACCEPTED")
-                    .Select(x => new ReviewGateBlockingReasonDto("EVIDENCE_REQUIRED", x.Code, "Minh chứng bắt buộc chưa được chấp thuận.")).ToArray();
+            var blockingReasons = Blocking(g, visibleRequirements);
             var pkg = latestPackages.GetValueOrDefault(g.Id);
             timelineGatesList.Add(new StudentGateInstanceDto(
                 g.Id.ToString(), g.Code, g.Title, g.Objective, g.Status, g.ReviewEligibility, g.Required,
@@ -1609,7 +1606,27 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
     }
 
-    private static IReadOnlyList<ReviewGateBlockingReasonDto> Blocking(ProjectGateInstance g) => g.ReviewEligibility == "BLOCKED" ? [new("PREVIOUS_GATE_REQUIRED", null, "Cổng trước chưa đạt.")] : g.Requirements.Where(x => x.Required && x.VerificationStatus != "ACCEPTED").Select(x => new ReviewGateBlockingReasonDto("EVIDENCE_REQUIRED", x.Code, "Minh chứng bắt buộc chưa được chấp thuận.")).ToArray();
+    private static IReadOnlyList<ReviewGateBlockingReasonDto> Blocking(ProjectGateInstance g, IReadOnlyList<ProjectGateRequirement> requirements)
+    {
+        if (g.Status == "PASSED") return [];
+        if (g.Status == "FAILED")
+            return [new("GATE_FAILED", null, !string.IsNullOrWhiteSpace(g.OverrideReason) ? g.OverrideReason : "Cổng đã bị đánh không đạt.")];
+        if (g.Status == "REVISION_REQUIRED")
+        {
+            var reqNotes = requirements
+                .Where(x => !string.IsNullOrWhiteSpace(x.ReviewerFeedback))
+                .Select(x => new ReviewGateBlockingReasonDto("REVISION_REQUIRED", x.Code, x.ReviewerFeedback!.Trim()))
+                .ToArray();
+            return reqNotes.Length > 0
+                ? reqNotes
+                : [new("REVISION_REQUIRED", null, "Cổng đang yêu cầu chỉnh sửa và nộp lại theo góp ý thẩm định.")];
+        }
+        if (g.ReviewEligibility == "BLOCKED" && g.Sequence > 1)
+            return [new("PREVIOUS_GATE_REQUIRED", null, "Cổng trước chưa đạt.")];
+        return requirements.Where(x => x.Required && x.VerificationStatus != "ACCEPTED")
+            .Select(x => new ReviewGateBlockingReasonDto("EVIDENCE_REQUIRED", x.Code, "Minh chứng bắt buộc chưa được chấp thuận."))
+            .ToArray();
+    }
     private static ReviewGateArtifactDto? Artifact(ProjectGateRequirement r, string gateCode, IReadOnlyDictionary<long, string>? submitterNames = null)
     {
         var latest = r.Evidence.OrderByDescending(x => x.Version).FirstOrDefault();
@@ -1758,7 +1775,24 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
     private async Task<ProjectReviewMatrixRowDto> MatrixRow(long projectId, CancellationToken ct)
     {
         var project = await db.Projects.AsNoTracking().Include(x => x.ProjectMajors).ThenInclude(x => x.Major).ThenInclude(x => x.Department).SingleAsync(x => x.Id == projectId, ct);
-        var gates = await db.ProjectGateInstances.AsNoTracking().Where(x => x.ProjectId == projectId).OrderBy(x => x.Sequence).ToArrayAsync(ct);
+        var gates = await db.ProjectGateInstances.AsNoTracking()
+            .Include(x => x.Requirements)
+            .Where(x => x.ProjectId == projectId)
+            .OrderBy(x => x.Sequence)
+            .ToArrayAsync(ct);
+        var gateIds = gates.Select(g => g.Id).ToArray();
+        var reviewerRevisionNotes = gateIds.Length == 0
+            ? []
+            : await db.GateReviewerAssignments.AsNoTracking()
+                .Where(a => gateIds.Contains(a.GateInstanceId) && a.Status != "REVOKED" && a.LatestDecision == "REVISION_REQUIRED" && a.ReviewerNotes != null)
+                .Select(a => new { a.GateInstanceId, Notes = a.ReviewerNotes! })
+                .ToArrayAsync(ct);
+        var scopeRevisionNotes = gateIds.Length == 0
+            ? []
+            : await db.Set<ProjectGateRoundScopeDecision>().AsNoTracking()
+                .Where(d => gateIds.Contains(d.GateInstanceId) && d.Decision == "REVISION_REQUIRED" && d.Notes != null)
+                .Select(d => new { d.GateInstanceId, Notes = d.Notes! })
+                .ToArrayAsync(ct);
         var scopeRows = await db.ProjectGateScopeDecisions.AsNoTracking().Where(x => x.ProjectId == projectId).ToArrayAsync(ct);
         var scopes = scopeRows.ToDictionary(x => x.Scope, x => x.Status);
         var scopeTokens = scopeRows.ToDictionary(x => x.Scope, x => x.ConcurrencyToken.ToString("N"));
@@ -1767,8 +1801,39 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var doneCount = await db.Tasks.CountAsync(x => x.Milestone.ProjectId == projectId && (x.Status == "DONE" || x.Status == "COMPLETED"), ct);
         var hasTasks = taskCount > 0;
         var taskProgress = hasTasks ? Math.Round(doneCount * 100m / taskCount, 2) : 0m;
-        var blocking = gates.ToDictionary(x => x.Code,
-            x => (IReadOnlyList<string>)Blocking(x).Select(reason => reason.Message).ToArray());
+        var blocking = new Dictionary<string, IReadOnlyList<string>>();
+        foreach (var gate in gates)
+        {
+            // Future LOCKED/PLANNED gates waiting on an earlier gate are not reviewer rejection/blocker issues for the active gate.
+            if (gate.Status is "PASSED" or "LOCKED" or "PLANNED")
+                continue;
+
+            var reasons = new List<string>();
+            if (gate.Status == "REVISION_REQUIRED")
+            {
+                reasons.AddRange(reviewerRevisionNotes
+                    .Where(n => n.GateInstanceId == gate.Id && !string.IsNullOrWhiteSpace(n.Notes))
+                    .Select(n => n.Notes.Trim()));
+                reasons.AddRange(scopeRevisionNotes
+                    .Where(n => n.GateInstanceId == gate.Id && !string.IsNullOrWhiteSpace(n.Notes))
+                    .Select(n => n.Notes.Trim()));
+                reasons.AddRange(gate.Requirements
+                    .Where(r => !string.IsNullOrWhiteSpace(r.ReviewerFeedback))
+                    .Select(r => $"{r.Code}: {r.ReviewerFeedback!.Trim()}"));
+                if (reasons.Count == 0)
+                    reasons.Add("Phản biện / Khoa yêu cầu chỉnh sửa và nộp lại.");
+            }
+            else if (gate.Status == "FAILED")
+            {
+                reasons.Add(!string.IsNullOrWhiteSpace(gate.OverrideReason)
+                    ? gate.OverrideReason.Trim()
+                    : "Cổng đã bị đánh không đạt.");
+            }
+
+            var distinct = reasons.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (distinct.Length > 0)
+                blocking[gate.Code] = distinct;
+        }
         var labels = scopes.Keys.ToDictionary(scope => scope, scope => scope == "COMMON"
             ? "Tích hợp chung"
             : project.ProjectMajors.FirstOrDefault(x => x.MajorId.ToString() == scope)?.Major.Name ?? $"Ngành {scope}");

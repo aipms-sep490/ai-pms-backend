@@ -56,12 +56,17 @@ internal sealed partial class ReviewGateService
         if (input.Decision is not ("PASSED" or "REVISION_REQUIRED" or "OVERRIDDEN_PASS"))
             throw new ValidationException(new Dictionary<string, string[]> { ["decision"] = ["Unsupported round scope decision."] });
 
-        var majorId = long.TryParse(input.Scope, out var parsed)
+        var rawScope = input.Scope.Trim();
+        var scopeToken = rawScope.StartsWith("MAJOR:", StringComparison.OrdinalIgnoreCase)
+            ? rawScope["MAJOR:".Length..].Trim()
+            : rawScope;
+
+        var majorId = long.TryParse(scopeToken, out var parsed)
             ? parsed
-            : await db.Majors.Where(x => x.Code == input.Scope || x.Name == input.Scope)
+            : await db.Majors.Where(x => x.Code == scopeToken || x.Name == scopeToken)
                 .Select(x => (long?)x.Id).SingleOrDefaultAsync(token);
 
-        var normalized = input.Scope.Equals("COMMON", StringComparison.OrdinalIgnoreCase)
+        var normalized = scopeToken.Equals("COMMON", StringComparison.OrdinalIgnoreCase)
             ? "COMMON"
             : majorId.HasValue && scope.MajorIds.Contains(majorId.Value)
                 ? majorId.Value.ToString()
