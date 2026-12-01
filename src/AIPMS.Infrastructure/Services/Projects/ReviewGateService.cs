@@ -88,6 +88,42 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         }
     }
 
+    private async Task NotifyPrimarySupervisorProcessScoringReadyAsync(ProjectGateInstance gate, string? previousStatus, CancellationToken ct)
+    {
+        if (gate.Sequence is < 1 or > 3) return;
+        if (!string.Equals(gate.Status, "PASSED", StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(previousStatus, "PASSED", StringComparison.OrdinalIgnoreCase)) return;
+
+        var primarySupervisorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(
+            db, gate.ProjectId, primaryOnly: true, ct);
+        if (primarySupervisorIds.Length == 0) return;
+
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == gate.ProjectId)
+            .Select(p => new { p.Code, p.Title })
+            .FirstOrDefaultAsync(ct);
+        var projectCode = project?.Code ?? $"#{gate.ProjectId}";
+        var projectLabel = project is null
+            ? projectCode
+            : string.IsNullOrWhiteSpace(project.Title) ? project.Code : $"{project.Code} - {project.Title}";
+        var rawTitle = $"Cổng {gate.Code} đã đạt — Mời chấm điểm quá trình 20% ({projectCode})";
+        var title = rawTitle.Length <= 255 ? rawTitle : rawTitle[..255];
+
+        await V4WorkflowNotificationHelper.EmitAsync(
+            db,
+            Actor,
+            "GATE_PASSED_PROCESS_SCORING_READY",
+            title,
+            $"Đồ án {projectLabel} vừa đạt cổng kiểm duyệt {gate.Code} (PASSED). Mời GVHD chính mở bảng điểm quá trình cá nhân 20% (POL-03) để chấm điểm cho sinh viên.",
+            "PROJECT",
+            gate.ProjectId,
+            primarySupervisorIds,
+            Now,
+            enqueueEmail: true,
+            ct,
+            excludeActor: false);
+    }
+
     private static string GateStatusLabel(string status) => status switch
     {
         "PASSED" => "Đạt",
@@ -938,12 +974,17 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             && !hasScopeVeto
             && (row.GateInstance.Sequence is < 1 or > 3 || panel.Length == 2)
             && activeAssignments.All(x => x.Id == row.Id || x.LatestDecision == "PASSED");
+        var previousGateStatus = row.GateInstance.Status;
         ResetOverride(row.GateInstance);
         row.GateInstance.Status = input.Decision == "REVISION_REQUIRED" || hasScopeVeto ? "REVISION_REQUIRED" : gatePassed ? "PASSED" : "IN_REVIEW";
         row.GateInstance.ReviewEligibility = row.GateInstance.Status == "REVISION_REQUIRED" ? "BLOCKED" : "READY";
         await db.SaveChangesAsync(token);
         await NotifyGateChanged(row.GateInstance.ProjectId, row.GateInstance.Id, row.GateInstance.Code, $"Quyết định kiểm duyệt cổng {row.GateInstance.Code}: {GateStatusLabel(input.Decision)}.", token, enqueueEmail: true, includeDepartmentStaff: true);
-        if (gatePassed) await OpenNextGate(row.GateInstance, token);
+        if (gatePassed)
+        {
+            await OpenNextGate(row.GateInstance, token);
+            await NotifyPrimarySupervisorProcessScoringReadyAsync(row.GateInstance, previousGateStatus, token);
+        }
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_DECISION_RECORDED", "REVIEW_GATE_ASSIGNMENT", row.Id, new Dictionary<string, object?> { ["decision"] = input.Decision }), token);
         var project = await db.Projects.AsNoTracking().SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
         var pkgMap = latestPkgId.HasValue
@@ -1572,7 +1613,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     r.VerificationStatus, Artifact(r, g.Code, submitterNames), r.ReviewerFeedback,
                     r.MajorId, r.TargetStudentId, verificationsByReq.GetValueOrDefault(r.Id),
                     requiredCountByReq.GetValueOrDefault(r.Id, 1))).ToArray(),
-                g.ConcurrencyToken.ToString("N"), g.Weight, g.DecisionSource, pkg?.Id, pkg?.RoundNumber));
+                g.ConcurrencyToken.ToString("N"), g.Weight, g.DecisionSource, pkg?.Id, pkg?.RoundNumber,
+                g.SubmissionDueAt, g.ReviewWindowEndAt, g.RevisionDueAt));
         }
         var timelineGates = timelineGatesList.ToArray();
         var weights = gates.Select(g => g.Weight).ToArray();

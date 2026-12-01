@@ -130,10 +130,16 @@ internal sealed class IndividualProcessScoringService(
             if (filterMajors is not null)
                 members = members.Where(m => m.MajorId.HasValue && filterMajors.Contains(m.MajorId.Value)).ToList();
 
-            var gateMap = await db.ProjectGateInstances.AsNoTracking()
+            var gateRows = await db.ProjectGateInstances.AsNoTracking()
                 .Where(g => g.ProjectId == projectId)
-                .Select(g => new { g.Id, g.Sequence })
-                .ToDictionaryAsync(g => g.Id, g => g.Sequence, ct);
+                .OrderBy(g => g.Sequence)
+                .Select(g => new { g.Id, g.Sequence, g.Code, g.Status })
+                .ToArrayAsync(ct);
+            var gateMap = gateRows.ToDictionary(g => g.Id, g => g.Sequence);
+            var gateStatuses = gateRows
+                .Where(g => g.Sequence is >= 1 and <= 3)
+                .Select(g => new IndividualProcessGateStatusDto(g.Id, g.Sequence, g.Code, g.Status))
+                .ToArray();
 
             var scores = await db.Set<GateIndividualProcessScore>().AsNoTracking()
                 .Where(s => s.ProjectId == projectId)
@@ -160,7 +166,7 @@ internal sealed class IndividualProcessScoringService(
                 studentDtos.Add(new(member.UserId, member.FullName, member.MajorId, cumulative, complete, memberScores));
             }
 
-            return new ProjectIndividualProcessScoresDto(projectId, viewerRole, canEdit, weights, studentDtos);
+            return new ProjectIndividualProcessScoresDto(projectId, viewerRole, canEdit, weights, studentDtos, gateStatuses);
         }, ct);
 
     public Task<GateIndividualProcessScoreItemDto> SaveDraftAsync(
@@ -398,8 +404,15 @@ internal sealed class IndividualProcessScoringService(
 
         var gate = await db.ProjectGateInstances.AsNoTracking()
             .Where(g => g.Id == gateInstanceId && g.ProjectId == projectId)
-            .Select(g => new { g.Id, g.Sequence })
+            .Select(g => new { g.Id, g.Code, g.Sequence, g.Status })
             .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("ProjectGateInstance", gateInstanceId);
+
+        if (!string.Equals(gate.Status, "PASSED", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ConflictException(
+                $"Cổng {gate.Code} hiện ở trạng thái {gate.Status}. Cổng cần đạt (PASSED) mới mở chấm điểm quá trình.",
+                WorkflowErrorCodes.GateNotPassed);
+        }
 
         var weights = await LoadGateWeightsAsync(projectId, ct);
         var gateWeight = weights.FirstOrDefault(w => w.GateNumber == gate.Sequence)?.WeightPercent

@@ -33,9 +33,16 @@ public sealed record StudentIndividualProcessSummaryDto(
     bool IsComplete,
     IReadOnlyList<GateIndividualProcessScoreItemDto> GateScores);
 
+public sealed record IndividualProcessGateStatusDto(
+    long GateInstanceId,
+    int GateNumber,
+    string GateCode,
+    string Status);
+
 public sealed record ProjectIndividualProcessScoresDto(
     long ProjectId,
     string ViewerRole,
     bool CanEdit,
     IReadOnlyList<GateProcessWeightInput> GateWeights,
-    IReadOnlyList<StudentIndividualProcessSummaryDto> Students);
+    IReadOnlyList<StudentIndividualProcessSummaryDto> Students,
+    IReadOnlyList<IndividualProcessGateStatusDto>? GateStatuses = null);

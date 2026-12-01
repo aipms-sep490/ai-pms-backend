@@ -200,7 +200,16 @@ public sealed record GateDeadlineChangeRequestDto(
     string? ReviewNotes,
     DateTime CreatedAt,
     DateTime? ReviewedAt,
-    string ConcurrencyToken);
+    string ConcurrencyToken,
+    DateTime? CurrentSubmissionDueAt = null,
+    DateTime? CurrentReviewEndAt = null,
+    DateTime? CurrentRevisionDueAt = null,
+    string? GateStatus = null,
+    string? ProjectCode = null,
+    string? ProjectTitle = null,
+    string? RequestedByName = null,
+    string? ReviewedByName = null,
+    bool? CanReview = null);
 
 public sealed record SemesterReadinessDto(
     long AcademicSemesterId,

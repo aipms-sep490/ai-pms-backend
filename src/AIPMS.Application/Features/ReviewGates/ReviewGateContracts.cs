@@ -35,7 +35,8 @@ public sealed record StudentGateInstanceDto(string GateInstanceId, string Code, 
     string ReviewEligibility, bool IsRequired, DateTime? WindowStart, DateTime? WindowEnd,
     IReadOnlyList<ReviewGateBlockingReasonDto> BlockingReasons, IReadOnlyList<StudentGateRequirementDto> Requirements,
     string ConcurrencyToken = "", decimal? Weight = null, string DecisionSource = "REVIEW",
-    long? LatestPackageId = null, int? LatestRoundNumber = null);
+    long? LatestPackageId = null, int? LatestRoundNumber = null,
+    DateTime? SubmissionDueAt = null, DateTime? ReviewWindowEndAt = null, DateTime? RevisionDueAt = null);
 public sealed record DisciplineBranchProgressDto(string Scope, string Name, decimal? Progress, decimal? Weight = null, string? Status = null);
 public sealed record SupervisorFeedbackDto(string GateCode, string Feedback, DateTime SubmittedAt, string? SupervisorName = null);
 public sealed record AddReviewGateFeedbackRequest(string Feedback);

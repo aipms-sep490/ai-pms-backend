@@ -156,6 +156,7 @@ internal sealed partial class ReviewGateService
 
         var consensus = await BuildRoundConsensusAsync(projectId, gate, scope, latestRound, token);
 
+        var previousGateStatus = gate.Status;
         if (consensus.AllRequiredScopesPassed)
         {
             gate.Status = "PASSED";
@@ -164,6 +165,7 @@ internal sealed partial class ReviewGateService
             gate.ConcurrencyToken = Guid.NewGuid();
             await db.SaveChangesAsync(token);
             await OpenNextGate(gate, token);
+            await NotifyPrimarySupervisorProcessScoringReadyAsync(gate, previousGateStatus, token);
         }
         else if (consensus.Decisions.Any(d => d.Decision == "REVISION_REQUIRED"))
         {

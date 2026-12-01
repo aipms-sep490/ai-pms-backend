@@ -112,6 +112,9 @@ public static class WorkflowErrorCodes
     public const string UseOverrideOrRoundDecision = "USE_OVERRIDE_OR_ROUND_DECISION";
     public const string GateImmutableLocked = "GATE_IMMUTABLE_LOCKED";
     public const string GateNotInReview = "GATE_NOT_IN_REVIEW";
+    public const string GateNotPassed = "GATE_NOT_PASSED";
+    public const string GateDeadlineChangeClosed = "GATE_DEADLINE_CHANGE_CLOSED";
+    public const string DuplicatePendingDeadlineRequest = "DUPLICATE_PENDING_DEADLINE_REQUEST";
     public const string GateWindowClosed = "GATE_WINDOW_CLOSED";
     public const string IndividualProcessManagedBySupervisor = "INDIVIDUAL_PROCESS_MANAGED_BY_SUPERVISOR";
     public const string PrimarySupervisorRequired = "PRIMARY_SUPERVISOR_REQUIRED";

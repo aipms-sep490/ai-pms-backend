@@ -25,6 +25,8 @@ public interface IAcademicBlueprintService
     Task<ProjectAppliedBlueprintDto> GetProjectBlueprintSnapshotAsync(long projectId, CancellationToken ct = default);
 
     Task<IReadOnlyList<GateDeadlineChangeRequestDto>> ListDeadlineChangeRequestsAsync(long projectId, string? gateCode = null, CancellationToken ct = default);
+    Task<IReadOnlyList<GateDeadlineChangeRequestDto>> ListDepartmentDeadlineChangeRequestsAsync(string? status = null, CancellationToken ct = default);
     Task<GateDeadlineChangeRequestDto> CreateDeadlineChangeRequestAsync(long projectId, string gateCode, CreateGateDeadlineChangeRequest request, CancellationToken ct = default);
     Task<GateDeadlineChangeRequestDto> ReviewDeadlineChangeRequestAsync(long projectId, long requestId, ReviewGateDeadlineChangeRequest request, CancellationToken ct = default);
+    Task CancelDeadlineChangeRequestAsync(long projectId, long requestId, CancellationToken ct = default);
 }

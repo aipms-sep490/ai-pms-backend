@@ -89,6 +89,12 @@ public sealed class AcademicBlueprintsController(
         return Ok(result);
     }
 
+    [HttpGet("api/v1/departments/deadline-change-requests")]
+    public async Task<ActionResult<IReadOnlyList<GateDeadlineChangeRequestDto>>> ListDepartmentDeadlineChanges(
+        [FromQuery] string? status,
+        CancellationToken ct) =>
+        Ok(await service.ListDepartmentDeadlineChangeRequestsAsync(status, ct));
+
     [HttpGet("api/v1/projects/{projectId:long}/deadline-change-requests")]
     public async Task<ActionResult<IReadOnlyList<GateDeadlineChangeRequestDto>>> ListAllDeadlineChanges(long projectId, CancellationToken ct) =>
         Ok(await service.ListDeadlineChangeRequestsAsync(projectId, null, ct));
@@ -112,4 +118,11 @@ public sealed class AcademicBlueprintsController(
         [FromBody] ReviewGateDeadlineChangeRequest request,
         CancellationToken ct) =>
         Ok(await service.ReviewDeadlineChangeRequestAsync(projectId, requestId, request, ct));
+
+    [HttpDelete("api/v1/projects/{projectId:long}/deadline-change-requests/{requestId:long}")]
+    public async Task<IActionResult> CancelDeadlineChange(long projectId, long requestId, CancellationToken ct)
+    {
+        await service.CancelDeadlineChangeRequestAsync(projectId, requestId, ct);
+        return NoContent();
+    }
 }

@@ -62,7 +62,11 @@ internal sealed partial class ReviewGateService
             assignment.ConcurrencyToken = Guid.NewGuid();
         }
         await db.SaveChangesAsync(token);
-        if (gate.Status == "PASSED") await OpenNextGate(gate, token);
+        if (gate.Status == "PASSED")
+        {
+            await OpenNextGate(gate, token);
+            await NotifyPrimarySupervisorProcessScoringReadyAsync(gate, previous, token);
+        }
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_OVERRIDE", "PROJECT_GATE", gate.Id,
             new Dictionary<string, object?> { ["projectId"] = projectId, ["gateCode"] = gate.Code,
                 ["previousStatus"] = previous, ["newStatus"] = gate.Status, ["reason"] = reason }), token);

@@ -24,10 +24,81 @@ namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed partial class AcademicBlueprintService
 {
+    private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+    private static DateTime? UtcNullable(DateTime? value) => value.HasValue ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc) : null;
+
+    private async Task<IReadOnlyList<GateDeadlineChangeRequestDto>> HydrateDeadlineChangeDtosAsync(
+        IReadOnlyList<(GateDeadlineChangeRequest Request, ProjectGateInstance Gate, string ProjectCode, string ProjectTitle)> rows,
+        (bool IsAdmin, bool IsStaff, long? DepartmentId, long? OrganizationId) actor,
+        CancellationToken ct)
+    {
+        if (rows.Count == 0) return [];
+
+        var userIds = rows
+            .SelectMany(x => x.Request.ReviewedBy.HasValue
+                ? new[] { x.Request.RequestedBy, x.Request.ReviewedBy.Value }
+                : new[] { x.Request.RequestedBy })
+            .Distinct()
+            .ToArray();
+
+        var userNames = userIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => userIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        var projectCanReview = new Dictionary<long, bool>();
+        if (actor.IsStaff && actor.DepartmentId.HasValue)
+        {
+            foreach (var pid in rows.Select(x => x.Request.ProjectId).Distinct())
+            {
+                var scope = await ProjectAcademicScopeReader.ReadAsync(db, pid, ct);
+                projectCanReview[pid] = !scope.LeadDepartmentId.HasValue || scope.LeadDepartmentId.Value == actor.DepartmentId.Value;
+            }
+        }
+
+        return rows.Select(x =>
+        {
+            var r = x.Request;
+            var g = x.Gate;
+            var curSub = g.SubmissionDueAt ?? g.WindowEnd;
+            var curRev = g.ReviewWindowEndAt ?? g.WindowEnd;
+            var curFix = g.RevisionDueAt ?? g.WindowEnd;
+            return new GateDeadlineChangeRequestDto(
+                r.Id,
+                r.ProjectId,
+                r.GateInstanceId,
+                g.Code,
+                Utc(r.RequestedSubmissionDueAt),
+                Utc(r.RequestedReviewEndAt),
+                Utc(r.RequestedRevisionDueAt),
+                r.Reason,
+                r.Status,
+                r.RequestedBy,
+                r.ReviewedBy,
+                r.ReviewNotes,
+                Utc(r.CreatedAt),
+                UtcNullable(r.ReviewedAt),
+                r.ConcurrencyToken.ToString("N"),
+                CurrentSubmissionDueAt: UtcNullable(curSub),
+                CurrentReviewEndAt: UtcNullable(curRev),
+                CurrentRevisionDueAt: UtcNullable(curFix),
+                GateStatus: g.Status,
+                ProjectCode: x.ProjectCode,
+                ProjectTitle: x.ProjectTitle,
+                RequestedByName: userNames.GetValueOrDefault(r.RequestedBy),
+                ReviewedByName: r.ReviewedBy.HasValue ? userNames.GetValueOrDefault(r.ReviewedBy.Value) : null,
+                CanReview: projectCanReview.GetValueOrDefault(r.ProjectId, false));
+        }).ToArray();
+    }
+
     public async Task<IReadOnlyList<GateDeadlineChangeRequestDto>> ListDeadlineChangeRequestsAsync(long projectId, string? gateCode = null, CancellationToken ct = default)
     {
-        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
-            throw new NotFoundException("Project", projectId);
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.Id, p.Code, p.Title })
+            .SingleOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Project", projectId);
 
         var actor = await GetActorScopeAsync(ct);
         if (!actor.IsAdmin)
@@ -53,25 +124,53 @@ internal sealed partial class AcademicBlueprintService
         }
 
         var normalizedCode = string.IsNullOrWhiteSpace(gateCode) ? null : gateCode.Trim().ToUpperInvariant();
+        var raw = await (from r in db.GateDeadlineChangeRequests.AsNoTracking()
+                         join g in db.ProjectGateInstances.AsNoTracking() on r.GateInstanceId equals g.Id
+                         where r.ProjectId == projectId && (normalizedCode == null || g.Code == normalizedCode)
+                         orderby r.CreatedAt descending, r.Id descending
+                         select new { Request = r, Gate = g })
+            .ToListAsync(ct);
+
+        return await HydrateDeadlineChangeDtosAsync(
+            raw.Select(x => (x.Request, x.Gate, project.Code, project.Title)).ToArray(),
+            actor,
+            ct);
+    }
+
+    public async Task<IReadOnlyList<GateDeadlineChangeRequestDto>> ListDepartmentDeadlineChangeRequestsAsync(string? status = null, CancellationToken ct = default)
+    {
+        var actor = await GetActorScopeAsync(ct);
+        if (!actor.IsStaff && !actor.IsAdmin)
+            throw new ForbiddenException("Only department staff can view the department gate deadline change queue.");
+        if (!actor.IsAdmin && !actor.DepartmentId.HasValue)
+            throw new ForbiddenException("Department staff account is not assigned to an active department.");
+
+        var normalizedStatus = string.IsNullOrWhiteSpace(status) || status.Equals("ALL", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : status.Trim().ToUpperInvariant();
+
         var query = from r in db.GateDeadlineChangeRequests.AsNoTracking()
                     join g in db.ProjectGateInstances.AsNoTracking() on r.GateInstanceId equals g.Id
-                    where r.ProjectId == projectId && (normalizedCode == null || g.Code == normalizedCode)
-                    orderby r.CreatedAt descending, r.Id descending
-                    select new GateDeadlineChangeRequestDto(
-                        r.Id, r.ProjectId, r.GateInstanceId, g.Code,
-                        r.RequestedSubmissionDueAt, r.RequestedReviewEndAt, r.RequestedRevisionDueAt,
-                        r.Reason, r.Status, r.RequestedBy, r.ReviewedBy, r.ReviewNotes,
-                        r.CreatedAt, r.ReviewedAt, r.ConcurrencyToken.ToString("N"));
-        return await query.ToListAsync(ct);
+                    join p in db.Projects.AsNoTracking() on r.ProjectId equals p.Id
+                    where (normalizedStatus == null || r.Status == normalizedStatus)
+                          && (actor.IsAdmin || p.ProjectMajors.Any(pm => pm.Major.DepartmentId == actor.DepartmentId!.Value))
+                    orderby r.Status == "PENDING" ? 0 : 1, r.CreatedAt descending, r.Id descending
+                    select new { Request = r, Gate = g, ProjectCode = p.Code, ProjectTitle = p.Title };
+
+        var raw = await query.ToListAsync(ct);
+        return await HydrateDeadlineChangeDtosAsync(
+            raw.Select(x => (x.Request, x.Gate, x.ProjectCode, x.ProjectTitle)).ToArray(),
+            actor,
+            ct);
     }
 
     public async Task<GateDeadlineChangeRequestDto> CreateDeadlineChangeRequestAsync(long projectId, string gateCode, CreateGateDeadlineChangeRequest request, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(request.Reason))
-            throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["Reason is required for gate deadline change requests."] });
-        if (request.RequestedSubmissionDueAt > request.RequestedReviewEndAt || request.RequestedReviewEndAt > request.RequestedRevisionDueAt)
+            throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["Vui lòng nhập lý do đề nghị dời hạn cổng."] });
+        if (request.RequestedSubmissionDueAt >= request.RequestedReviewEndAt || request.RequestedReviewEndAt >= request.RequestedRevisionDueAt)
             throw new DomainException(
-                "Gate deadlines must satisfy submissionDueAt <= reviewWindowEndAt <= revisionDueAt.",
+                "Thứ tự mốc hạn không hợp lệ: bắt buộc Hạn nộp < Hạn chấm < Hạn sửa (INVALID_GATE_DEADLINE_ORDER).",
                 "INVALID_GATE_DEADLINE_ORDER");
 
         var project = await db.Projects.AsNoTracking().Include(p => p.Team).ThenInclude(t => t.TeamMembers)
@@ -96,6 +195,24 @@ internal sealed partial class AcademicBlueprintService
         var gate = await db.ProjectGateInstances.AsNoTracking()
             .SingleOrDefaultAsync(g => g.ProjectId == projectId && g.Code == normalizedCode, ct)
             ?? throw new NotFoundException("ProjectGateInstance", normalizedCode);
+
+        if (gate.Status is "PASSED" or "FAILED")
+        {
+            throw new ConflictException(
+                gate.Status == "PASSED"
+                    ? $"Cổng {gate.Code} đã đạt (PASSED) và đã khóa, không thể gửi đề nghị dời hạn."
+                    : $"Cổng {gate.Code} đã kết thúc ({gate.Status}), không thể gửi đề nghị dời hạn.",
+                WorkflowErrorCodes.GateDeadlineChangeClosed);
+        }
+
+        var hasPendingForGate = await db.GateDeadlineChangeRequests.AsNoTracking()
+            .AnyAsync(r => r.ProjectId == projectId && r.GateInstanceId == gate.Id && r.Status == "PENDING", ct);
+        if (hasPendingForGate)
+        {
+            throw new ConflictException(
+                $"Cổng {gate.Code} đã có một đề nghị dời hạn đang chờ Khoa duyệt (PENDING). Vui lòng chờ xử lý hoặc hủy đề nghị hiện có trước khi gửi đề nghị mới.",
+                WorkflowErrorCodes.DuplicatePendingDeadlineRequest);
+        }
 
         var now = clock.GetUtcNow().UtcDateTime;
         var entity = new GateDeadlineChangeRequest
@@ -122,15 +239,29 @@ internal sealed partial class AcademicBlueprintService
             var staffIds = await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, reqScope.LeadDepartmentId.Value, ct);
             await V4WorkflowNotificationHelper.EmitAsync(
                 db, ActorId, "GATE_DEADLINE_CHANGE_REQUESTED",
-                $"Có đề nghị dời hạn cổng {gate.Code} (Đồ án #{projectId})",
-                $"Lý do đề nghị: {entity.Reason}",
+                $"Có đề nghị dời hạn cổng {gate.Code} ({project.Code})",
+                $"Đồ án {project.Code} - {project.Title}: {entity.Reason}",
                 "PROJECT_GATE", gate.Id, staffIds, now, enqueueEmail: false, ct);
         }
 
-        return new GateDeadlineChangeRequestDto(entity.Id, entity.ProjectId, entity.GateInstanceId, gate.Code,
-            entity.RequestedSubmissionDueAt, entity.RequestedReviewEndAt, entity.RequestedRevisionDueAt,
+        var requesterName = await db.Users.AsNoTracking()
+            .Where(u => u.Id == ActorId)
+            .Select(u => u.FullName)
+            .SingleOrDefaultAsync(ct);
+
+        return new GateDeadlineChangeRequestDto(
+            entity.Id, entity.ProjectId, entity.GateInstanceId, gate.Code,
+            Utc(entity.RequestedSubmissionDueAt), Utc(entity.RequestedReviewEndAt), Utc(entity.RequestedRevisionDueAt),
             entity.Reason, entity.Status, entity.RequestedBy, entity.ReviewedBy, entity.ReviewNotes,
-            entity.CreatedAt, entity.ReviewedAt, entity.ConcurrencyToken.ToString("N"));
+            Utc(entity.CreatedAt), UtcNullable(entity.ReviewedAt), entity.ConcurrencyToken.ToString("N"),
+            CurrentSubmissionDueAt: UtcNullable(gate.SubmissionDueAt ?? gate.WindowEnd),
+            CurrentReviewEndAt: UtcNullable(gate.ReviewWindowEndAt ?? gate.WindowEnd),
+            CurrentRevisionDueAt: UtcNullable(gate.RevisionDueAt ?? gate.WindowEnd),
+            GateStatus: gate.Status,
+            ProjectCode: project.Code,
+            ProjectTitle: project.Title,
+            RequestedByName: requesterName,
+            CanReview: actor.IsStaff && (!reqScope.LeadDepartmentId.HasValue || reqScope.LeadDepartmentId == actor.DepartmentId));
     }
 
     public async Task<GateDeadlineChangeRequestDto> ReviewDeadlineChangeRequestAsync(long projectId, long requestId, ReviewGateDeadlineChangeRequest request, CancellationToken ct = default)
@@ -156,6 +287,17 @@ internal sealed partial class AcademicBlueprintService
             throw new ConflictException("Deadline change request was modified concurrently.", WorkflowErrorCodes.StaleConcurrencyToken);
 
         var gate = await db.ProjectGateInstances.SingleAsync(g => g.Id == entity.GateInstanceId, ct);
+        if (decision == "APPROVED" && gate.Status is "PASSED" or "FAILED")
+        {
+            throw new ConflictException(
+                $"Cổng {gate.Code} hiện đã ở trạng thái {gate.Status}, không thể chấp thuận dời hạn.",
+                WorkflowErrorCodes.GateDeadlineChangeClosed);
+        }
+
+        var previousSubmissionDue = gate.SubmissionDueAt ?? gate.WindowEnd;
+        var previousReviewEnd = gate.ReviewWindowEndAt ?? gate.WindowEnd;
+        var previousRevisionDue = gate.RevisionDueAt ?? gate.WindowEnd;
+
         var now = clock.GetUtcNow().UtcDateTime;
         entity.Status = decision;
         entity.ReviewedBy = ActorId;
@@ -176,17 +318,93 @@ internal sealed partial class AcademicBlueprintService
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "GATE_DEADLINE_CHANGE_REVIEWED", "PROJECT_GATE_INSTANCE", gate.Id,
             new Dictionary<string, object?> { ["requestId"] = entity.Id, ["decision"] = decision, ["gateCode"] = gate.Code }), ct);
 
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.Code, p.Title })
+            .SingleOrDefaultAsync(ct);
+
         var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
         var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "GATE_DEADLINE_CHANGE_DECIDED",
-            $"Khoa đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng {gate.Code}",
-            string.IsNullOrWhiteSpace(entity.ReviewNotes) ? $"Kết quả xử lý đề nghị dời hạn cổng {gate.Code}: {decision}." : entity.ReviewNotes,
+            $"Khoa đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng {gate.Code}{(project is null ? "" : $" ({project.Code})")}",
+            string.IsNullOrWhiteSpace(entity.ReviewNotes) ? $"Kết quả xử lý đề nghị dời hạn cổng {gate.Code}: {(decision == "APPROVED" ? "Đã chấp thuận" : "Đã từ chối")}." : entity.ReviewNotes,
             "PROJECT_GATE", gate.Id, studentIds.Concat(supervisorAndMentorIds), now, enqueueEmail: true, ct);
 
-        return new GateDeadlineChangeRequestDto(entity.Id, entity.ProjectId, entity.GateInstanceId, gate.Code,
-            entity.RequestedSubmissionDueAt, entity.RequestedReviewEndAt, entity.RequestedRevisionDueAt,
+        var names = await db.Users.AsNoTracking()
+            .Where(u => u.Id == entity.RequestedBy || u.Id == ActorId)
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        return new GateDeadlineChangeRequestDto(
+            entity.Id, entity.ProjectId, entity.GateInstanceId, gate.Code,
+            Utc(entity.RequestedSubmissionDueAt), Utc(entity.RequestedReviewEndAt), Utc(entity.RequestedRevisionDueAt),
             entity.Reason, entity.Status, entity.RequestedBy, entity.ReviewedBy, entity.ReviewNotes,
-            entity.CreatedAt, entity.ReviewedAt, entity.ConcurrencyToken.ToString("N"));
+            Utc(entity.CreatedAt), UtcNullable(entity.ReviewedAt), entity.ConcurrencyToken.ToString("N"),
+            CurrentSubmissionDueAt: UtcNullable(previousSubmissionDue),
+            CurrentReviewEndAt: UtcNullable(previousReviewEnd),
+            CurrentRevisionDueAt: UtcNullable(previousRevisionDue),
+            GateStatus: gate.Status,
+            ProjectCode: project?.Code,
+            ProjectTitle: project?.Title,
+            RequestedByName: names.GetValueOrDefault(entity.RequestedBy),
+            ReviewedByName: names.GetValueOrDefault(ActorId),
+            CanReview: true);
+    }
+
+    public async Task CancelDeadlineChangeRequestAsync(long projectId, long requestId, CancellationToken ct = default)
+    {
+        var entity = await db.GateDeadlineChangeRequests
+            .SingleOrDefaultAsync(r => r.Id == requestId && r.ProjectId == projectId, ct)
+            ?? throw new NotFoundException("GateDeadlineChangeRequest", requestId);
+
+        var project = await db.Projects.AsNoTracking().Include(p => p.Team).ThenInclude(t => t.TeamMembers)
+            .SingleOrDefaultAsync(p => p.Id == projectId, ct)
+            ?? throw new NotFoundException("Project", projectId);
+
+        var isRequester = entity.RequestedBy == ActorId;
+        var isLeader = project.Team.TeamMembers.Any(m => m.UserId == ActorId && m.LeftAt == null && m.IsLeader);
+        var isSupervisor = await db.SupervisorAssignments.AsNoTracking()
+            .AnyAsync(sa => sa.ProjectId == projectId && sa.SupervisorProfile.UserId == ActorId && sa.EndedAt == null, ct);
+        var actor = await GetActorScopeAsync(ct);
+        var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct);
+        var isInScopeStaff = actor.IsStaff && actor.DepartmentId.HasValue && scope.DepartmentIds.Contains(actor.DepartmentId.Value);
+
+        if (!isRequester && !isLeader && !isSupervisor && !isInScopeStaff)
+        {
+            throw new ForbiddenException(
+                actor.IsAdmin && !actor.IsStaff
+                    ? "Platform administrators without DEPARTMENT_STAFF role cannot cancel gate deadline change requests."
+                    : "Chỉ người gửi đề nghị, trưởng nhóm, giảng viên hướng dẫn hoặc cán bộ khoa phụ trách mới có thể hủy đề nghị dời hạn.",
+                actor.IsAdmin && !actor.IsStaff ? WorkflowErrorCodes.AdminNotAcademicAuthority : null);
+        }
+
+        if (!string.Equals(entity.Status, "PENDING", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ConflictException(
+                $"Chỉ có thể hủy đề nghị dời hạn khi đang ở trạng thái Chờ Khoa duyệt (PENDING). Trạng thái hiện tại: {entity.Status}.",
+                WorkflowErrorCodes.ImmutableVersion);
+        }
+
+        var gateCode = await db.ProjectGateInstances.AsNoTracking()
+            .Where(g => g.Id == entity.GateInstanceId)
+            .Select(g => g.Code)
+            .SingleOrDefaultAsync(ct) ?? entity.GateInstanceId.ToString();
+
+        var gateId = entity.GateInstanceId;
+        var reason = entity.Reason;
+        var requestedBy = entity.RequestedBy;
+
+        db.GateDeadlineChangeRequests.Remove(entity);
+        await db.SaveChangesAsync(ct);
+
+        await auditTrail.RecordAsync(new AuditEntry(ActorId, "GATE_DEADLINE_CHANGE_CANCELLED", "PROJECT_GATE_INSTANCE", gateId,
+            new Dictionary<string, object?>
+            {
+                ["requestId"] = requestId,
+                ["projectId"] = projectId,
+                ["gateCode"] = gateCode,
+                ["requestedBy"] = requestedBy,
+                ["reason"] = reason
+            }), ct);
     }
 }
