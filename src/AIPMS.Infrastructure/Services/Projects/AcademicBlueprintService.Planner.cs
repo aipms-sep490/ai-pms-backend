@@ -196,6 +196,70 @@ internal sealed partial class AcademicBlueprintService
         }
     }
 
+    public async Task<ProjectAppliedBlueprintDto> GetProjectBlueprintSnapshotAsync(long projectId, CancellationToken ct = default)
+    {
+        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
+            throw new NotFoundException("Project", projectId);
+
+        var actor = await GetActorScopeAsync(ct);
+        if (!actor.IsAdmin)
+        {
+            var canAccess = false;
+            if (actor.IsStaff && actor.DepartmentId.HasValue)
+            {
+                var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct);
+                canAccess = scope.DepartmentIds.Contains(actor.DepartmentId.Value);
+            }
+            if (!canAccess && projectAccess is not null)
+            {
+                canAccess = await projectAccess.CanAccessAsync(ActorId, projectId, ct);
+            }
+            if (!canAccess)
+            {
+                canAccess = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId
+                    && (p.Team.TeamMembers.Any(m => m.UserId == ActorId && m.LeftAt == null)
+                        || p.SupervisorAssignments.Any(sa => sa.EndedAt == null && sa.SupervisorProfile.UserId == ActorId)), ct);
+            }
+            if (!canAccess)
+                throw new ForbiddenException("You do not have access to view the applied academic blueprint for this project.");
+        }
+
+        var row = await (
+            from snap in db.ProjectBlueprintSnapshots.AsNoTracking()
+            join bp in db.AcademicBlueprints.AsNoTracking() on snap.BlueprintId equals bp.Id
+            where snap.ProjectId == projectId
+            select new
+            {
+                snap.Id,
+                snap.BlueprintId,
+                bp.Code,
+                bp.Name,
+                snap.BlueprintVersion,
+                bp.TrackCode,
+                bp.LeadDepartmentId,
+                bp.ParticipatingDepartmentId,
+                snap.AppliedAt,
+                snap.SnapshotJson
+            }).SingleOrDefaultAsync(ct);
+
+        if (row is null)
+            return new ProjectAppliedBlueprintDto(projectId, false, null, null, null, null, null, null, null, null, null, null);
+
+        return new ProjectAppliedBlueprintDto(
+            projectId,
+            true,
+            row.Id,
+            row.BlueprintId,
+            row.Code,
+            row.Name,
+            row.BlueprintVersion,
+            row.TrackCode,
+            row.LeadDepartmentId,
+            row.ParticipatingDepartmentId,
+            row.AppliedAt,
+            ParseConfig(row.SnapshotJson));
+    }
+
     public async Task<BlueprintDryRunDiffDto> DryRunProjectPlanAsync(long projectId, long? blueprintId = null, CancellationToken ct = default)
     {
         var actor = await GetActorScopeAsync(ct);
@@ -618,6 +682,41 @@ internal sealed partial class AcademicBlueprintService
 
             await auditTrail.RecordAsync(new AuditEntry(actorUserId, "ACADEMIC_BLUEPRINT_APPLIED", "PROJECT", projectId,
                 new Dictionary<string, object?> { ["blueprintId"] = bp.Id, ["version"] = bp.Version, ["gatesCreated"] = gatesCreated, ["sprintsCreated"] = sprintsCreated, ["milestonesCreated"] = milestonesCreated, ["tasksCreated"] = tasksCreated }), ct);
+
+            var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
+            var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+            var appliedRecipients = studentIds.Concat(supervisorAndMentorIds).Distinct().ToArray();
+            if (appliedRecipients.Length > 0)
+            {
+                var firstGate = trackedGates.OrderBy(g => g.Sequence).FirstOrDefault();
+                var firstGateHint = firstGate?.SubmissionDueAt.HasValue == true
+                    ? $" Hạn nộp cổng đầu tiên ({firstGate.Code}): {firstGate.SubmissionDueAt.Value.AddHours(7):dd/MM/yyyy} (giờ VN)."
+                    : "";
+                var intCodes = (config.IntegrationDeliverables ?? [])
+                    .Where(d => !string.IsNullOrWhiteSpace(d.Code))
+                    .Select(d => d.Code.Trim().ToUpperInvariant())
+                    .Distinct()
+                    .ToArray();
+                var intHint = intCodes.Length > 0
+                    ? $" Sản phẩm tích hợp liên ngành bắt buộc: {string.Join(", ", intCodes)}."
+                    : "";
+                var projectLabel = string.IsNullOrWhiteSpace(project.Code) ? project.Title : project.Code;
+                await V4WorkflowNotificationHelper.EmitAsync(
+                    db,
+                    actorUserId,
+                    "ACADEMIC_BLUEPRINT_APPLIED",
+                    TruncateNotificationText($"Đã khởi tạo lộ trình 4 tháng từ khung kế hoạch cho đồ án {projectLabel}", 255),
+                    TruncateNotificationText(
+                        $"Đồ án \"{project.Title}\" vừa được tự động áp dụng khung \"{bp.Name}\" (phiên bản {bp.Version} — {TrackDisplayName(bp.TrackCode)}), tạo {gatesCreated} cổng kiểm duyệt, {sprintsCreated} đợt Sprint, {milestonesCreated} mốc tiến độ và {tasksCreated} công việc lõi.{firstGateHint}{intHint} Lưu ý: công việc lõi gắn cổng không thể xóa; nếu cần dời hạn cổng, nhóm gửi Đề nghị dời hạn để Khoa chủ trì duyệt.",
+                        750),
+                    "PROJECT",
+                    projectId,
+                    appliedRecipients,
+                    activatedAtUtc,
+                    enqueueEmail: true,
+                    ct,
+                    excludeActor: false);
+            }
 
             if (tx is not null) await tx.CommitAsync(ct);
             return new ProjectBlueprintSnapshotDto(snap.Id, snap.ProjectId, snap.BlueprintId, snap.BlueprintVersion,

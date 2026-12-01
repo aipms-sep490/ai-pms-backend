@@ -160,6 +160,20 @@ public sealed record ProjectBlueprintSnapshotDto(
     int TasksCreated,
     bool WasAlreadyApplied);
 
+public sealed record ProjectAppliedBlueprintDto(
+    long ProjectId,
+    bool IsApplied,
+    long? SnapshotId,
+    long? BlueprintId,
+    string? BlueprintCode,
+    string? BlueprintName,
+    int? BlueprintVersion,
+    string? TrackCode,
+    long? LeadDepartmentId,
+    long? ParticipatingDepartmentId,
+    DateTime? AppliedAt,
+    AcademicBlueprintConfig? Config);
+
 public sealed record CreateGateDeadlineChangeRequest(
     DateTime RequestedSubmissionDueAt,
     DateTime RequestedReviewEndAt,

@@ -77,6 +77,16 @@ internal sealed partial class AcademicBlueprintService(
         return actor.DepartmentId.Value;
     }
 
+    private static string TrackDisplayName(string trackCode) => trackCode switch
+    {
+        AcademicTrackCodes.ItMkt => "Liên ngành IT × Marketing",
+        AcademicTrackCodes.MktOnly => "Đơn ngành Marketing",
+        _ => "Đơn ngành CNTT"
+    };
+
+    private static string TruncateNotificationText(string text, int maxLen) =>
+        text.Length <= maxLen ? text : text[..(maxLen - 1)] + "…";
+
     private static AcademicBlueprintConfig ParseConfig(string json)
     {
         if (string.IsNullOrWhiteSpace(json)) return new AcademicBlueprintConfig();
@@ -382,10 +392,33 @@ internal sealed partial class AcademicBlueprintService(
         if (bp.Status is "PUBLISHED" or "RETIRED")
             throw new ConflictException("Published or retired blueprints cannot be submitted for review.", WorkflowErrorCodes.ImmutableVersion);
 
+        var now = clock.GetUtcNow().UtcDateTime;
         bp.Status = "IN_REVIEW";
-        bp.UpdatedAt = clock.GetUtcNow().UtcDateTime;
+        bp.UpdatedAt = now;
         bp.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
+
+        // Notify partner department staff when an interdisciplinary/co-authored blueprint is submitted for review
+        var notifyDeptId = staffDeptId == bp.LeadDepartmentId ? bp.ParticipatingDepartmentId : (long?)bp.LeadDepartmentId;
+        if (notifyDeptId.HasValue)
+        {
+            var partnerStaffIds = await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, notifyDeptId.Value, ct);
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db,
+                ActorId,
+                "ACADEMIC_BLUEPRINT_SUBMITTED",
+                TruncateNotificationText($"Khung kế hoạch học vụ chờ đồng duyệt: {bp.Name}", 255),
+                TruncateNotificationText(
+                    $"Khung kế hoạch \"{bp.Name}\" (mã {bp.Code}, phiên bản {bp.Version} — {TrackDisplayName(bp.TrackCode)}) đã được trình duyệt. Vui lòng rà soát các cổng kiểm duyệt, đầu ra tích hợp và bấm Duyệt Khoa để đủ điều kiện công bố.",
+                    750),
+                "ACADEMIC_BLUEPRINT",
+                bp.Id,
+                partnerStaffIds,
+                now,
+                enqueueEmail: false,
+                ct);
+        }
+
         return ToDto(bp);
     }
 
@@ -419,6 +452,36 @@ internal sealed partial class AcademicBlueprintService(
         await db.SaveChangesAsync(ct);
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "ACADEMIC_BLUEPRINT_APPROVAL_RECORDED", "ACADEMIC_BLUEPRINT", bp.Id,
             new Dictionary<string, object?> { ["departmentId"] = request.DepartmentId, ["decision"] = decision }), ct);
+
+        var otherDeptId = request.DepartmentId == bp.LeadDepartmentId ? bp.ParticipatingDepartmentId : (long?)bp.LeadDepartmentId;
+        if (otherDeptId.HasValue)
+        {
+            var otherStaffIds = await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, otherDeptId.Value, ct);
+            var bothApproved = bp.Approvals.Any(a => a.ScopeRole == "LEAD" && a.Decision == "APPROVED")
+                && bp.ParticipatingDepartmentId.HasValue
+                && bp.Approvals.Any(a => a.ScopeRole == "PARTICIPATING" && a.DepartmentId == bp.ParticipatingDepartmentId.Value && a.Decision == "APPROVED");
+            var verdictLabel = decision == "APPROVED" ? "đã đồng duyệt" : "đã từ chối";
+            var nextStep = bothApproved
+                ? " Cả hai Khoa đã thống nhất, Khoa chủ trì có thể bấm Công bố."
+                : decision == "REJECTED"
+                    ? " Vui lòng rà soát ghi chú và cập nhật bản nháp trước khi trình duyệt lại."
+                    : " Vui lòng kiểm tra và hoàn tất bước duyệt Khoa còn lại.";
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db,
+                ActorId,
+                "ACADEMIC_BLUEPRINT_APPROVAL_RECORDED",
+                TruncateNotificationText($"Cập nhật đồng duyệt khung kế hoạch {bp.Code}", 255),
+                TruncateNotificationText(
+                    $"Khoa liên quan {verdictLabel} khung kế hoạch \"{bp.Name}\" (phiên bản {bp.Version} — {TrackDisplayName(bp.TrackCode)}).{nextStep}",
+                    750),
+                "ACADEMIC_BLUEPRINT",
+                bp.Id,
+                otherStaffIds,
+                now,
+                enqueueEmail: false,
+                ct);
+        }
+
         return ToDto(bp);
     }
 
@@ -491,6 +554,49 @@ internal sealed partial class AcademicBlueprintService(
 
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "ACADEMIC_BLUEPRINT_PUBLISHED", "ACADEMIC_BLUEPRINT", bp.Id,
             new Dictionary<string, object?> { ["semesterId"] = bp.AcademicSemesterId, ["trackCode"] = bp.TrackCode, ["version"] = bp.Version }), ct);
+
+        var scopedDeptIds = bp.ParticipatingDepartmentId.HasValue
+            ? new[] { bp.LeadDepartmentId, bp.ParticipatingDepartmentId.Value }
+            : new[] { bp.LeadDepartmentId };
+        var studentRecipients = await V4WorkflowNotificationHelper.GetActiveDepartmentStudentIdsAsync(db, scopedDeptIds, ct);
+        var partStaffRecipients = bp.ParticipatingDepartmentId.HasValue
+            ? await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, bp.ParticipatingDepartmentId.Value, ct)
+            : [];
+        var publishRecipients = studentRecipients.Concat(partStaffRecipients).Distinct().ToArray();
+
+        if (publishRecipients.Length > 0)
+        {
+            var gateCount = config.GateRules?.Count ?? 0;
+            var sprintCount = config.SprintRules?.Count ?? 0;
+            var intCodes = (config.IntegrationDeliverables ?? [])
+                .Where(d => !string.IsNullOrWhiteSpace(d.Code))
+                .Select(d => d.Code.Trim().ToUpperInvariant())
+                .Distinct()
+                .ToArray();
+            var intSummary = intCodes.Length > 0
+                ? $" Yêu cầu sản phẩm tích hợp liên ngành bắt buộc: {string.Join(", ", intCodes)}."
+                : "";
+            var gateScheduleSummary = gateCount > 0
+                ? $" Lộ trình gồm {gateCount} cổng kiểm duyệt ({string.Join(", ", (config.GateRules ?? []).OrderBy(g => g.Sequence).Select(g => $"{g.Code}: ngày LV thứ {g.SubmissionOffsetWorkingDays}"))})"
+                : " Khung lộ trình học kỳ đã sẵn sàng";
+            var sprintSummary = sprintCount > 0 ? $" và {sprintCount} đợt Sprint mẫu." : ".";
+
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db,
+                ActorId,
+                "ACADEMIC_BLUEPRINT_PUBLISHED",
+                TruncateNotificationText($"Đã công bố khung kế hoạch học vụ ({TrackDisplayName(bp.TrackCode)}): {bp.Name}", 255),
+                TruncateNotificationText(
+                    $"Khoa đã chính thức công bố khung kế hoạch \"{bp.Name}\" (mã {bp.Code}, phiên bản {bp.Version}) cho nhóm {TrackDisplayName(bp.TrackCode)}.{gateScheduleSummary}{sprintSummary}{intSummary} Khi đồ án được kích hoạt, hệ thống sẽ tự động tạo lịch cổng kiểm duyệt, hạn nộp (đã trừ cuối tuần/ngày lễ) và công việc lõi cho nhóm.",
+                    750),
+                "ACADEMIC_BLUEPRINT",
+                bp.Id,
+                publishRecipients,
+                now,
+                enqueueEmail: false,
+                ct);
+        }
+
         return ToDto(bp);
     }
 

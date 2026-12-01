@@ -131,11 +131,30 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
             await db.SaveChangesAsync();
         }
 
+        long outsiderStudentId;
+        await using (var db = database.CreateContext())
+        {
+            var studentRoleId = await db.Roles.Where(r => r.Code == "STUDENT").Select(r => r.Id).SingleAsync();
+            var outsider = new M.User
+            {
+                Email = $"bp_outsider_{Guid.NewGuid():N}@e2e.invalid",
+                FullName = "Outsider Student",
+                PasswordHash = "unused",
+                Status = "ACTIVE",
+                DepartmentId = partDeptId,
+                UserRoleUsers = [new() { RoleId = studentRoleId }]
+            };
+            db.Users.Add(outsider);
+            await db.SaveChangesAsync();
+            outsiderStudentId = outsider.Id;
+        }
+
         using var app = new EvaluationFactory(database);
         using var leadStaff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["DEPARTMENT_STAFF"]);
         using var partStaffClient = app.CreateAuthenticatedClient(partStaffId, roles: ["DEPARTMENT_STAFF"]);
         using var admin = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["ADMIN"]);
         using var student = app.CreateAuthenticatedClient(s.Scope.Users.Student, roles: ["STUDENT"]);
+        using var outsiderStudent = app.CreateAuthenticatedClient(outsiderStudentId, roles: ["STUDENT"]);
 
         var baseConfigNoInt = new AcademicBlueprintConfig(
             GateRules:
@@ -185,11 +204,33 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         var pubMissingPart = await leadStaff.PostAsync($"/api/v1/academic-blueprints/{created.Id}/publish", null);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, pubMissingPart.StatusCode);
 
-        // 6. Participating dept approves -> Publish succeeds!
+        // 6. Participating dept approves -> Publish succeeds & notifies students/partner staff!
         await Body<AcademicBlueprintDto>(await partStaffClient.PostAsJsonAsync($"/api/v1/academic-blueprints/{created.Id}/approvals",
             new RecordBlueprintApprovalRequest(partDeptId, "APPROVED", "MKT approved")));
         var published = await Body<AcademicBlueprintDto>(await leadStaff.PostAsync($"/api/v1/academic-blueprints/{created.Id}/publish", null));
         Assert.Equal("PUBLISHED", published.Status);
+
+        await using (var db = database.CreateContext())
+        {
+            var submitNotif = await db.NotificationRecipients
+                .AnyAsync(r => r.UserId == partStaffId && r.Notification.NotificationType == "ACADEMIC_BLUEPRINT_SUBMITTED" && r.Notification.RelatedEntityId == created.Id);
+            Assert.True(submitNotif);
+
+            var approvalNotif = await db.NotificationRecipients
+                .AnyAsync(r => r.UserId == s.Scope.Users.Staff && r.Notification.NotificationType == "ACADEMIC_BLUEPRINT_APPROVAL_RECORDED" && r.Notification.RelatedEntityId == created.Id);
+            Assert.True(approvalNotif);
+
+            var studentPublishNotif = await db.Notifications
+                .Where(n => n.NotificationType == "ACADEMIC_BLUEPRINT_PUBLISHED" && n.RelatedEntityId == created.Id
+                    && n.NotificationRecipients.Any(r => r.UserId == s.Scope.Users.Student))
+                .SingleOrDefaultAsync();
+            Assert.NotNull(studentPublishNotif);
+            Assert.Contains("INT-01", studentPublishNotif!.Content);
+
+            var partDeptStudentNotified = await db.NotificationRecipients
+                .AnyAsync(r => r.UserId == outsiderStudentId && r.Notification.NotificationType == "ACADEMIC_BLUEPRINT_PUBLISHED" && r.Notification.RelatedEntityId == created.Id);
+            Assert.True(partDeptStudentNotified);
+        }
 
         // 7. Negative: Editing PUBLISHED blueprint => 409 IMMUTABLE_VERSION
         var editPublished = await leadStaff.PutAsJsonAsync($"/api/v1/academic-blueprints/{created.Id}",
@@ -218,6 +259,27 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         var apply2 = await Body<ProjectBlueprintSnapshotDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/apply", null));
         Assert.True(apply2.WasAlreadyApplied);
         Assert.Equal(0, apply2.GatesCreated);
+
+        // 10b. Verify ACADEMIC_BLUEPRINT_APPLIED notification emitted once to team student + snapshot read positive & negative (403)
+        await using (var db = database.CreateContext())
+        {
+            var appliedNotifs = await db.Notifications
+                .Where(n => n.NotificationType == "ACADEMIC_BLUEPRINT_APPLIED" && n.RelatedEntityType == "PROJECT" && n.RelatedEntityId == s.ProjectId)
+                .Include(n => n.NotificationRecipients)
+                .ToListAsync();
+            Assert.Single(appliedNotifs);
+            Assert.Contains(appliedNotifs[0].NotificationRecipients, r => r.UserId == s.Scope.Users.Student);
+            Assert.Contains("INT-01", appliedNotifs[0].Content);
+        }
+
+        var studentSnapshot = await Body<ProjectAppliedBlueprintDto>(await student.GetAsync($"/api/v1/projects/{s.ProjectId}/blueprint-snapshot"));
+        Assert.True(studentSnapshot.IsApplied);
+        Assert.Equal(created.Id, studentSnapshot.BlueprintId);
+        Assert.Equal("BP-ITMKT", studentSnapshot.BlueprintCode);
+        Assert.NotNull(studentSnapshot.Config);
+
+        var outsiderSnapResp = await outsiderStudent.GetAsync($"/api/v1/projects/{s.ProjectId}/blueprint-snapshot");
+        Assert.Equal(HttpStatusCode.Forbidden, outsiderSnapResp.StatusCode);
 
         // 11. Negative: Student cannot delete Core Gate Task => 409 RESTRICTED_DELETE
         long coreTaskId;
