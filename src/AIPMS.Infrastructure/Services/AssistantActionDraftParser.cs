@@ -28,9 +28,9 @@ internal static class AssistantActionDraftParser
             if (t.TryGetProperty("assigneeNames", out var a) && a.ValueKind == JsonValueKind.Array)
                 names.AddRange(a.EnumerateArray().Take(30).Where(x => x.ValueKind == JsonValueKind.String)
                     .Select(x => x.GetString()!.Trim()).Where(x => x.Length is > 0 and <= 255).Distinct(StringComparer.OrdinalIgnoreCase));
-            var priority = Text(t, "priority", 16);
+            var priority = Text(t, "priority", 16)?.ToUpperInvariant();
             task = new(Instant(Text(t, "dueAt", 64)), priority is "LOW" or "MEDIUM" or "HIGH" or "CRITICAL" ? priority : null,
-                Text(t, "milestoneTitle", 255), names, Text(t, "primaryMajorName", 255));
+                NormalizeBrackets(Text(t, "milestoneTitle", 255)), names.Select(n => NormalizeBrackets(n)!).ToList(), NormalizeBrackets(Text(t, "primaryMajorName", 255)));
         }
         if (expected == "WEEKLY_REPORT" && Object(value, "report", out var r))
         {
@@ -83,7 +83,30 @@ internal static class AssistantActionDraftParser
     private static string? Text(JsonElement value, string key, int max) => value.TryGetProperty(key, out var t)
         && t.ValueKind == JsonValueKind.String && t.GetString()?.Trim() is { } text && text.Length <= max ? text : null;
     private static string? Day(string? text) => DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
-    private static DateTimeOffset? Instant(string? text) => text is not null
-        && Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$")
-        && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date.ToUniversalTime() : null;
+    private static string? NormalizeBrackets(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return text;
+        var normalized = text
+            .Replace('【', '[').Replace('】', ']')
+            .Replace('［', '[').Replace('］', ']')
+            .Replace('（', '(').Replace('）', ')')
+            .Replace('：', ':');
+        normalized = Regex.Replace(normalized, @"\](\S)", "] $1");
+        return Regex.Replace(normalized, @"\s+", " ").Trim();
+    }
+
+    private static DateTimeOffset? Instant(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$")
+            && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+            return date.ToUniversalTime();
+        if (Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$")
+            && DateTimeOffset.TryParse(text + "+07:00", CultureInfo.InvariantCulture, DateTimeStyles.None, out var localDate))
+            return localDate.ToUniversalTime();
+        if (Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}$")
+            && DateTimeOffset.TryParse(text + "T23:59:00+07:00", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dayEnd))
+            return dayEnd.ToUniversalTime();
+        return null;
+    }
 }

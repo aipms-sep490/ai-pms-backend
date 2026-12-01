@@ -313,7 +313,7 @@ internal sealed partial class AcademicKnowledgeService(
                 "For these document tools mark all unprovided dates, people and decisions [Cần bổ sung]; separate proposals from supplied facts. " +
                 "Write an editable document in answer with clear headings and bullets. The application provides download buttons; never invent download URLs. " +
                 "When expectedDraftKind is present, add draft:{kind,title,description}, kind must equal expectedDraftKind. Never execute actions or invent IDs. Otherwise omit draft. " +
-                "For TASK add draft.task:{dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName}. Copy exact names from user input or project evidence. Leave ambiguous fields null/empty. " +
+                "For TASK add draft.task:{dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName}. Copy exact ASCII names from user input or project evidence (never use fullwidth CJK brackets like 【】). Leave ambiguous fields null/empty. " +
                 "Only set a person, priority, milestone, major or deadline if explicitly requested or clearly grounded in evidence; do not silently assign your proposals. dueAt requires ISO8601 with timezone; resolve relative dates with currentTime. " +
                 "For WEEKLY_REPORT description is the summary; add draft.report:{periodStart,periodEnd,completedWork,inProgressWork,blockers,risks,nextActions,plannedWork}. Period dates use yyyy-MM-dd only when user specifies the week/dates. " +
                 "For MEETING_MINUTES description is the full editable minutes. Never infer attendance, unprovided decisions, approvals or completed work. Mark missing facts [Cần bổ sung]. The user selects the actual meeting on the form. " +
