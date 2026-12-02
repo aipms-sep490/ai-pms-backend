@@ -59,7 +59,13 @@ internal sealed class AcademicProfileRepository(AipmsDbContext db) : IAcademicPr
     public async Task<PagedResult<AcademicProfileDto>> SearchAsync(string? status, long? departmentId, int page, int pageSize, CancellationToken ct = default)
     {
         var query = db.Users.AsNoTracking().Where(u => u.UserRoleUsers.Any(r => r.Role.Code == AppRoles.Student));
-        if (!string.IsNullOrWhiteSpace(status)) query = query.Where(x => x.AcademicProfileStatus == status.Trim().ToUpperInvariant());
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var normalized = status.Trim().ToUpperInvariant();
+            query = normalized is "PENDING" or "PENDING_VERIFICATION"
+                ? query.Where(x => x.AcademicProfileStatus == null || x.AcademicProfileStatus == "PENDING" || x.AcademicProfileStatus == "PENDING_VERIFICATION")
+                : query.Where(x => x.AcademicProfileStatus == normalized);
+        }
         if (departmentId.HasValue) query = query.Where(x => x.DepartmentId == departmentId.Value);
         var count = await query.LongCountAsync(ct);
         var items = await query.OrderBy(x => x.FullName).ThenBy(x => x.Id)

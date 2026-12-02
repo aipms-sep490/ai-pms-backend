@@ -88,10 +88,12 @@ internal sealed class SupervisorAssignmentRepository(AipmsDbContext context,
         (await AIPMS.Infrastructure.Services.Projects.ProjectAcademicScopeReader.ReadAsync(context, projectId, ct))
             .DepartmentIds.Contains(departmentId);
 
+    private static readonly string[] ReplaceableProjectStatuses = ["APPROVED", "SUPERVISOR_PENDING", "ACTIVE", "FINAL_SUBMISSION"];
+
     public async Task<bool> CanReplaceAsync(long assignmentId, long departmentId, CancellationToken ct)
     {
         return await context.SupervisorAssignments.AnyAsync(a => a.Id == assignmentId && a.EndedAt == null
-            && a.Project.Status == "ACTIVE", ct) && await IsAssignmentDepartmentAsync(assignmentId, departmentId, ct);
+            && ReplaceableProjectStatuses.Contains(a.Project.Status), ct) && await IsAssignmentDepartmentAsync(assignmentId, departmentId, ct);
     }
 
     public async Task<bool> IsAssignmentDepartmentAsync(long assignmentId, long departmentId, CancellationToken ct)
@@ -117,7 +119,7 @@ internal sealed class SupervisorAssignmentRepository(AipmsDbContext context,
         var majors = scope.MajorDepartmentIds?.Where(m => m.Value == departmentId && scope.MajorIds.Contains(m.Key))
             .Select(m => m.Key).ToArray() ?? [];
         return (await context.SupervisorAssignments.AsNoTracking().Where(a => a.ProjectId == projectId
-            && a.EndedAt == null && a.Project.Status == "ACTIVE"
+            && a.EndedAt == null && ReplaceableProjectStatuses.Contains(a.Project.Status)
             && ((a.IsPrimary && a.AssignmentType == "PRIMARY" && scope.LeadDepartmentId == departmentId)
                 || (!a.IsPrimary && a.AssignmentType == "DISCIPLINE_MENTOR" && a.MajorId.HasValue && majors.Contains(a.MajorId.Value))))
             .Select(a => a.Id).ToListAsync(ct)).ToHashSet();

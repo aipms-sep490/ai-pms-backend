@@ -148,7 +148,9 @@ public sealed record PreDefenseLockStatusDto(
     long? ColdPackageId,
     string? DraftConcurrencyToken = null,
     IReadOnlyList<string>? Blockers = null,
-    bool HasG3Checklist = false);
+    bool HasG3Checklist = false,
+    string? LastReturnReason = null,
+    DateTime? LastReturnedAt = null);
 
 public sealed record RequestFinalLockRequest(string? ConcurrencyToken = null);
 

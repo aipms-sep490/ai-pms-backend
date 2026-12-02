@@ -109,14 +109,15 @@ public sealed class SupervisorAssignmentWorkflow(ISupervisorAssignmentRepository
         if (!assignment.HasKnownAcademicScope) reasons.Add("ACADEMIC_SCOPE_UNKNOWN");
         if (assignment.EndedAt.HasValue) reasons.Add("ASSIGNMENT_ENDED");
         if (assignment.ProjectStatus is "COMPLETED" or "ARCHIVED") reasons.Add("PROJECT_READ_ONLY");
-        if (isStaff && assignment.HasKnownAcademicScope && assignment.ProjectStatus == "ACTIVE" && !assignment.EndedAt.HasValue)
+        var replaceableStatus = assignment.ProjectStatus is "APPROVED" or "SUPERVISOR_PENDING" or "ACTIVE" or "FINAL_SUBMISSION";
+        if (isStaff && assignment.HasKnownAcademicScope && replaceableStatus && !assignment.EndedAt.HasValue)
         {
             // Replacement authority is ultimately revalidated by the mutation service; this read model only exposes a safe preview.
             canReplace = replaceable ?? (actor.DepartmentId is long departmentId
                 && await repository.CanReplaceAsync(assignment.Id, departmentId, ct));
             if (!canReplace) reasons.Add("OUTSIDE_ASSIGNMENT_SCOPE");
         }
-        else if (assignment.ProjectStatus != "ACTIVE") reasons.Add("REPLACEMENT_REQUIRES_ACTIVE_PROJECT");
+        else if (!replaceableStatus) reasons.Add("REPLACEMENT_REQUIRES_ACTIVE_PROJECT");
         var owner = IsOwner(actor, assignment);
         var isPrimaryOnActive = assignment.IsPrimary
             && string.Equals(assignment.AssignmentType, "PRIMARY", StringComparison.OrdinalIgnoreCase)

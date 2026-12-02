@@ -326,6 +326,23 @@ internal sealed class SupervisorDirectAssignmentService(
                 enqueueEmail: true,
                 token);
 
+            if (activatedNow)
+            {
+                var allSupervisorUserIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(context, projectId, primaryOnly: false, token);
+                await V4WorkflowNotificationHelper.EmitAsync(
+                    context,
+                    actor.UserId,
+                    "PROJECT_ACTIVATED",
+                    $"Đồ án {projectEntity.Code} đã được kích hoạt thực hiện",
+                    $"Đồ án {projectEntity.Title} đã hoàn tất phân công hướng dẫn và chính thức chuyển sang trạng thái Đang thực hiện.",
+                    "PROJECT",
+                    projectId,
+                    studentIds.Concat(allSupervisorUserIds),
+                    now,
+                    enqueueEmail: true,
+                    token);
+            }
+
             return await assignmentWorkflow.GetAsync(assignment.Id, token);
         }, ct);
 

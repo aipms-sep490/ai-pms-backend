@@ -99,6 +99,9 @@ public sealed class LeadOverrideApproveProjectCommandHandler(
                             ["source"] = "LEAD_OVERRIDE_PRE_APPROVAL_SUPERVISION"
                         }),
                     cancellationToken);
+                await publisher.Publish(
+                    new WorkflowNotificationEvent(WorkflowNotificationKind.ProjectActivated, updatedProject.Id, actorUserId, updatedProject.UpdatedAt),
+                    cancellationToken);
             }
         }
 

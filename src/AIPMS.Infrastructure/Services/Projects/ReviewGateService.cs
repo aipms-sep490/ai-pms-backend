@@ -96,7 +96,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
         var primarySupervisorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(
             db, gate.ProjectId, primaryOnly: true, ct);
-        if (primarySupervisorIds.Length == 0) return;
+        var allSupervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(
+            db, gate.ProjectId, primaryOnly: false, ct);
+        var mentorOnlyIds = allSupervisorAndMentorIds.Except(primarySupervisorIds).ToArray();
+        if (primarySupervisorIds.Length == 0 && mentorOnlyIds.Length == 0) return;
 
         var project = await db.Projects.AsNoTracking()
             .Where(p => p.Id == gate.ProjectId)
@@ -109,19 +112,41 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var rawTitle = $"Cổng {gate.Code} đã đạt — Mời chấm điểm quá trình 20% ({projectCode})";
         var title = rawTitle.Length <= 255 ? rawTitle : rawTitle[..255];
 
-        await V4WorkflowNotificationHelper.EmitAsync(
-            db,
-            Actor,
-            "GATE_PASSED_PROCESS_SCORING_READY",
-            title,
-            $"Đồ án {projectLabel} vừa đạt cổng kiểm duyệt {gate.Code} (PASSED). Mời GVHD chính mở bảng điểm quá trình cá nhân 20% (POL-03) để chấm điểm cho sinh viên.",
-            "PROJECT",
-            gate.ProjectId,
-            primarySupervisorIds,
-            Now,
-            enqueueEmail: true,
-            ct,
-            excludeActor: false);
+        if (primarySupervisorIds.Length > 0)
+        {
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db,
+                Actor,
+                "GATE_PASSED_PROCESS_SCORING_READY",
+                title,
+                $"Đồ án {projectLabel} vừa đạt cổng kiểm duyệt {gate.Code} (PASSED). Mời GVHD chính mở bảng điểm quá trình cá nhân 20% để chấm điểm cho sinh viên.",
+                "PROJECT",
+                gate.ProjectId,
+                primarySupervisorIds,
+                Now,
+                enqueueEmail: true,
+                ct,
+                excludeActor: false);
+        }
+
+        if (mentorOnlyIds.Length > 0)
+        {
+            var mentorTitle = $"Cổng {gate.Code} đã đạt ({projectCode})";
+            if (mentorTitle.Length > 255) mentorTitle = mentorTitle[..255];
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db,
+                Actor,
+                "GATE_PASSED_MENTOR_NOTICE",
+                mentorTitle,
+                $"Đồ án {projectLabel} vừa đạt cổng kiểm duyệt {gate.Code}. Bạn có thể bổ sung nhận xét chuyên ngành để hỗ trợ GVHD chính đánh giá điểm quá trình.",
+                "PROJECT",
+                gate.ProjectId,
+                mentorOnlyIds,
+                Now,
+                enqueueEmail: false,
+                ct,
+                excludeActor: false);
+        }
     }
 
     private static string GateStatusLabel(string status) => status switch
@@ -1663,7 +1688,48 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             .GroupBy(p => p.GateInstanceId)
             .ToDictionary(grp => grp.Key, grp => grp.OrderByDescending(p => p.RoundNumber).First());
         var latestPackageIds = latestPackages.ToDictionary(kv => kv.Key, kv => kv.Value.Id);
+        var packageRoundById = allPackages.ToDictionary(p => p.Id, p => p.RoundNumber);
         var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync(gates, latestPackageIds, ct);
+        var gateDecisionRows = gateIds.Length == 0
+            ? []
+            : await (from d in db.GateDecisions.AsNoTracking()
+                     join a in db.GateReviewerAssignments.AsNoTracking() on d.AssignmentId equals a.Id
+                     where gateIds.Contains(a.GateInstanceId) && d.Notes != null && d.Notes != ""
+                     orderby d.DecidedAt descending
+                     select new
+                     {
+                         a.GateInstanceId,
+                         a.ReviewerId,
+                         a.Scope,
+                         d.Decision,
+                         d.Notes,
+                         d.PackageId,
+                         d.DecidedAt
+                     }).ToListAsync(ct);
+        var decisionReviewerIds = gateDecisionRows.Select(x => x.ReviewerId).Distinct().ToArray();
+        var decisionReviewerNames = decisionReviewerIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => decisionReviewerIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var reviewerFeedbacksByGate = gateDecisionRows
+            .GroupBy(x => x.GateInstanceId)
+            .ToDictionary(
+                grp => grp.Key,
+                grp => (IReadOnlyList<GateReviewerSummaryFeedbackDto>)grp
+                    .Select(x =>
+                    {
+                        int? roundNum = x.PackageId.HasValue && packageRoundById.TryGetValue(x.PackageId.Value, out var rn) ? rn : null;
+                        return new GateReviewerSummaryFeedbackDto(
+                            x.ReviewerId,
+                            decisionReviewerNames.GetValueOrDefault(x.ReviewerId, $"GV #{x.ReviewerId}"),
+                            x.Scope,
+                            x.Decision,
+                            x.Notes!.Trim(),
+                            roundNum,
+                            DateTime.SpecifyKind(x.DecidedAt, DateTimeKind.Utc));
+                    })
+                    .ToArray());
         var timelineGatesList = new List<StudentGateInstanceDto>(gates.Length);
         foreach (var g in gates)
         {
@@ -1673,7 +1739,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 if (await CanReadEvidence(project.Id, scope, r, ct, forTimeline: true))
                     visibleRequirements.Add(r);
             }
-            var blockingReasons = Blocking(g, visibleRequirements);
+            var gateFeedbacks = reviewerFeedbacksByGate.GetValueOrDefault(g.Id);
+            var blockingReasons = Blocking(g, visibleRequirements, gateFeedbacks);
             var pkg = latestPackages.GetValueOrDefault(g.Id);
             timelineGatesList.Add(new StudentGateInstanceDto(
                 g.Id.ToString(), g.Code, g.Title, g.Objective, g.Status, g.ReviewEligibility, g.Required,
@@ -1684,7 +1751,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     r.MajorId, r.TargetStudentId, verificationsByReq.GetValueOrDefault(r.Id),
                     requiredCountByReq.GetValueOrDefault(r.Id, 1))).ToArray(),
                 g.ConcurrencyToken.ToString("N"), g.Weight, g.DecisionSource, pkg?.Id, pkg?.RoundNumber,
-                g.SubmissionDueAt, g.ReviewWindowEndAt, g.RevisionDueAt));
+                g.SubmissionDueAt, g.ReviewWindowEndAt, g.RevisionDueAt, gateFeedbacks));
         }
         var timelineGates = timelineGatesList.ToArray();
         var weights = gates.Select(g => g.Weight).ToArray();
@@ -1725,7 +1792,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 : Array.Empty<string>();
         return new(project.Id.ToString(), project.Code, project.Title, mode, string.Join(" + ", majorNames), policyVersion, current?.Code ?? "", timelineGates,
             new(canSubmitPackage, canSubmitRevision, capabilityBlockingReasons, leader),
-            academicProgress, academicSource, defenseReady, defenseReady is null ? "NOT_CONFIGURED" : defenseReady.Value ? "READY" : "BLOCKED", disciplineProgress, feedbacks, taskProgress);
+            academicProgress, academicSource, defenseReady, defenseReady is null ? "NOT_CONFIGURED" : defenseReady.Value ? "READY" : "BLOCKED", disciplineProgress, feedbacks, taskProgress, project.Status);
     }
 
     private static DisciplineBranchProgressDto BranchProgress(string scope, string name, IReadOnlyList<ProjectGateInstance> gates)
@@ -1746,7 +1813,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
     }
 
-    private static IReadOnlyList<ReviewGateBlockingReasonDto> Blocking(ProjectGateInstance g, IReadOnlyList<ProjectGateRequirement> requirements)
+    private static IReadOnlyList<ReviewGateBlockingReasonDto> Blocking(
+        ProjectGateInstance g,
+        IReadOnlyList<ProjectGateRequirement> requirements,
+        IReadOnlyList<GateReviewerSummaryFeedbackDto>? reviewerFeedbacks = null)
     {
         if (g.Status == "PASSED") return [];
         if (g.Status == "FAILED")
@@ -1756,9 +1826,17 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             var reqNotes = requirements
                 .Where(x => !string.IsNullOrWhiteSpace(x.ReviewerFeedback))
                 .Select(x => new ReviewGateBlockingReasonDto("REVISION_REQUIRED", x.Code, x.ReviewerFeedback!.Trim()))
-                .ToArray();
-            return reqNotes.Length > 0
-                ? reqNotes
+                .ToList();
+            if (reviewerFeedbacks is { Count: > 0 })
+            {
+                var latestRound = reviewerFeedbacks.Max(x => x.RoundNumber ?? 0);
+                foreach (var fb in reviewerFeedbacks.Where(x => (x.RoundNumber ?? 0) == latestRound && x.Decision == "REVISION_REQUIRED" && !string.IsNullOrWhiteSpace(x.Notes)))
+                {
+                    reqNotes.Add(new("REVISION_REQUIRED", null, $"{fb.ReviewerName}: {fb.Notes}"));
+                }
+            }
+            return reqNotes.Count > 0
+                ? reqNotes.ToArray()
                 : [new("REVISION_REQUIRED", null, "Cổng đang yêu cầu chỉnh sửa và nộp lại theo góp ý thẩm định.")];
         }
         if (g.Status == "LOCKED" || (g.ReviewEligibility == "BLOCKED" && g.Sequence > 1))

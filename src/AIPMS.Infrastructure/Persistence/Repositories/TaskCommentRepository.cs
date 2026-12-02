@@ -5,6 +5,7 @@ using AIPMS.Application.Features.TaskComments.Abstractions;
 using AIPMS.Application.Features.TaskComments.DTOs;
 using AIPMS.Application.Features.TaskComments.Models;
 using AIPMS.Infrastructure.Persistence.Generated;
+using AIPMS.Infrastructure.Services.Projects;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.SqlClient;
 using TaskCommentEntity = AIPMS.Infrastructure.Persistence.Generated.Models.TaskComment;
@@ -60,8 +61,24 @@ internal sealed class TaskCommentRepository(AipmsDbContext db) : ITaskCommentRep
         var entity = new TaskCommentEntity { TaskId = taskId, AuthorId = actorId, Content = content, CreatedAt = now, UpdatedAt = now };
         db.TaskComments.Add(entity);
         await db.SaveChangesAsync(ct);
-        return await db.TaskComments.AsNoTracking().Where(c => c.Id == entity.Id)
+        var dto = await db.TaskComments.AsNoTracking().Where(c => c.Id == entity.Id)
             .Select(c => new TaskCommentDto(c.Id, c.TaskId, c.AuthorId, c.Author.FullName, c.Content, c.CreatedAt, c.UpdatedAt)).SingleAsync(ct);
+        var taskInfo = await db.Tasks.AsNoTracking().Where(t => t.Id == taskId)
+            .Select(t => new { t.Title, ProjectId = t.Milestone.ProjectId }).SingleOrDefaultAsync(ct);
+        if (taskInfo is not null)
+        {
+            var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, taskInfo.ProjectId, ct);
+            var supervisorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, taskInfo.ProjectId, primaryOnly: false, ct);
+            var snippet = content.Length <= 160 ? content : content[..160] + "…";
+            var title = $"Bình luận mới ở công việc: {taskInfo.Title}";
+            if (title.Length > 255) title = title[..255];
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db, actorId, "TASK_COMMENT_CREATED",
+                title,
+                $"{dto.AuthorName} vừa bình luận: {snippet}",
+                "TASK", taskId, studentIds.Concat(supervisorIds), now, enqueueEmail: false, ct);
+        }
+        return dto;
     }
 }
 

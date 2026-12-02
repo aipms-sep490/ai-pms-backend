@@ -162,8 +162,8 @@ public sealed class TeamLeaderChangeWorkflow(
                     throw new ConflictException("The project state no longer allows changing the team leader.");
                 if (isAssignedMentor && (context.MentorProfileId != effectiveMentorProfileId
                     || context.MentorUserId != effectiveMentorUserId
-                    || !request.MentorProfileId.HasValue
-                    || !await requests.HasActiveMentorAsync(request.ProjectId, request.MentorProfileId.Value, token)))
+                    || !effectiveMentorProfileId.HasValue
+                    || !await requests.HasActiveMentorAsync(request.ProjectId, effectiveMentorProfileId.Value, token)))
                     throw new ConflictException("The mentor assignment is no longer active.");
                 await teams.TransferLeaderAsync(team.Id, request.CurrentLeaderUserId,
                     request.NewLeaderUserId, Now, token);

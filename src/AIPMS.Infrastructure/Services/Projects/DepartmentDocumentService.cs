@@ -53,17 +53,39 @@ internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser 
             throw new ForbiddenException("Project period is outside the department organization.");
     }
 
+    private async Task<long[]> ActorProjectSemesterIds(long majorId, CancellationToken ct)
+    {
+        var studentSemesters = await db.TeamMembers.AsNoTracking()
+            .Where(m => m.UserId == Actor && m.LeftAt == null
+                && m.Team.Project != null && m.Team.Project.ProjectMajors.Any(p => p.MajorId == majorId))
+            .Select(m => m.Team.AcademicSemesterId)
+            .Distinct()
+            .ToArrayAsync(ct);
+
+        var supervisorSemesters = await db.SupervisorAssignments.AsNoTracking()
+            .Where(a => a.EndedAt == null && a.SupervisorProfile.UserId == Actor
+                && a.Project.ProjectMajors.Any(p => p.MajorId == majorId))
+            .Select(a => a.Project.Team.AcademicSemesterId)
+            .Distinct()
+            .ToArrayAsync(ct);
+
+        return studentSemesters.Concat(supervisorSemesters).Distinct().ToArray();
+    }
+
     private async Task<bool> CanRead(DepartmentDocumentTemplate row, CancellationToken ct)
     {
         var user = await Identity(ct);
         if (!await db.Majors.AnyAsync(m => m.Id == row.MajorId && m.Department.OrganizationId == user.OrganizationId, ct)) return false;
         if (user.Staff && user.DepartmentId == row.DepartmentId) return true;
         if (row.Status != "PUBLISHED") return false;
+        if (user.Staff) return true;
         if (row.ProjectPeriodId is null && user.MajorId == row.MajorId) return true;
-        return await db.TeamMembers.AsNoTracking().AnyAsync(m => m.UserId == Actor && m.LeftAt == null
-            && m.Team.Project != null && m.Team.Project.ProjectMajors.Any(p => p.MajorId == row.MajorId)
-            && (!row.ProjectPeriodId.HasValue || db.Set<ProjectRegistrationSnapshot>().Any(s => s.ProjectId == m.Team.Project.Id
-                && s.ProjectPeriodId == row.ProjectPeriodId.Value)), ct);
+        var semesterIds = await ActorProjectSemesterIds(row.MajorId, ct);
+        if (semesterIds.Length == 0)
+            return user.MajorId == row.MajorId && row.ProjectPeriodId is null;
+        if (!row.ProjectPeriodId.HasValue) return true;
+        return await db.ProjectPeriods.AsNoTracking()
+            .AnyAsync(p => p.Id == row.ProjectPeriodId.Value && semesterIds.Contains(p.AcademicSemesterId), ct);
     }
 
     public async Task<IReadOnlyList<DepartmentDocumentDto>> List(long majorId, long? projectPeriodId, CancellationToken ct)
@@ -74,16 +96,20 @@ internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("Major", majorId);
         if (major.OrganizationId != user.OrganizationId) throw new ForbiddenException();
         var manage = user.Staff && user.DepartmentId == major.DepartmentId;
-        var participates = user.MajorId == majorId || await db.TeamMembers.AnyAsync(m => m.UserId == Actor && m.LeftAt == null
-            && m.Team.Project != null && m.Team.Project.ProjectMajors.Any(p => p.MajorId == majorId), ct);
-        if (!manage && !participates) throw new ForbiddenException();
+        var semesterIds = manage ? [] : await ActorProjectSemesterIds(majorId, ct);
+        var participates = user.Staff || user.MajorId == majorId || semesterIds.Length > 0;
+        if (!participates) throw new ForbiddenException();
         var query = db.Set<DepartmentDocumentTemplate>().AsNoTracking().Where(x => x.MajorId == majorId);
         if (projectPeriodId.HasValue) query = query.Where(x => x.ProjectPeriodId == null || x.ProjectPeriodId == projectPeriodId.Value);
-        if (!manage) query = query.Where(x => x.Status == "PUBLISHED"
-            && (x.ProjectPeriodId == null || db.TeamMembers.Any(m => m.UserId == Actor && m.LeftAt == null
-                && m.Team.Project != null && m.Team.Project.ProjectMajors.Any(p => p.MajorId == majorId)
-                && db.Set<ProjectRegistrationSnapshot>().Any(s => s.ProjectId == m.Team.Project.Id
-                    && s.ProjectPeriodId == x.ProjectPeriodId))));
+        if (!manage)
+        {
+            query = query.Where(x => x.Status == "PUBLISHED");
+            if (!user.Staff)
+            {
+                query = query.Where(x => x.ProjectPeriodId == null
+                    || db.ProjectPeriods.Any(p => p.Id == x.ProjectPeriodId && semesterIds.Contains(p.AcademicSemesterId)));
+            }
+        }
         return (await query.OrderBy(x => x.Code).ThenByDescending(x => x.Version).ToArrayAsync(ct)).Select(Dto).ToArray();
     }
 

@@ -320,7 +320,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         else if (reportEvent)
         {
             var supervisorUserIds = await context.SupervisorAssignments
-                .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY")
+                .Where(a => a.ProjectId == projectId && a.EndedAt == null)
                 .Select(a => a.SupervisorProfile.UserId)
                 .ToListAsync(ct);
 

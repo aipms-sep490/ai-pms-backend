@@ -245,6 +245,32 @@ internal sealed partial class ProjectChecklistService
         var hasG3Checklist = await db.Set<ProjectGateChecklist>().AsNoTracking()
             .AnyAsync(c => c.ProjectId == projectId && db.ProjectGateInstances.Any(g => g.Id == c.GateInstanceId && g.Code == "G3"), ct);
 
+        string? lastReturnReason = null;
+        DateTime? lastReturnedAt = null;
+        if (finalSub is null && status == "OPEN")
+        {
+            var projectIdStr = projectId.ToString();
+            var latestReturn = await db.AuditLogs.AsNoTracking()
+                .Where(a => a.Action == "FINAL_LOCK_RETURNED" && a.EntityType == "PROJECT" && a.EntityId == projectIdStr)
+                .OrderByDescending(a => a.OccurredAt)
+                .Select(a => new { a.DetailsJson, a.OccurredAt })
+                .FirstOrDefaultAsync(ct);
+            if (latestReturn is not null && (!draft?.LockRequestedAt.HasValue == true || latestReturn.OccurredAt >= draft!.LockRequestedAt!.Value))
+            {
+                lastReturnedAt = Utc(latestReturn.OccurredAt);
+                if (!string.IsNullOrWhiteSpace(latestReturn.DetailsJson))
+                {
+                    try
+                    {
+                        using var doc = System.Text.Json.JsonDocument.Parse(latestReturn.DetailsJson);
+                        if (doc.RootElement.TryGetProperty("notes", out var notesProp) && notesProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                            lastReturnReason = notesProp.GetString();
+                    }
+                    catch { /* ignore malformed audit payload */ }
+                }
+            }
+        }
+
         return new PreDefenseLockStatusDto(
             projectId,
             project.Status,
@@ -259,7 +285,9 @@ internal sealed partial class ProjectChecklistService
             coldPkg?.Id,
             draft?.ConcurrencyToken.ToString("N"),
             blockers,
-            hasG3Checklist);
+            hasG3Checklist,
+            lastReturnReason,
+            lastReturnedAt);
     }
 
     public async Task<PreDefenseLockStatusDto> RequestFinalLockAsync(long projectId, string? concurrencyToken = null, CancellationToken ct = default)
@@ -607,17 +635,17 @@ internal sealed partial class ProjectChecklistService
 
         var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
         var lockScope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: false);
-        var leadStaffIds = lockScope.LeadDepartmentId.HasValue
-            ? await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, lockScope.LeadDepartmentId.Value, ct)
-            : [];
-        var primarySupIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+        var deptStaffIds = new List<long>();
+        foreach (var deptId in lockScope.DepartmentIds.Distinct())
+            deptStaffIds.AddRange(await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, deptId, ct));
+        var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_SUBMISSION_LOCKED",
             $"Hồ sơ bàn giao cuối kỳ đã được khóa (Đồ án #{projectId})",
             forceLockedBy.HasValue
                 ? $"Khoa đã thực hiện khóa cưỡng chế gói bàn giao cuối kỳ & hồ sơ chấm nguội. Lý do: {forceReason}"
                 : "GVHD Chính đã ký khóa gói bàn giao cuối kỳ & hồ sơ chấm nguội (Bước 2). Đồ án đã sẵn sàng chấm điểm.",
-            "PROJECT", projectId, studentIds.Concat(leadStaffIds).Concat(primarySupIds), now, enqueueEmail: true, ct);
+            "PROJECT", projectId, studentIds.Concat(deptStaffIds).Concat(supervisorAndMentorIds), now, enqueueEmail: true, ct);
 
         if (tx is not null) await tx.CommitAsync(ct);
 
@@ -722,12 +750,15 @@ internal sealed partial class ProjectChecklistService
             new Dictionary<string, object?> { ["previousFinalSubmissionId"] = finalSub.Id, ["reason"] = reason }), ct);
 
         var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
-        var primarySupIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+        var deptStaffIds = new List<long>();
+        foreach (var deptId in scope.DepartmentIds.Distinct())
+            deptStaffIds.AddRange(await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, deptId, ct));
+        var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_SUBMISSION_REOPENED",
             $"Khoa đã mở lại hồ sơ bàn giao cuối kỳ (Đồ án #{projectId})",
             $"Khoa chủ trì đã mở khóa lại hồ sơ bàn giao cuối kỳ để bổ sung trước khi bắt đầu chấm điểm. Lý do: {reason}",
-            "PROJECT", projectId, studentIds.Concat(primarySupIds), now, enqueueEmail: true, ct);
+            "PROJECT", projectId, studentIds.Concat(deptStaffIds).Concat(supervisorAndMentorIds), now, enqueueEmail: true, ct);
 
         if (tx is not null) await tx.CommitAsync(ct);
 

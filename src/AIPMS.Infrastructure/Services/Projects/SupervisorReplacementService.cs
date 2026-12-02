@@ -52,9 +52,10 @@ internal sealed class SupervisorReplacementService(AipmsDbContext context, ISupe
             var now = clock.GetUtcNow().UtcDateTime;
             var project = await candidates.GetProjectAsync(old.ProjectId, now, token)
                 ?? throw new NotFoundException("Project", old.ProjectId);
+            var replaceableStatus = project.Status is "APPROVED" or "SUPERVISOR_PENDING" or "ACTIVE" or "FINAL_SUBMISSION";
             if (old.EndedAt is not null || old.SupervisorProfileId == supervisorProfileId
-                || project.Status != "ACTIVE" || !project.HasActiveSemester || !project.HasActiveAssignment || now < old.AssignedAt)
-                throw new ConflictException("Replacement requires an active assignment and a different supervisor on an ACTIVE project.");
+                || !replaceableStatus || !project.HasActiveSemester || !project.HasActiveAssignment || now < old.AssignedAt)
+                throw new ConflictException("Replacement requires an active assignment and a different supervisor on an approved/active project.");
             var profile = await profiles.GetAsync(supervisorProfileId, token)
                 ?? throw new NotFoundException("SupervisorProfile", supervisorProfileId);
             await AcademicAssignmentGuard.EnsureSupervisorOrMentorAsync(context, old.ProjectId, supervisorProfileId, token);

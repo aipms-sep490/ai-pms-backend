@@ -30,13 +30,16 @@ public sealed record StudentReviewTimelineDto(string ProjectId, string ProjectCo
     string Major, string EffectivePolicyVersion, string CurrentGateCode, IReadOnlyList<StudentGateInstanceDto> Gates,
     ReviewGateCapabilitiesDto Capabilities, decimal? AcademicProgress = null, string AcademicProgressSource = "NOT_CONFIGURED",
     bool? IsDefenseReady = null, string? DefenseReadinessStatus = null, IReadOnlyList<DisciplineBranchProgressDto>? DisciplineProgress = null,
-    IReadOnlyList<SupervisorFeedbackDto>? SupervisorFeedbacks = null, decimal? TaskProgress = null);
+    IReadOnlyList<SupervisorFeedbackDto>? SupervisorFeedbacks = null, decimal? TaskProgress = null, string? ProjectStatus = null);
+public sealed record GateReviewerSummaryFeedbackDto(long ReviewerId, string ReviewerName, string Scope,
+    string? Decision, string Notes, int? RoundNumber = null, DateTime? DecidedAt = null);
 public sealed record StudentGateInstanceDto(string GateInstanceId, string Code, string Title, string Objective, string Status,
     string ReviewEligibility, bool IsRequired, DateTime? WindowStart, DateTime? WindowEnd,
     IReadOnlyList<ReviewGateBlockingReasonDto> BlockingReasons, IReadOnlyList<StudentGateRequirementDto> Requirements,
     string ConcurrencyToken = "", decimal? Weight = null, string DecisionSource = "REVIEW",
     long? LatestPackageId = null, int? LatestRoundNumber = null,
-    DateTime? SubmissionDueAt = null, DateTime? ReviewWindowEndAt = null, DateTime? RevisionDueAt = null);
+    DateTime? SubmissionDueAt = null, DateTime? ReviewWindowEndAt = null, DateTime? RevisionDueAt = null,
+    IReadOnlyList<GateReviewerSummaryFeedbackDto>? ReviewerFeedbacks = null);
 public sealed record DisciplineBranchProgressDto(string Scope, string Name, decimal? Progress, decimal? Weight = null, string? Status = null);
 public sealed record SupervisorFeedbackDto(string GateCode, string Feedback, DateTime SubmittedAt, string? SupervisorName = null);
 public sealed record AddReviewGateFeedbackRequest(string Feedback);
