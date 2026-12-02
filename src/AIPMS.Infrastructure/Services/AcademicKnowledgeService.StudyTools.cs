@@ -20,14 +20,20 @@ internal sealed partial class AcademicKnowledgeService
     private async Task<AssistantRubricOption[]> RubricOptionsAsync(long projectId, long? departmentId, CancellationToken ct)
     {
         var semester = await db.Projects.Where(p => p.Id == projectId).Select(p => p.Team.AcademicSemesterId).SingleAsync(ct);
+        var projectScope = await Projects.ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: false);
+        var allowedDeptIds = new HashSet<long>();
+        if (departmentId.HasValue) allowedDeptIds.Add(departmentId.Value);
+        if (projectScope.LeadDepartmentId.HasValue) allowedDeptIds.Add(projectScope.LeadDepartmentId.Value);
+        if (allowedDeptIds.Count == 0) return [];
+        var deptList = allowedDeptIds.ToArray();
         var bound = from scheme in db.Set<EvaluationScheme>()
                     join component in db.Set<EvaluationSchemeComponent>() on scheme.Id equals component.SchemeId
                     where scheme.ProjectId == projectId && scheme.Status == "PUBLISHED"
                     select component.RubricId;
-        // Each viewer selects only their department's published version for this semester.
+        // E2E-55: Allow both viewer's department and the project's LeadDepartment published rubrics (supports cross-dept IT_MKT members).
         return await (from rubric in db.Rubrics.AsNoTracking()
                       join version in db.Set<RubricVersion>().AsNoTracking() on rubric.Id equals version.RubricId
-                      where rubric.DepartmentId == departmentId && departmentId != null && rubric.AcademicSemesterId == semester
+                      where rubric.DepartmentId.HasValue && deptList.Contains(rubric.DepartmentId.Value) && rubric.AcademicSemesterId == semester
                           && rubric.IsActive && version.Status == "PUBLISHED"
                       orderby rubric.Name, version.VersionNumber descending, rubric.Id
                       select new AssistantRubricOption(rubric.Id, rubric.Name, version.VersionNumber, bound.Contains(rubric.Id)))

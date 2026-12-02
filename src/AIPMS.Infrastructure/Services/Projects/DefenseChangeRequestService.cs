@@ -271,7 +271,7 @@ internal sealed class DefenseChangeRequestService(AipmsDbContext db, ICurrentUse
             .Select(p => p.Team.TeamMembers.Count(m => m.LeftAt == null)).SingleAsync(ct);
         var committeeSize = await db.Set<DefenseCommitteeMember>().AsNoTracking()
             .Where(m => m.CommitteeId == session.CommitteeId).Select(m => m.UserId).Distinct().CountAsync(ct);
-        var requiredSeats = groupSize + committeeSize + 5;
+        var requiredSeats = groupSize + committeeSize;
         return await db.Set<Room>().AsNoTracking().Where(r => r.Status == "ACTIVE" && r.Capacity >= requiredSeats)
             .OrderBy(r => r.Building).ThenBy(r => r.Floor).ThenBy(r => r.Code)
             .Select(r => new RoomDto(r.Id, r.Code, r.Building, r.Floor, r.Capacity,

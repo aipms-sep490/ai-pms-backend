@@ -181,13 +181,44 @@ public sealed class TeamEligibilityRepository(
             .SingleOrDefaultAsync(t => t.Id == teamId, cancellationToken)
             ?? throw new NotFoundException("Team", teamId);
 
-        // 1. Resolve ProjectPeriod
-        var window = await teamRepository.GetOpenWindowAsync(team.AcademicSemesterId, utcNow, cancellationToken)
-            ?? throw new ConflictException("No unambiguous active registration window exists in this semester.");
+        // 1. Resolve ProjectPeriod (allow REVISION_REQUIRED resubmission during active PROJECT_REVIEW window per E2E-13)
+        var window = await teamRepository.GetOpenWindowAsync(team.AcademicSemesterId, utcNow, cancellationToken);
+        long resolvedPeriodId;
+        if (window is not null)
+        {
+            resolvedPeriodId = window.PeriodId;
+        }
+        else
+        {
+            var revisionProjectId = await context.Projects.AsNoTracking()
+                .Where(p => p.TeamId == teamId && p.Status == "REVISION_REQUIRED")
+                .Select(p => (long?)p.Id)
+                .SingleOrDefaultAsync(cancellationToken);
+            var priorPeriodId = revisionProjectId.HasValue
+                ? await context.Set<ProjectRegistrationSnapshot>().AsNoTracking()
+                    .Where(s => s.ProjectId == revisionProjectId.Value)
+                    .OrderByDescending(s => s.Id)
+                    .Select(s => (long?)s.ProjectPeriodId)
+                    .FirstOrDefaultAsync(cancellationToken)
+                : null;
+            var reviewOpen = priorPeriodId.HasValue && await context.ProjectPeriods.AsNoTracking().AnyAsync(pp =>
+                pp.AcademicSemesterId == team.AcademicSemesterId
+                && pp.PeriodType == "PROJECT_REVIEW"
+                && pp.Status == "ACTIVE"
+                && pp.StartAt <= utcNow
+                && pp.EndAt > utcNow, cancellationToken);
+            if (!reviewOpen || !priorPeriodId.HasValue)
+                throw new ConflictException(
+                    "No unambiguous active registration window exists in this semester.",
+                    WorkflowErrorCodes.RegistrationWindowClosed);
+            resolvedPeriodId = priorPeriodId.Value;
+        }
 
         var period = await context.ProjectPeriods.AsNoTracking()
-            .SingleOrDefaultAsync(p => p.Id == window.PeriodId, cancellationToken)
-            ?? throw new ConflictException("No unambiguous active registration window exists in this semester.");
+            .SingleOrDefaultAsync(p => p.Id == resolvedPeriodId, cancellationToken)
+            ?? throw new ConflictException(
+                "No unambiguous active registration window exists in this semester.",
+                WorkflowErrorCodes.RegistrationWindowClosed);
 
         // 2. Resolve Policy
         var policy = await policyProvider.GetAsync(period.Id, cancellationToken);

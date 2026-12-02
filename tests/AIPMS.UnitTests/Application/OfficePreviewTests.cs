@@ -68,4 +68,56 @@ public sealed class OfficePreviewTests
         Assert.Throws<ValidationException>(() => service.Preview("unsafe.xlsx",
             Package("xl/externalLinks/externalLink1.xml", "<link/>")));
     }
+
+    [Fact]
+    public void Pptx_orders_slides_numerically_so_slide10_follows_slide9()
+    {
+        using var bytes = new MemoryStream();
+        using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, true))
+        {
+            using (var content = zip.CreateEntry("[Content_Types].xml").Open())
+                content.Write(Encoding.UTF8.GetBytes("<Types/>"));
+            foreach (var (slideNumber, title) in new[] { (1, "Intro"), (2, "Scope"), (10, "Conclusion"), (9, "Demo") })
+            {
+                using var slide = zip.CreateEntry($"ppt/slides/slide{slideNumber}.xml").Open();
+                slide.Write(Encoding.UTF8.GetBytes($"""
+                    <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                      <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+                    </p:sld>
+                    """));
+            }
+        }
+
+        var result = new OfficePreviewService().Preview("defense.pptx", bytes.ToArray());
+
+        Assert.Equal("PPTX_SLIDES", result.Kind);
+        Assert.Equal(
+            ["Slide 1: Intro", "Slide 2: Scope", "Slide 3: Demo", "Slide 4: Conclusion"],
+            result.Paragraphs);
+    }
+
+    [Fact]
+    public void Zip_returns_tree_listing_and_rejects_path_traversal()
+    {
+        using var safeBytes = new MemoryStream();
+        using (var zip = new ZipArchive(safeBytes, ZipArchiveMode.Create, true))
+        {
+            using (var readme = zip.CreateEntry("docs/README.md").Open())
+                readme.Write(Encoding.UTF8.GetBytes("# Capstone"));
+        }
+
+        var result = new OfficePreviewService().Preview("artifact.zip", safeBytes.ToArray());
+        Assert.Equal("ZIP_TREE", result.Kind);
+        var entry = Assert.Single(result.ZipEntries!);
+        Assert.Equal("docs/README.md", entry.Path);
+
+        using var unsafeBytes = new MemoryStream();
+        using (var zip = new ZipArchive(unsafeBytes, ZipArchiveMode.Create, true))
+        {
+            using (var evil = zip.CreateEntry("../secret.txt").Open())
+                evil.Write(Encoding.UTF8.GetBytes("nope"));
+        }
+
+        Assert.Throws<ValidationException>(() => new OfficePreviewService().Preview("bad.zip", unsafeBytes.ToArray()));
+    }
 }

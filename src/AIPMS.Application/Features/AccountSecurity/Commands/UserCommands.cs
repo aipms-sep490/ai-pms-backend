@@ -229,9 +229,10 @@ public sealed class UpdateMyProfileCommandHandler(
             && existing.Roles.All(r => string.Equals(r, AppRoles.Student, StringComparison.Ordinal));
         var trimmedFullName = request.FullName.Trim();
         var normalizedTitle = NormalizeOptional(request.Title);
+        var existingTitle = NormalizeOptional(existing.Title);
         if (isPureStudent
             && (!string.Equals(trimmedFullName, existing.FullName, StringComparison.Ordinal)
-                || !string.IsNullOrWhiteSpace(normalizedTitle)))
+                || !string.Equals(normalizedTitle, existingTitle, StringComparison.Ordinal)))
         {
             throw new ConflictException(
                 "Students cannot change their full name or assign a title. Contact an administrator to correct your legal name.",

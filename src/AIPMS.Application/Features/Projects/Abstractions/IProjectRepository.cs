@@ -114,6 +114,13 @@ public interface IProjectRepository
         DateTime currentUtc,
         CancellationToken cancellationToken);
 
+    Task<bool> IsSemesterResubmissionAllowedAsync(
+        long projectId,
+        long semesterId,
+        DateTime currentUtc,
+        CancellationToken cancellationToken) =>
+        IsSemesterRegistrationOpenAsync(semesterId, currentUtc, cancellationToken);
+
     Task<long?> GetSemesterIdByTeamIdAsync(
         long teamId,
         CancellationToken cancellationToken);

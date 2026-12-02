@@ -32,17 +32,41 @@ internal sealed class AiTelemetryService(
         ["DELIVERABLE_REVIEW"] = "Rà soát hạng mục theo Rubric",
         ["REPORT_SUMMARY"] = "Tóm tắt báo cáo tiến độ",
         ["AI_COPILOT_SNAPSHOT"] = "AI Suite Copilot (Đề tài/Chấm điểm/Lịch)",
+        ["DEFENSE_PREP"] = "Luyện phản biện bảo vệ",
+        ["GATE_SCRIPT_DRAFT"] = "Soạn kịch bản phiên Gate",
+        ["RUBRIC_GRADING_COPILOT"] = "Rà soát minh chứng theo Rubric",
+        ["SCORE_CALIBRATION"] = "Kiểm tra nhất quán điểm hội đồng",
+        ["SUBMISSION_PREFLIGHT"] = "Kiểm tra sẵn sàng nộp hồ sơ",
+        ["DEPARTMENT_BRIEF"] = "Bản tin điều hành Khoa",
+        ["TEAM_SKILL_GAP"] = "Phân tích năng lực đội hình",
+        ["WORKING_AGREEMENT"] = "Soạn thỏa thuận nhóm",
     };
 
     public async Task<AiTelemetrySummaryDto> GetSummaryAsync(int windowDays = 30, CancellationToken ct = default)
     {
-        await RequireTelemetryViewerAsync(ct);
+        var viewer = await RequireTelemetryViewerAsync(ct);
         var clampedDays = Math.Clamp(windowDays, 1, 365);
         var now = clock.GetUtcNow().UtcDateTime;
         var since = now.AddDays(-clampedDays);
 
-        var aiRuns = await db.Set<AiRun>().AsNoTracking()
-            .Where(r => r.StartedAt >= since)
+        var aiRunsQuery = db.Set<AiRun>().AsNoTracking().Where(r => r.StartedAt >= since);
+        var knowledgeRunsQuery = db.AcademicKnowledgeQueryRuns.AsNoTracking().Where(r => r.StartedAt >= since);
+        var copilotRunsQuery = db.Set<AiCopilotSnapshot>().AsNoTracking().Where(s => s.CreatedAt >= since);
+
+        // E2E-58: Scope telemetry to actor's department when viewer is DEPARTMENT_STAFF (not ADMIN).
+        if (!viewer.IsAdmin && viewer.DepartmentId is long deptId)
+        {
+            var deptProjectIds = db.Projects.AsNoTracking()
+                .Where(p => p.ProjectMajors.Any(pm => pm.Major.DepartmentId == deptId)
+                    || db.Set<ProjectRegistrationSnapshot>().Any(s => s.ProjectId == p.Id && s.LeadDepartmentId == deptId))
+                .Select(p => p.Id);
+            var deptUserIds = db.Users.AsNoTracking().Where(u => u.DepartmentId == deptId).Select(u => u.Id);
+            aiRunsQuery = aiRunsQuery.Where(r => deptProjectIds.Contains(r.ProjectId));
+            knowledgeRunsQuery = knowledgeRunsQuery.Where(r => deptUserIds.Contains(r.ActorId));
+            copilotRunsQuery = copilotRunsQuery.Where(s => (s.ProjectId.HasValue && deptProjectIds.Contains(s.ProjectId.Value)) || deptUserIds.Contains(s.CreatedBy));
+        }
+
+        var aiRuns = await aiRunsQuery
             .Select(r => new RunSample(
                 r.Kind,
                 r.Status,
@@ -52,8 +76,7 @@ internal sealed class AiTelemetryService(
                 null))
             .ToArrayAsync(ct);
 
-        var knowledgeRuns = await db.AcademicKnowledgeQueryRuns.AsNoTracking()
-            .Where(r => r.StartedAt >= since)
+        var knowledgeRuns = await knowledgeRunsQuery
             .Select(r => new RunSample(
                 "ACADEMIC_RAG",
                 r.Status,
@@ -63,14 +86,14 @@ internal sealed class AiTelemetryService(
                 r.FeedbackRating))
             .ToArrayAsync(ct);
 
-        var copilotRuns = await db.Set<AiCopilotSnapshot>().AsNoTracking()
-            .Where(s => s.CreatedAt >= since)
+        // REM-01: Pass CompletedAt = null (snapshots have no duration) and group by actual FeatureKey instead of a single bucket.
+        var copilotRuns = await copilotRunsQuery
             .Select(s => new RunSample(
-                "AI_COPILOT_SNAPSHOT",
+                string.IsNullOrWhiteSpace(s.FeatureKey) ? "AI_COPILOT_SNAPSHOT" : s.FeatureKey,
                 s.Status,
                 s.ModelVersion ?? "UNKNOWN",
                 s.CreatedAt,
-                s.CreatedAt,
+                null,
                 null))
             .ToArrayAsync(ct);
 
@@ -268,7 +291,7 @@ internal sealed class AiTelemetryService(
 
         await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new AuditEntry(
-            actorId,
+            actorId.UserId,
             "AI_KNOWLEDGE_EMBEDDINGS_REINDEXED",
             "KNOWLEDGE_CORPUS",
             null,
@@ -319,18 +342,26 @@ internal sealed class AiTelemetryService(
         }
     }
 
-    private async Task<long> RequireTelemetryViewerAsync(CancellationToken ct)
+    private async Task<(long UserId, bool IsAdmin, long? DepartmentId)> RequireTelemetryViewerAsync(CancellationToken ct)
     {
         if (!currentUser.IsAuthenticated || currentUser.UserId is not long userId)
             throw new UnauthorizedException();
 
         var allowed = new[] { AppRoles.Admin, AppRoles.DepartmentStaff };
-        var hasRole = await db.UserRoles.AsNoTracking()
-            .AnyAsync(r => r.UserId == userId && allowed.Contains(r.Role.Code), ct);
-        if (!hasRole)
+        var userInfo = await db.Users.AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => new
+            {
+                u.DepartmentId,
+                Roles = u.UserRoleUsers.Select(r => r.Role.Code).ToArray()
+            })
+            .SingleOrDefaultAsync(ct);
+        var isAdmin = userInfo?.Roles.Contains(AppRoles.Admin, StringComparer.Ordinal) == true;
+        var isStaff = userInfo?.Roles.Contains(AppRoles.DepartmentStaff, StringComparer.Ordinal) == true;
+        if (!isAdmin && !isStaff)
             throw new ForbiddenException("Chỉ Quản trị viên hoặc Cán bộ bộ môn được xem bảng giám sát chất lượng AI / MLOps.");
 
-        return userId;
+        return (userId, isAdmin, userInfo?.DepartmentId);
     }
 
     private static double? GetLatencyMs(RunSample r)

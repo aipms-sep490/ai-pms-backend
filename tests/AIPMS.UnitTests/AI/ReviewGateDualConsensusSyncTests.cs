@@ -9,9 +9,11 @@ using System.Threading.Tasks;
 using AIPMS.Application.Abstractions.Auditing;
 using AIPMS.Application.Abstractions.Security;
 using AIPMS.Application.Abstractions.Storage;
+using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Features.Projects.Abstractions;
 using AIPMS.Application.Features.Projects.DTOs;
 using AIPMS.Application.Features.ReviewGates;
+using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
 using AIPMS.Infrastructure.Services.Projects;
@@ -97,6 +99,146 @@ public sealed class ReviewGateDualConsensusSyncTests
             Ct);
         Assert.True(afterMktClick.AllRequiredScopesPassed);
         Assert.Equal("PASSED", afterMktClick.GateStatus);
+    }
+
+    [Fact]
+    public async Task Decide_AllowsSecondReviewerAfterFirstTriggersRevisionRequired_AndBlocksAfterGatePassed()
+    {
+        await using var db = SeedInterdisciplinaryGateDb(out var g1Id, out var seAssignId, out var mktAssignId, out var seToken, out var mktToken);
+        var audit = new RecordingAudit();
+        var seReviewerSvc = CreateService(db, actorId: 21, audit);
+        var mktReviewerSvc = CreateService(db, actorId: 22, audit);
+
+        // STG-02: Reviewer #1 sets REVISION_REQUIRED -> gate transitions to REVISION_REQUIRED
+        await seReviewerSvc.Decide(seAssignId, new SubmitReviewGateDecisionRequest("REVISION_REQUIRED", "Cần bổ sung ERD", seToken), Ct);
+        var gateAfterRev1 = await db.ProjectGateInstances.AsNoTracking().SingleAsync(x => x.Id == g1Id, Ct);
+        Assert.Equal("REVISION_REQUIRED", gateAfterRev1.Status);
+
+        // Reviewer #2 MUST still be able to review & submit decision on the same round (no 409 GATE_NOT_IN_REVIEW deadlock)
+        var rev2Result = await mktReviewerSvc.Decide(mktAssignId, new SubmitReviewGateDecisionRequest("PASSED", "Phần MKT đã đạt", mktToken), Ct);
+        Assert.Equal("DECIDED", rev2Result.Status);
+        Assert.Equal("REVISION_REQUIRED", (await db.ProjectGateInstances.AsNoTracking().SingleAsync(x => x.Id == g1Id, Ct)).Status);
+
+        // Negative: once gate is PASSED, further Decide must be blocked with ConflictException (GATE_IMMUTABLE_LOCKED)
+        var gateRow = await db.ProjectGateInstances.SingleAsync(x => x.Id == g1Id, Ct);
+        gateRow.Status = "PASSED";
+        var seRow = await db.GateReviewerAssignments.SingleAsync(x => x.Id == seAssignId, Ct);
+        seRow.Status = "IN_REVIEW";
+        seRow.ConcurrencyToken = Guid.NewGuid();
+        await db.SaveChangesAsync(Ct);
+
+        var ex = await Assert.ThrowsAsync<AIPMS.Application.Common.Exceptions.ConflictException>(() =>
+            seReviewerSvc.Decide(seAssignId, new SubmitReviewGateDecisionRequest("PASSED", "Thử ghi đè", seRow.ConcurrencyToken.ToString("N")), Ct));
+        Assert.Equal(WorkflowErrorCodes.GateImmutableLocked, ex.Code);
+    }
+
+    [Fact]
+    public async Task Decide_Round2UnchangedAcceptedEvidence_DoesNotDeadlockWith422_STG01()
+    {
+        await using var db = SeedInterdisciplinaryGateDb(out var g1Id, out var seAssignId, out _, out _, out _);
+        var now = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
+
+        // Seed 2 mandatory requirements: REQ-A (unchanged v1 from Round 1) & REQ-B (re-uploaded v2 in Round 2)
+        db.ProjectGateRequirements.AddRange(
+            new ProjectGateRequirement
+            {
+                Id = 9501, GateInstanceId = g1Id, Code = "REQ-A", Title = "Tài liệu SRS",
+                Type = "DOCUMENT", Scope = "MAJOR_SPECIFIC", MajorId = 101,
+                Required = true, VerificationStatus = "ACCEPTED", LatestEvidenceId = 9601
+            },
+            new ProjectGateRequirement
+            {
+                Id = 9502, GateInstanceId = g1Id, Code = "REQ-B", Title = "Biểu đồ ERD",
+                Type = "DOCUMENT", Scope = "MAJOR_SPECIFIC", MajorId = 101,
+                Required = true, VerificationStatus = "SUBMITTED", LatestEvidenceId = 9603
+            });
+        db.Set<GateEvidence>().AddRange(
+            new GateEvidence
+            {
+                Id = 9601, ProjectId = 500, RequirementId = 9501, Version = 1, ArtifactName = "srs.pdf",
+                ContentType = "application/pdf", StorageKey = "k/srs", SizeBytes = 100,
+                SubmittedBy = 31, SubmittedAt = now.AddHours(-2)
+            },
+            new GateEvidence
+            {
+                Id = 9602, ProjectId = 500, RequirementId = 9502, Version = 1, ArtifactName = "erd_v1.pdf",
+                ContentType = "application/pdf", StorageKey = "k/erd1", SizeBytes = 100,
+                SubmittedBy = 31, SubmittedAt = now.AddHours(-2)
+            },
+            new GateEvidence
+            {
+                Id = 9603, ProjectId = 500, RequirementId = 9502, Version = 2, ArtifactName = "erd_v2.pdf",
+                ContentType = "application/pdf", StorageKey = "k/erd2", SizeBytes = 120,
+                SubmittedBy = 31, SubmittedAt = now
+            });
+        // Round 2 package pins REQ-A@v1 (9601) and REQ-B@v2 (9603)
+        db.Set<ReviewGatePackage>().Add(new ReviewGatePackage
+        {
+            Id = 802, ProjectId = 500, GateInstanceId = g1Id, RoundNumber = 2,
+            SubmittedBy = 31, SubmittedAt = now
+        });
+        db.Set<ReviewGatePackageItem>().AddRange(
+            new ReviewGatePackageItem { Id = 811, PackageId = 802, RequirementId = 9501, EvidenceId = 9601, EvidenceVersion = 1 },
+            new ReviewGatePackageItem { Id = 812, PackageId = 802, RequirementId = 9502, EvidenceId = 9603, EvidenceVersion = 2 });
+
+        // Round 1 verifications: REQ-A@v1 ACCEPTED, REQ-B@v1 REJECTED
+        db.GateEvidenceVerifications.AddRange(
+            new GateEvidenceVerification
+            {
+                Id = 9701, RequirementId = 9501, EvidenceId = 9601, AssignmentId = seAssignId,
+                ReviewerId = 21, Decision = "ACCEPTED", CreatedAt = now.AddHours(-1)
+            },
+            new GateEvidenceVerification
+            {
+                Id = 9702, RequirementId = 9502, EvidenceId = 9602, AssignmentId = seAssignId,
+                ReviewerId = 21, Decision = "REJECTED", Feedback = "Thiếu khóa ngoại", CreatedAt = now.AddHours(-1)
+            });
+
+        var seRow = await db.GateReviewerAssignments.SingleAsync(x => x.Id == seAssignId, Ct);
+        seRow.Status = "IN_REVIEW";
+        seRow.ConcurrencyToken = Guid.NewGuid();
+        await db.SaveChangesAsync(Ct);
+
+        var seReviewerSvc = CreateService(db, actorId: 21, new RecordingAudit());
+
+        // Verify REQ-B@v2 as ACCEPTED (do NOT re-verify unchanged REQ-A@v1)
+        await seReviewerSvc.VerifyEvidence(
+            seAssignId,
+            new VerifyReviewGateEvidenceRequest("9502", "ACCEPTED", null, seRow.ConcurrencyToken.ToString("N")),
+            Ct);
+
+        var refreshedToken = (await db.GateReviewerAssignments.AsNoTracking().SingleAsync(x => x.Id == seAssignId, Ct)).ConcurrencyToken.ToString("N");
+
+        // Decide PASSED must succeed because REQ-A@v1 already has ACCEPTED verification matching EvidenceId=9601!
+        var decided = await seReviewerSvc.Decide(
+            seAssignId,
+            new SubmitReviewGateDecisionRequest("PASSED", "Vòng 2 đạt yêu cầu", refreshedToken),
+            Ct);
+        Assert.Equal("DECIDED", decided.Status);
+        Assert.Equal("PASSED", decided.LatestDecision);
+    }
+
+    [Fact]
+    public async Task Decide_InterdisciplinaryGate_DoesNotAutoPassWithTwoSameDepartmentReviewers_NEW03()
+    {
+        await using var db = SeedInterdisciplinaryGateDb(out var g1Id, out var seAssignId, out var mktAssignId, out var seToken, out _);
+        var now = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc);
+        // Replace second reviewer with another SE reviewer (same department 10, major 101)
+        db.Users.Add(new M.User { Id = 23, Email = "se2@fpt.edu.vn", FullName = "TS. SE 2", PasswordHash = "x", Status = "ACTIVE", DepartmentId = 10, RowVersion = [1], CreatedAt = now, UpdatedAt = now });
+        db.UserRoles.Add(new M.UserRole { UserId = 23, RoleId = 2, AssignedAt = now });
+        var secondAssign = await db.GateReviewerAssignments.SingleAsync(x => x.Id == mktAssignId, Ct);
+        secondAssign.ReviewerId = 23;
+        secondAssign.MajorId = 101;
+        secondAssign.ConcurrencyToken = Guid.NewGuid();
+        await db.SaveChangesAsync(Ct);
+
+        var audit = new RecordingAudit();
+        await CreateService(db, actorId: 21, audit).Decide(seAssignId, new SubmitReviewGateDecisionRequest("PASSED", "SE1 đạt", seToken), Ct);
+        await CreateService(db, actorId: 23, audit).Decide(mktAssignId, new SubmitReviewGateDecisionRequest("PASSED", "SE2 đạt", secondAssign.ConcurrencyToken.ToString("N")), Ct);
+
+        // Gate must NOT auto-PASS because MKT (dept 20 / major 102) has not passed!
+        var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(x => x.Id == g1Id, Ct);
+        Assert.NotEqual("PASSED", gate.Status);
     }
 
     private static ReviewGateService CreateService(AipmsDbContext db, long actorId, IAuditTrail audit) => new(

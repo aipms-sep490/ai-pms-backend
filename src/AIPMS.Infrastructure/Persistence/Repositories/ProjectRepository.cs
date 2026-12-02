@@ -278,10 +278,29 @@ public sealed partial class ProjectRepository(
             await ValidateGovernanceAsync(teamId, majorIds, topicId.HasValue ? "PUBLISHED_TOPIC" : "STUDENT_PROPOSAL", cancellationToken);
             var teamScopeConfig = await context.Set<TeamAcademicConfiguration>().AsNoTracking()
                 .SingleOrDefaultAsync(c => c.TeamId == teamId, cancellationToken);
-            var resolvedTrackCode = AIPMS.Domain.Teams.AcademicTrackCodes.Normalize(teamScopeConfig?.TrackCode)
-                ?? (majorIds.Count > 1 || teamScopeConfig?.ProjectMode == "INTERDISCIPLINARY"
-                    ? AIPMS.Domain.Teams.AcademicTrackCodes.ItMkt
-                    : null);
+            var resolvedTrackCode = AIPMS.Domain.Teams.AcademicTrackCodes.Normalize(teamScopeConfig?.TrackCode);
+            if (resolvedTrackCode is null)
+            {
+                if (majorIds.Count > 1 || teamScopeConfig?.ProjectMode == "INTERDISCIPLINARY")
+                {
+                    resolvedTrackCode = AIPMS.Domain.Teams.AcademicTrackCodes.ItMkt;
+                }
+                else if (majorIds.Count == 1)
+                {
+                    var majorMeta = await context.Majors.AsNoTracking()
+                        .Where(m => m.Id == majorIds[0])
+                        .Select(m => new { m.Code, m.Name, DeptCode = m.Department.Code, DeptName = m.Department.Name })
+                        .SingleOrDefaultAsync(cancellationToken);
+                    if (majorMeta is not null)
+                    {
+                        var text = $"{majorMeta.Code} {majorMeta.Name} {majorMeta.DeptCode} {majorMeta.DeptName}".ToUpperInvariant();
+                        resolvedTrackCode = (text.Contains("MKT") || text.Contains("MARKETING") || text.Contains("BRAND")
+                            || text.Contains("DIGITAL MEDIA") || text.Contains("COMMUNICATION"))
+                            ? AIPMS.Domain.Teams.AcademicTrackCodes.MktOnly
+                            : AIPMS.Domain.Teams.AcademicTrackCodes.ItOnly;
+                    }
+                }
+            }
             var utcNow = Now;
             var project = new Project
             {
@@ -738,6 +757,31 @@ public sealed partial class ProjectRepository(
             && pp.StartAt <= currentUtc 
             && pp.EndAt > currentUtc,
             cancellationToken);
+
+    public async Task<bool> IsSemesterResubmissionAllowedAsync(
+        long projectId,
+        long semesterId,
+        DateTime currentUtc,
+        CancellationToken cancellationToken)
+    {
+        if (await IsSemesterRegistrationOpenAsync(semesterId, currentUtc, cancellationToken))
+            return true;
+
+        // E2E-13: N1 freezes roster after REGISTRATION closes, but REVISION_REQUIRED projects
+        // that already registered can still resubmit during an active PROJECT_REVIEW window.
+        var hasPriorRegistration = await context.Set<ProjectRegistrationSnapshot>().AsNoTracking()
+            .AnyAsync(s => s.ProjectId == projectId, cancellationToken);
+        if (!hasPriorRegistration)
+            return false;
+
+        return await context.ProjectPeriods.AsNoTracking().AnyAsync(pp =>
+            pp.AcademicSemesterId == semesterId
+            && pp.PeriodType == "PROJECT_REVIEW"
+            && pp.Status == "ACTIVE"
+            && pp.StartAt <= currentUtc
+            && pp.EndAt > currentUtc,
+            cancellationToken);
+    }
 
     public Task<long?> GetSemesterIdByTeamIdAsync(
         long teamId,

@@ -36,8 +36,16 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
                 Staff = u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"),
                 Admin = u.UserRoleUsers.Any(r => r.Role.Code == "ADMIN") }).SingleOrDefaultAsync(ct)
             ?? throw new ForbiddenException();
-        if (user.Admin) return null;
-        if (!user.Staff || !user.ActiveDepartment || user.Organization != organization || !user.DepartmentId.HasValue) throw new ForbiddenException();
+        if (!user.Staff)
+        {
+            throw new ForbiddenException(
+                user.Admin
+                    ? "Platform administrators without DEPARTMENT_STAFF authority cannot run academic defense scheduling."
+                    : "Defense auto-scheduling requires active DEPARTMENT_STAFF authority.",
+                user.Admin ? WorkflowErrorCodes.AdminNotAcademicAuthority : WorkflowErrorCodes.ScopeAccessDenied);
+        }
+        if (!user.ActiveDepartment || user.Organization != organization || !user.DepartmentId.HasValue)
+            throw new ForbiddenException("Defense auto-scheduling requires active department scope.", WorkflowErrorCodes.ScopeAccessDenied);
         return user.DepartmentId.Value;
     }
 

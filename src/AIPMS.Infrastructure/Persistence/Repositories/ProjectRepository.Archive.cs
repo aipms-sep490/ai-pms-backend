@@ -152,8 +152,11 @@ public sealed partial class ProjectRepository
             .Select(h => (DateTime?)DateTime.SpecifyKind(h.ChangedAt, DateTimeKind.Utc))
             .FirstOrDefaultAsync(cancellationToken);
 
-        var majorsMap = await context.Majors.AsNoTracking()
-            .ToDictionaryAsync(m => m.Id, m => m.Name, cancellationToken);
+        var majorsData = await context.Majors.AsNoTracking()
+            .Select(m => new { m.Id, m.Name, m.DepartmentId })
+            .ToListAsync(cancellationToken);
+        var majorsMap = majorsData.ToDictionary(m => m.Id, m => m.Name);
+        var majorDeptMap = majorsData.ToDictionary(m => m.Id, m => m.DepartmentId);
 
         var rawMembers = await context.TeamMembers.AsNoTracking()
             .Where(tm => tm.TeamId == projectMeta.TeamId && tm.LeftAt == null)
@@ -221,24 +224,59 @@ public sealed partial class ProjectRepository
             .OrderBy(sr => sr.StudentId)
             .ToListAsync(cancellationToken);
 
-        var canSeeAllStudentDetails = isAdmin
-            || staffDepartmentId.HasValue
-            || rawSupervisors.Any(s => s.UserId == actorUserId)
-            || (committee is not null && committee.Members.Any(m => m.UserId == actorUserId));
+        // E2E-41: Strictly isolate Archive Dossier visibility & strip raw FrozenInputs/SnapshotJson for non-LeadStaff/Admin actors.
+        var canSeeRawFrozenInputs = isAdmin || isLeadStaff;
+        var isPrimarySupervisor = rawSupervisors.Any(s => s.UserId == actorUserId && (s.IsPrimary || s.AssignmentType == "PRIMARY"));
+        var isFullProjectViewer = isAdmin || isLeadStaff || isPrimarySupervisor;
+        var isCoDeptStaff = !isFullProjectViewer && staffDepartmentId.HasValue;
+        var mentorMajorIds = rawSupervisors
+            .Where(s => s.UserId == actorUserId && s.MajorId.HasValue)
+            .Select(s => s.MajorId!.Value)
+            .ToHashSet();
+        var isCommitteeMember = committee is not null && committee.Members.Any(m => m.UserId == actorUserId);
+
+        if (projectResult is not null && !canSeeRawFrozenInputs)
+        {
+            projectResult = projectResult with { FrozenInputs = null };
+        }
+
+        var studentMajorById = allStudentResultRows.ToDictionary(sr => sr.StudentId, sr => (long?)sr.MajorId);
+        var memberIdsMissingMajor = rawMembers.Select(m => m.UserId).Where(id => !studentMajorById.ContainsKey(id)).Distinct().ToArray();
+        if (memberIdsMissingMajor.Length > 0)
+        {
+            var extraMajors = await context.Users.AsNoTracking()
+                .Where(u => memberIdsMissingMajor.Contains(u.Id))
+                .Select(u => new { u.Id, u.MajorId })
+                .ToListAsync(cancellationToken);
+            foreach (var u in extraMajors) studentMajorById[u.Id] = u.MajorId;
+        }
+        var actorMajorId = studentMajorById.GetValueOrDefault(actorUserId);
+
+        bool CanSeeStudent(long studentId, long? majorId)
+        {
+            if (isFullProjectViewer || isCommitteeMember) return true;
+            if (studentId == actorUserId) return true;
+            if (isCoDeptStaff && majorId.HasValue && majorDeptMap.GetValueOrDefault(majorId.Value) == staffDepartmentId!.Value) return true;
+            if (mentorMajorIds.Count > 0 && majorId.HasValue && mentorMajorIds.Contains(majorId.Value)) return true;
+            return false;
+        }
 
         var studentResults = new List<StudentResultDto>();
         foreach (var sr in allStudentResultRows)
         {
-            if (!canSeeAllStudentDetails && sr.StudentId != actorUserId)
+            if (!CanSeeStudent(sr.StudentId, sr.MajorId))
                 continue;
             var resolved = await PublishedResultResolver.Student(context, projectId, sr.StudentId, cancellationToken);
             if (resolved is not null)
-                studentResults.Add(resolved);
+            {
+                studentResults.Add(canSeeRawFrozenInputs ? resolved : resolved with { SnapshotJson = "{}" });
+            }
         }
 
-        var visibleRevisionRows = canSeeAllStudentDetails
+        var visibleRevisionRows = isFullProjectViewer || isCommitteeMember
             ? revisionRows
-            : revisionRows.Where(r => r.TargetKey == 0 || r.StudentId == actorUserId).ToList();
+            : revisionRows.Where(r => r.TargetKey == 0
+                || (r.StudentId.HasValue && CanSeeStudent(r.StudentId.Value, studentMajorById.GetValueOrDefault(r.StudentId.Value)))).ToList();
 
         var statusHistoryEntities = await context.ProjectStatusHistories.AsNoTracking()
             .Include(h => h.ChangedByNavigation)
@@ -305,20 +343,23 @@ public sealed partial class ProjectRepository
         ArchiveDossierDefenseDto? defenseDto = null;
         if (committee is not null || session is not null)
         {
-            var committeeMembers = (committee?.Members ?? [])
-                .OrderBy(cm => cm.MajorId)
-                .ThenBy(cm => cm.UserId)
-                .Select(cm => new ArchiveDossierDefenseCommitteeMemberDto(
-                    cm.UserId,
-                    usersMap.GetValueOrDefault(cm.UserId).FullName ?? $"User #{cm.UserId}",
-                    cm.MajorId,
-                    majorsMap.GetValueOrDefault(cm.MajorId),
-                    cm.Role))
-                .ToArray();
+            var canSeeCommitteeRoster = isFullProjectViewer || isCoDeptStaff || isCommitteeMember || mentorMajorIds.Count > 0;
+            var committeeMembers = canSeeCommitteeRoster
+                ? (committee?.Members ?? [])
+                    .OrderBy(cm => cm.MajorId)
+                    .ThenBy(cm => cm.UserId)
+                    .Select(cm => new ArchiveDossierDefenseCommitteeMemberDto(
+                        cm.UserId,
+                        usersMap.GetValueOrDefault(cm.UserId).FullName ?? $"User #{cm.UserId}",
+                        cm.MajorId,
+                        majorsMap.GetValueOrDefault(cm.MajorId),
+                        cm.Role))
+                    .ToArray()
+                : [];
 
             defenseDto = new ArchiveDossierDefenseDto(
-                committee?.Name,
-                committee?.Status,
+                canSeeCommitteeRoster ? committee?.Name : null,
+                canSeeCommitteeRoster ? committee?.Status : null,
                 session?.Room,
                 session?.StartAt is DateTime startAt ? DateTime.SpecifyKind(startAt, DateTimeKind.Utc) : null,
                 session?.EndAt is DateTime endAt ? DateTime.SpecifyKind(endAt, DateTimeKind.Utc) : null,
@@ -329,18 +370,29 @@ public sealed partial class ProjectRepository
         if (finalSubmissionEntity is not null)
         {
             var lockedById = finalSubmissionEntity.ForceLockedBy ?? finalSubmissionEntity.LockedBySupervisorId ?? finalSubmissionEntity.SubmittedBy;
+            bool CanSeeFinalFile(ArchiveDossierFinalFileDto f)
+            {
+                if (isFullProjectViewer || isCommitteeMember) return true;
+                var fileScope = (f.Scope ?? "COMMON").ToUpperInvariant();
+                if (fileScope is "COMMON" or "INTEGRATION" || !f.MajorId.HasValue) return true;
+                if (isCoDeptStaff && majorDeptMap.GetValueOrDefault(f.MajorId.Value) == staffDepartmentId!.Value) return true;
+                if (mentorMajorIds.Count > 0 && mentorMajorIds.Contains(f.MajorId.Value)) return true;
+                if (actorMajorId.HasValue && f.MajorId.Value == actorMajorId.Value) return true;
+                return false;
+            }
             var finalItems = finalSubmissionEntity.Items
                 .OrderBy(i => i.DeliverableId)
                 .ThenBy(i => i.DeliverableVersionId)
                 .Select(item =>
                 {
-                    var files = ParseFinalSnapshotFiles(item.FilesJson);
+                    var files = ParseFinalSnapshotFiles(item.FilesJson).Where(CanSeeFinalFile).ToArray();
                     return new ArchiveDossierFinalItemDto(
                         item.DeliverableId,
                         item.Title,
                         item.DeliverableVersionId,
                         files);
                 })
+                .Where(item => isFullProjectViewer || isCommitteeMember || item.Files.Count > 0)
                 .ToArray();
 
             finalDto = new ArchiveDossierFinalSubmissionDto(
@@ -351,9 +403,11 @@ public sealed partial class ProjectRepository
                 finalItems);
         }
 
-        var visibleAppeals = canSeeAllStudentDetails
+        var visibleAppeals = isFullProjectViewer || isCommitteeMember
             ? appealRows
-            : appealRows.Where(a => a.TargetKey == 0 || a.StudentId == actorUserId || a.RequestedBy == actorUserId).ToList();
+            : appealRows.Where(a => a.TargetKey == 0
+                || a.RequestedBy == actorUserId
+                || (a.StudentId.HasValue && CanSeeStudent(a.StudentId.Value, studentMajorById.GetValueOrDefault(a.StudentId.Value)))).ToList();
 
         var appealItems = visibleAppeals.Select(a =>
         {

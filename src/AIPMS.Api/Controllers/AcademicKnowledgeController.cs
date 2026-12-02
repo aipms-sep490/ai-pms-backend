@@ -198,8 +198,7 @@ public sealed class AcademicKnowledgeController(IAcademicKnowledgeService servic
         }
         try
         {
-            // Let the dock show progress while file buffering and scoped retrieval run.
-            await Emit(new("status", "Đang kiểm tra dữ liệu và quyền truy cập…"));
+            // E2E-51: Buffer files before emitting the first NDJSON line so auth/rate-limit/availability errors return proper 401/403/429/503 status codes.
             var files = new List<AssistantUpload>();
             foreach (var file in input.Files)
             {

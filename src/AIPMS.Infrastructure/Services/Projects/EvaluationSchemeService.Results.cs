@@ -424,6 +424,10 @@ internal sealed partial class EvaluationSchemeService
         {
             await evaluations.LockProjectAsync(projectId, ct);
             await LeadAuthority(projectId, ct);
+            var projectStatus = await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Status).SingleOrDefaultAsync(ct)
+                ?? throw new NotFoundException("Project", projectId);
+            if (projectStatus != "FINAL_SUBMISSION")
+                throw new ConflictException("Defense absence can only be recorded while the project is in FINAL_SUBMISSION before results are published.", WorkflowErrorCodes.ProjectNotActive);
             if (string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length > 2000
                 || input.MinutesReference?.Trim().Length > 500)
                 throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["A reason (1..2000 chars) is required and minutesReference must be <= 500 chars."] });

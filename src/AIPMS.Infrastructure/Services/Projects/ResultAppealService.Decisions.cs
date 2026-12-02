@@ -218,8 +218,6 @@ internal sealed partial class ResultAppealService
         IReadOnlyList<DefenseRecoveredScoreInput>? explicitScores,
         CancellationToken ct)
     {
-        if (explicitScores is { Count: > 0 }) return explicitScores;
-
         using var root = JsonDocument.Parse(row.FrozenInputs);
         var scheme = root.RootElement.GetProperty("Scheme").Deserialize<EvaluationSchemeDto>()!;
         var student = scheme.Students.Single(s => s.StudentId == row.StudentId!.Value);
@@ -227,9 +225,9 @@ internal sealed partial class ResultAppealService
             .Where(c => c.Stage == "DEFENSE" && c.StudentWeightPercent > 0 && (c.Scope == "COMMON" || c.MajorId == student.MajorId))
             .ToArray();
 
+        var merged = new Dictionary<long, decimal>();
         var projectTargets = await Effective(row.ProjectId, ct);
         var projectTarget = projectTargets.SingleOrDefault(t => t.Key == 0);
-        var recovered = new List<DefenseRecoveredScoreInput>();
         if (projectTarget is not null)
         {
             using var projRoot = JsonDocument.Parse(projectTarget.Inputs);
@@ -239,11 +237,18 @@ internal sealed partial class ResultAppealService
                 foreach (var dc in defenseComponents)
                 {
                     var match = projBreakdown.Components.FirstOrDefault(c => c.ComponentId == dc.Id && c.Score.HasValue);
-                    if (match is not null) recovered.Add(new(dc.Id, match.Score!.Value));
+                    if (match is not null) merged[dc.Id] = match.Score!.Value;
                 }
             }
         }
-        return recovered;
+        // E2E-44: Overlay explicit scores on top of auto-recovered defense components so providing
+        // one component score on IT_MKT does not drop the other required defense component.
+        if (explicitScores is { Count: > 0 })
+        {
+            foreach (var item in explicitScores)
+                merged[item.ComponentId] = item.Score;
+        }
+        return merged.Select(kv => new DefenseRecoveredScoreInput(kv.Key, kv.Value)).ToArray();
     }
 
     public Task<CorrectionRequestDto> Decide(long projectId, long id, AppealDecisionRequest input, CancellationToken ct) => transactions.InTransactionAsync(async () =>

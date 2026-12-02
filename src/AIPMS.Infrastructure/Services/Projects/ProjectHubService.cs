@@ -74,9 +74,25 @@ internal sealed partial class ProjectHubService(
 
         var supAssigns = await db.SupervisorAssignments.AsNoTracking()
             .Where(a => a.ProjectId == projectId && a.SupervisorProfile.UserId == actorId && a.EndedAt == null)
-            .Select(a => new { a.IsPrimary, a.AssignmentType }).ToArrayAsync(ct);
+            .Select(a => new { a.IsPrimary, a.AssignmentType, a.MajorId }).ToArrayAsync(ct);
         var isPrimary = supAssigns.Any(a => a.IsPrimary || a.AssignmentType == "PRIMARY");
         var isMentor = supAssigns.Length > 0 && !isPrimary;
+        // E2E-59: Discipline mentors often have User.MajorId == null; resolve channel discipline from SupervisorAssignment.MajorId.
+        string? mentorMajorCode = null;
+        string? mentorMajorName = null;
+        if (isMentor)
+        {
+            var mentorMajorId = supAssigns.Select(a => a.MajorId).FirstOrDefault(id => id.HasValue);
+            if (mentorMajorId.HasValue)
+            {
+                var mentorMajor = await db.Majors.AsNoTracking()
+                    .Where(m => m.Id == mentorMajorId.Value)
+                    .Select(m => new { m.Code, m.Name })
+                    .SingleOrDefaultAsync(ct);
+                mentorMajorCode = mentorMajor?.Code;
+                mentorMajorName = mentorMajor?.Name;
+            }
+        }
 
         var isGateReviewer = await db.GateReviewerAssignments.AsNoTracking()
             .AnyAsync(a => a.GateInstance.ProjectId == projectId && a.ReviewerId == actorId
@@ -86,7 +102,7 @@ internal sealed partial class ProjectHubService(
 
         var member = project.Team.TeamMembers.FirstOrDefault(m => m.UserId == actorId && m.LeftAt == null);
         return new(project, hasBaseAccess, isAdmin, isScopedStaff, isPrimary, isMentor, member is not null, member?.IsLeader == true,
-            isGateReviewer, user.Major?.Code, user.Major?.Name);
+            isGateReviewer, mentorMajorCode ?? user.Major?.Code, mentorMajorName ?? user.Major?.Name);
     }
 
     private static void RequireProjectMemberOrStaff(ProjectAccessContext ctx)

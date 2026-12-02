@@ -35,8 +35,17 @@ internal sealed class DeliverableReviewService(AipmsDbContext db, AiActorScope a
         var version = await DeliverableReviewAccess.VisibleVersions(db, scope).Include(v => v.Deliverable).ThenInclude(d => d.Project).Include(v => v.Files)
             .SingleOrDefaultAsync(v => v.Id == versionId, ct) ?? throw new NotFoundException("Deliverable version", versionId);
         var actor = await db.Users.AsNoTracking().SingleAsync(u => u.Id == scope.Actor, ct);
-        var department = version.Deliverable.TargetMajorId.HasValue ?
-            await db.Majors.Where(m => m.Id == version.Deliverable.TargetMajorId).Select(m => (long?)m.DepartmentId).SingleAsync(ct) : actor.DepartmentId;
+        long? department;
+        if (version.Deliverable.TargetMajorId.HasValue)
+        {
+            department = await db.Majors.Where(m => m.Id == version.Deliverable.TargetMajorId).Select(m => (long?)m.DepartmentId).SingleAsync(ct);
+        }
+        else
+        {
+            // E2E-55: For COMMON/INTEGRATION deliverables, prefer the project's LeadDepartmentId before actor.DepartmentId.
+            var projectScope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: false);
+            department = projectScope.LeadDepartmentId ?? actor.DepartmentId;
+        }
         return (scope, version, department ?? throw new ForbiddenException("Cần có khoa để chọn rubric."));
     }
 

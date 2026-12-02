@@ -53,10 +53,19 @@ internal sealed class OfficePreviewService : IOfficePreviewService
 
     private static OfficePreviewDto Slides(ZipArchive archive)
     {
+        static int SlideOrder(string fullName)
+        {
+            var file = Path.GetFileNameWithoutExtension(fullName);
+            return file.StartsWith("slide", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(file[5..], out var number)
+                ? number
+                : int.MaxValue;
+        }
         var slideEntries = archive.Entries
             .Where(e => e.FullName.StartsWith("ppt/slides/slide", StringComparison.OrdinalIgnoreCase)
                 && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(e => SlideOrder(e.FullName))
+            .ThenBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (slideEntries.Length == 0) throw Invalid("PPTX contains no slides.");
         var truncated = slideEntries.Length > 50;

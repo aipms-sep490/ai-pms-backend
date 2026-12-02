@@ -22,11 +22,14 @@ public sealed record GetStudentDashboardQuery(long? SemesterId = null) : IReques
 public sealed record GetSupervisorDashboardQuery(long? SemesterId = null, string? Status = null,
     string? Search = null, int Page = 1, int PageSize = 20) : IRequest<SupervisorDashboardDto>;
 public sealed record GetDepartmentDashboardQuery(long? SemesterId = null, long? MajorId = null,
-    string? Status = null, string? Search = null, int Page = 1, int PageSize = 20) : IRequest<PortfolioDashboardDto>;
+    string? Status = null, string? Search = null, int Page = 1, int PageSize = 20,
+    string? RiskLevel = null, long? SupervisorId = null) : IRequest<PortfolioDashboardDto>;
 public sealed record GetAdminDashboardQuery(long? SemesterId = null, long? DepartmentId = null, long? MajorId = null,
-    string? Status = null, string? Search = null, int Page = 1, int PageSize = 20) : IRequest<PortfolioDashboardDto>;
+    string? Status = null, string? Search = null, int Page = 1, int PageSize = 20,
+    string? RiskLevel = null, long? SupervisorId = null) : IRequest<PortfolioDashboardDto>;
 public sealed record ExportPortfolioDashboardQuery(long? SemesterId = null, long? DepartmentId = null, long? MajorId = null,
-    string? Status = null, string? Search = null, string? Format = "csv") : IRequest<DashboardCsvExport>;
+    string? Status = null, string? Search = null, string? Format = "csv",
+    string? RiskLevel = null, long? SupervisorId = null) : IRequest<DashboardCsvExport>;
 
 internal static class DashboardMapping
 {
@@ -52,6 +55,18 @@ internal static class DashboardMapping
         };
     }
 
+    public static DashboardProjectDto StudentProject(DashboardProjectFacts project, IProgressAnalysisService analysis,
+        DateTime now, CancellationToken ct)
+    {
+        var baseAnalysis = analysis.Analyze(project.Facts, now, ct) with
+        {
+            HealthPulseStatus = null,
+            HealthPulseSignals = null
+        };
+        return new(project.Id, project.Code, project.Title, project.Status,
+            project.TeamId, project.SemesterId, project.PendingProgressReviews, baseAnalysis);
+    }
+
     public static DashboardProjectDto Project(DashboardProjectFacts project, IProgressAnalysisService analysis,
         DateTime now, CancellationToken ct) => new(project.Id, project.Code, project.Title, project.Status,
         project.TeamId, project.SemesterId, project.PendingProgressReviews, AnalyzeWithHealthPulse(project, analysis, now, ct));
@@ -59,38 +74,60 @@ internal static class DashboardMapping
     private static DashboardProjectDto PortfolioProject(DashboardProjectFacts project, ProjectProgressAnalysisDto result,
         DateTime now, CancellationToken ct) => new(project.Id, project.Code, project.Title, project.Status,
         project.TeamId, project.SemesterId, project.PendingProgressReviews, result,
-        project.Majors?.OrderBy(m => m.DepartmentId).Select(m => (long?)m.DepartmentId).FirstOrDefault(),
-        project.Majors?.OrderBy(m => m.DepartmentId).Select(m => m.DepartmentName).FirstOrDefault(),
+        project.LeadDepartmentId ?? project.Majors?.OrderBy(m => m.DepartmentId).Select(m => (long?)m.DepartmentId).FirstOrDefault(),
+        project.LeadDepartmentName ?? project.Majors?.OrderBy(m => m.DepartmentId).Select(m => m.DepartmentName).FirstOrDefault(),
         project.Majors?.Select(m => new DashboardMajorDto(m.Id, m.Code, m.Name)).ToArray(),
         project.Supervisor is null ? null : new DashboardSupervisorDto(project.Supervisor.UserId, project.Supervisor.Name));
+
+    public static (DashboardProjectFacts Project, ProjectProgressAnalysisDto Analysis)[] FilterAnalyzed(
+        (DashboardProjectFacts Project, ProjectProgressAnalysisDto Analysis)[] analyzed,
+        DashboardPortfolioFilter filter)
+    {
+        IEnumerable<(DashboardProjectFacts Project, ProjectProgressAnalysisDto Analysis)> query = analyzed;
+        if (!string.IsNullOrWhiteSpace(filter.RiskLevel))
+        {
+            var wanted = filter.RiskLevel.Trim().ToUpperInvariant();
+            query = query.Where(x => string.Equals(x.Analysis.RiskLevel, wanted, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(x.Analysis.HealthPulseStatus, wanted, StringComparison.OrdinalIgnoreCase));
+        }
+        if (filter.SupervisorId.HasValue)
+        {
+            var supId = filter.SupervisorId.Value;
+            query = supId <= 0
+                ? query.Where(x => x.Project.Supervisor is null)
+                : query.Where(x => x.Project.Supervisor?.UserId == supId);
+        }
+        return query.ToArray();
+    }
 
     public static PortfolioDashboardDto Portfolio(PortfolioDashboardFacts facts, IProgressAnalysisService analysis,
         DateTimeOffset now, DashboardPortfolioFilter filter, CancellationToken ct)
     {
-        var analyzed = facts.Projects
+        var allAnalyzed = facts.Projects
             .Select(project => (Project: project, Analysis: AnalyzeWithHealthPulse(project, analysis, now.UtcDateTime, ct)))
             .ToArray();
-        var states = analyzed.GroupBy(x => x.Project.Status).OrderBy(g => g.Key)
+        var filtered = FilterAnalyzed(allAnalyzed, filter);
+        var states = filtered.GroupBy(x => x.Project.Status).OrderBy(g => g.Key)
             .Select(g => new DashboardStatusCountDto(g.Key, checked((int)g.LongCount()))).ToArray();
-        var risks = analyzed.GroupBy(x => x.Analysis.RiskLevel).OrderBy(g => g.Key)
+        var risks = allAnalyzed.GroupBy(x => x.Analysis.RiskLevel).OrderBy(g => g.Key)
             .Select(g => new DashboardStatusCountDto(g.Key, checked((int)g.LongCount()))).ToArray();
-        var majors = facts.Projects.SelectMany(p => p.Majors ?? [])
+        var majors = filtered.SelectMany(x => x.Project.Majors ?? [])
             .GroupBy(m => new { m.Id, m.Code, m.Name }).OrderBy(g => g.Key.Code)
             .Select(g => new DashboardMajorSummaryDto(g.Key.Id, g.Key.Code, g.Key.Name,
                 g.Select(m => m.ProjectId).Distinct().LongCount())).ToArray();
-        var supervisors = facts.Projects.GroupBy(p => p.Supervisor)
+        var supervisors = allAnalyzed.Select(x => x.Project).GroupBy(p => p.Supervisor)
             .OrderBy(g => g.Key?.Name ?? "")
             .Select(g => new DashboardSupervisorSummaryDto(g.Key?.UserId, g.Key?.Name, g.LongCount(),
                 g.Sum(x => x.Facts.Tasks.Count(t => t.DueAt < now.UtcDateTime && t.Status is "TODO" or "IN_PROGRESS" or "BLOCKED" or "IN_REVIEW")),
                 g.Sum(x => x.PendingProgressReviews))).ToArray();
-        var page = analyzed
+        var page = filtered
             .OrderByDescending(x => x.Project.CreatedAt)
             .ThenByDescending(x => x.Project.Id)
             .Skip((filter.Page - 1) * filter.PageSize).Take(filter.PageSize)
             .Select(x => PortfolioProject(x.Project, x.Analysis, now.UtcDateTime, ct)).ToArray();
         return new PortfolioDashboardDto(now, facts.DepartmentId,
-            new(facts.Projects.Count, states, majors, supervisors, risks),
-            new(page, filter.Page, filter.PageSize, facts.Projects.Count));
+            new(filtered.Length, states, majors, supervisors, risks),
+            new(page, filter.Page, filter.PageSize, filtered.Length));
     }
 }
 
@@ -213,7 +250,7 @@ public sealed class GetStudentDashboardQueryHandler(IDashboardRepository reposit
                 }
             }
             return new StudentDashboardDto(now, context, actions,
-                facts.Project is null ? null : DashboardMapping.Project(facts.Project, analysis, now.UtcDateTime, token),
+                facts.Project is null ? null : DashboardMapping.StudentProject(facts.Project, analysis, now.UtcDateTime, token),
                 facts.UnreadNotifications, facts.AssignedOpenTasks, facts.AssignedOverdueTasks,
                 facts.TaskDeadlines, facts.MilestoneDeadlines,
                 contribution?.Members.SingleOrDefault(m => m.UserId == actor), contribution?.DataStatus ?? "UNAVAILABLE");
@@ -252,11 +289,11 @@ public sealed class GetDepartmentDashboardQueryHandler(IDashboardRepository repo
         {
             await repository.RequireRoleAsync(actor, AppRoles.DepartmentStaff, token);
             var now = clock.GetUtcNow();
-            var facts = await repository.GetPortfolioAsync(actor, false,
-                new(request.SemesterId, null, request.MajorId, request.Status, request.Search?.Trim(), request.Page, request.PageSize),
-                now.UtcDateTime, token);
-            return DashboardMapping.Portfolio(facts, analysis, now, new(request.SemesterId, null, request.MajorId,
-                request.Status, request.Search?.Trim(), request.Page, request.PageSize), token);
+            var filter = new DashboardPortfolioFilter(request.SemesterId, null, request.MajorId,
+                request.Status, request.Search?.Trim(), request.Page, request.PageSize,
+                request.RiskLevel?.Trim(), request.SupervisorId);
+            var facts = await repository.GetPortfolioAsync(actor, false, filter, now.UtcDateTime, token);
+            return DashboardMapping.Portfolio(facts, analysis, now, filter, token);
         }, ct);
     }
 }
@@ -314,12 +351,15 @@ public sealed class ExportPortfolioDashboardQueryHandler(IDashboardRepository re
             if (format is not ("csv" or "xlsx" or "pdf"))
                 throw new DomainException("Export format must be csv, xlsx or pdf.");
             var filter = new DashboardPortfolioFilter(request.SemesterId, null,
-                request.MajorId, request.Status, request.Search?.Trim(), 1, 10000);
+                request.MajorId, request.Status, request.Search?.Trim(), 1, 10000,
+                request.RiskLevel?.Trim(), request.SupervisorId);
             var now = clock.GetUtcNow();
             var facts = await repository.GetPortfolioAsync(actor, false, filter, now.UtcDateTime, token);
             if (facts.Projects.Count > 10000)
                 throw new DomainException("The export exceeds the bounded 10000-row limit.");
-            var analyzed = facts.Projects.Select(p => (Project: p, Analysis: DashboardMapping.AnalyzeWithHealthPulse(p, analysis, now.UtcDateTime, token))).ToArray();
+            var analyzed = DashboardMapping.FilterAnalyzed(
+                facts.Projects.Select(p => (Project: p, Analysis: DashboardMapping.AnalyzeWithHealthPulse(p, analysis, now.UtcDateTime, token))).ToArray(),
+                filter);
             var (content, extension, contentType) = format switch
             {
                 "xlsx" => (DashboardSpreadsheetWriter.Write(analyzed, now.UtcDateTime), "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
@@ -330,9 +370,10 @@ public sealed class ExportPortfolioDashboardQueryHandler(IDashboardRepository re
                 new Dictionary<string, object?>
                 {
                     ["role"] = AppRoles.DepartmentStaff,
-                    ["format"] = format, ["rowCount"] = facts.Projects.Count, ["result"] = "SUCCEEDED",
+                    ["format"] = format, ["rowCount"] = analyzed.Length, ["result"] = "SUCCEEDED",
                     ["semesterId"] = filter.SemesterId, ["departmentId"] = facts.DepartmentId,
-                    ["majorId"] = filter.MajorId, ["status"] = filter.Status, ["search"] = filter.Search
+                    ["majorId"] = filter.MajorId, ["status"] = filter.Status, ["search"] = filter.Search,
+                    ["riskLevel"] = filter.RiskLevel, ["supervisorId"] = filter.SupervisorId
                 }), token);
             return new DashboardCsvExport(content, $"dashboard-department-{now:yyyyMMddHHmmss}.{extension}", contentType);
         }, ct);

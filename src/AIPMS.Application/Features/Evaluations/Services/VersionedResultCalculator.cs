@@ -149,20 +149,23 @@ public static class VersionedResultCalculator
         var floor = EffectiveFailingFloor(policy);
         if (floor.HasValue)
         {
+            var decimals = policy?.DecimalPlaces ?? 2;
+            var rounding = policy?.RoundingMode == "TO_EVEN" ? MidpointRounding.ToEven : MidpointRounding.AwayFromZero;
             var weighted = components.Where(c => c.WeightPercent > 0 && c.Score.HasValue).ToArray();
             if (policy?.Formula == "POL_INTER_40_40_20")
             {
-                foreach (var group in weighted.GroupBy(c => c.Scope))
+                // E2E-43 (N6): Group by (Scope, MajorId) so a failing score in one major cannot be masked by averaging with another major.
+                foreach (var group in weighted.GroupBy(c => (c.Scope, c.MajorId)))
                 {
                     var groupWeight = group.Sum(c => c.WeightPercent);
                     var groupScore = group.Sum(c => c.Score!.Value * c.WeightPercent) / groupWeight;
-                    if (decimal.Round(groupScore, 2, MidpointRounding.AwayFromZero) < floor.Value)
+                    if (decimal.Round(groupScore, decimals, rounding) < floor.Value)
                         return ("FAILED", "FAILED_COMPONENT_FLOOR");
                 }
             }
             else
             {
-                if (weighted.Any(c => decimal.Round(c.Score!.Value, 2, MidpointRounding.AwayFromZero) < floor.Value))
+                if (weighted.Any(c => decimal.Round(c.Score!.Value, decimals, rounding) < floor.Value))
                     return ("FAILED", "FAILED_COMPONENT_FLOOR");
             }
         }

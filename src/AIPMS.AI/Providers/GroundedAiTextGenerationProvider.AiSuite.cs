@@ -422,7 +422,7 @@ public sealed partial class GroundedAiTextGenerationProvider
                 });
             }
         }
-        else
+        else if (isInterdisciplinary || techMembers.Count > 0 || mktMembers.Count == 0)
         {
             coverage.Add(new
             {
@@ -433,7 +433,7 @@ public sealed partial class GroundedAiTextGenerationProvider
             });
         }
 
-        if (isInterdisciplinary || mktMembers.Count > 0)
+        if (isInterdisciplinary)
         {
             coverage.Add(new
             {
@@ -452,6 +452,24 @@ public sealed partial class GroundedAiTextGenerationProvider
                 note = "Cần chỉ định đầu mối đồng bộ dữ liệu, tracking và nghiệm thu hạng mục INT-01 xuyên suốt G1–G3."
             });
         }
+        else if (mktMembers.Count > 0)
+        {
+            // E2E-54: MKT_ONLY single-major track must NOT request IT×MKT integration deliverable INT-01.
+            coverage.Add(new
+            {
+                skillOrRole = "Chiến lược Marketing, Go-to-Market & đo lường không trả phí (POL-04)",
+                status = "COVERED",
+                coveredByMembers = mktMembers.Select(x => x.FullName).ToArray(),
+                note = $"Phụ trách nghiên cứu thị trường, phễu nội dung và đo lường organic/pilot ({mktMembers.Count} thành viên)."
+            });
+            coverage.Add(new
+            {
+                skillOrRole = "Kiểm chứng thực nghiệm & Phân tích dữ liệu khách hàng (MKT)",
+                status = mktMembers.Count >= 3 ? "WEAK" : "MISSING",
+                coveredByMembers = mktMembers.Take(1).Select(x => x.FullName).ToArray(),
+                note = "Cần phân công rõ đầu mối thu thập khảo sát, dữ liệu pilot và ranh giới đo lường theo POL-04."
+            });
+        }
         else
         {
             coverage.Add(new
@@ -467,7 +485,9 @@ public sealed partial class GroundedAiTextGenerationProvider
         {
             var suggestedRole = IsMarketingMajor(m.MajorName)
                 ? (m.Role == "Trưởng nhóm" ? "Trưởng nhóm & Phụ trách Marketing / GTM (POL-04)" : "Phụ trách Chiến lược Marketing & Phân tích người dùng")
-                : (m.Role == "Trưởng nhóm" ? "Trưởng nhóm & Kiến trúc hệ thống / Tích hợp INT-01" : "Kỹ sư phát triển sản phẩm & Kiểm thử");
+                : (m.Role == "Trưởng nhóm"
+                    ? (isInterdisciplinary ? "Trưởng nhóm & Kiến trúc hệ thống / Tích hợp INT-01" : "Trưởng nhóm & Kiến trúc hệ thống")
+                    : "Kỹ sư phát triển sản phẩm & Kiểm thử");
             var strengths = IsMarketingMajor(m.MajorName)
                 ? new[] { $"Chuyên ngành {m.MajorName}", "Phân tích thị trường & đo lường organic" }
                 : new[] { $"Chuyên ngành {m.MajorName}", "Thiết kế kỹ thuật & xây dựng hệ thống" };

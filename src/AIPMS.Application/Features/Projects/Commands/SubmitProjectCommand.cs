@@ -100,7 +100,9 @@ public sealed class SubmitProjectCommandHandler(
         var currentUtc = timeProvider.GetUtcNow().UtcDateTime;
         if (!await repository.IsSemesterRegistrationOpenAsync(semesterId.Value, currentUtc, cancellationToken))
         {
-            throw new ConflictException("The project registration period is currently closed or the deadline has passed.");
+            throw new ConflictException(
+                "The project registration period is currently closed or the deadline has passed.",
+                WorkflowErrorCodes.RegistrationWindowClosed);
         }
 
         // BR-58: Re-validate topic selection if proposal source is PUBLISHED_TOPIC

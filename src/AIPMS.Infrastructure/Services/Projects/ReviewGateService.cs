@@ -806,7 +806,9 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("ReviewGateAssignment", assignmentId);
         RequireActiveAssignment(row);
         await RequireReviewerCanAct(row, token);
-        if (row.GateInstance.Status != "IN_REVIEW")
+        if (row.GateInstance.Status is "PASSED" or "FAILED")
+            throw new ConflictException("Cổng thẩm định đã kết thúc và bị khóa bất biến.", WorkflowErrorCodes.GateImmutableLocked);
+        if (row.GateInstance.Status is "LOCKED" or "PLANNED")
             throw new ConflictException("Nhóm sinh viên chưa bấm Gửi hồ sơ thẩm định để đóng băng gói hồ sơ (trạng thái cổng phải là Đang thẩm định / IN_REVIEW).", WorkflowErrorCodes.GateNotInReview);
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         var requirementId = ParseId(input.RequirementId, "requirementId");
@@ -871,15 +873,17 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         if (coveringIds.Length == 0) return;
 
         var verifications = await db.GateEvidenceVerifications.AsNoTracking()
-            .Where(v => coveringIds.Contains(v.AssignmentId)
-                && (v.EvidenceId == evidence.Id
-                    || (latestPackageId.HasValue && v.PackageId == latestPackageId.Value && v.RequirementId == requirement.Id)))
+            .Where(v => coveringIds.Contains(v.AssignmentId) && v.EvidenceId == evidence.Id)
             .OrderByDescending(v => v.Id)
             .ToArrayAsync(ct);
 
         var latestByAssignment = verifications
             .GroupBy(v => v.AssignmentId)
             .ToDictionary(g => g.Key, g => g.First());
+
+        var isInterdisciplinary = await db.ProjectMajors.AsNoTracking()
+            .CountAsync(pm => pm.ProjectId == gate.ProjectId, ct) > 1;
+        var minRequired = (requirement.Scope is "COMMON" or "INTEGRATION" && isInterdisciplinary) ? 2 : 1;
 
         var reviewerIds = latestByAssignment.Values.Select(v => v.ReviewerId).Distinct().ToArray();
         var reviewerNames = reviewerIds.Length == 0
@@ -891,7 +895,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             requirement.VerificationStatus = "REJECTED";
             evidence.Status = "REJECTED";
         }
-        else if (coveringIds.All(id => latestByAssignment.TryGetValue(id, out var v) && v.Decision == "ACCEPTED"))
+        else if (coveringIds.Length >= minRequired
+            && coveringIds.All(id => latestByAssignment.TryGetValue(id, out var v) && v.Decision == "ACCEPTED"))
         {
             requirement.VerificationStatus = "ACCEPTED";
             evidence.Status = "ACCEPTED";
@@ -912,6 +917,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             var joined = string.Join(" | ", notes);
             requirement.ReviewerFeedback = joined.Length <= 2000 ? joined : joined[..2000];
         }
+        else
+        {
+            requirement.ReviewerFeedback = null;
+        }
         await db.SaveChangesAsync(ct);
     }
 
@@ -921,20 +930,23 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("ReviewGateAssignment", assignmentId);
         RequireActiveAssignment(row);
         await RequireReviewerCanAct(row, token);
-        if (row.GateInstance.Status != "IN_REVIEW")
+        if (row.GateInstance.Status is "PASSED" or "FAILED")
+            throw new ConflictException("Cổng thẩm định đã kết thúc và bị khóa bất biến.", WorkflowErrorCodes.GateImmutableLocked);
+        if (row.GateInstance.Status is "LOCKED" or "PLANNED")
             throw new ConflictException("Nhóm sinh viên chưa bấm Gửi hồ sơ thẩm định để đóng băng gói hồ sơ (trạng thái cổng phải là Đang thẩm định / IN_REVIEW).", WorkflowErrorCodes.GateNotInReview);
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         if (input.Decision is not ("PASSED" or "REVISION_REQUIRED") || string.IsNullOrWhiteSpace(input.Notes)) throw new ValidationException(new Dictionary<string, string[]> { ["decision"] = ["A decision and notes are required."] });
         var latestPkg = await db.Set<ReviewGatePackage>().AsNoTracking()
+            .Include(p => p.Items)
             .Where(p => p.GateInstanceId == row.GateInstanceId)
             .OrderByDescending(p => p.RoundNumber)
-            .Select(p => new { p.Id, p.RoundNumber })
             .FirstOrDefaultAsync(token);
         var latestPkgId = latestPkg?.Id;
         if (input.PackageId.HasValue && latestPkgId != input.PackageId.Value)
             throw new ConflictException("The review package snapshot is stale.", WorkflowErrorCodes.StaleEvidenceVersion);
 
-        // TK-W2-06: Per-assignment verification check covering only this reviewer's mandatory requirements.
+        // TK-W2-06 + STG-01: Per-assignment verification check covering only this reviewer's mandatory requirements,
+        // matched consistently by pinned/latest EvidenceId so unchanged ACCEPTED evidence carries over to Round 2+.
         if (input.Decision == "PASSED")
         {
             var coveredMandatory = row.GateInstance.Requirements
@@ -943,16 +955,22 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             if (coveredMandatory.Length > 0)
             {
                 var myVerifications = await db.GateEvidenceVerifications.AsNoTracking()
-                    .Where(v => v.AssignmentId == row.Id
-                        && (latestPkgId == null || v.PackageId == latestPkgId))
+                    .Where(v => v.AssignmentId == row.Id)
                     .OrderByDescending(v => v.Id)
                     .ToArrayAsync(token);
 
+                var pinnedByReq = latestPkg?.Items.ToDictionary(i => i.RequirementId, i => i.EvidenceId)
+                    ?? new Dictionary<long, long>();
+
                 var unaccepted = coveredMandatory.Any(req =>
                 {
-                    var latestEvId = req.LatestEvidenceId ?? req.Evidence.OrderByDescending(e => e.Version).FirstOrDefault()?.Id;
+                    long? latestEvId = pinnedByReq.TryGetValue(req.Id, out var pinnedEvId)
+                        ? pinnedEvId
+                        : (req.LatestEvidenceId ?? req.Evidence.OrderByDescending(e => e.Version).FirstOrDefault()?.Id);
                     if (!latestEvId.HasValue && req.VerificationStatus == "ACCEPTED") return false;
-                    var latestVer = myVerifications.FirstOrDefault(v => v.RequirementId == req.Id || (latestEvId.HasValue && v.EvidenceId == latestEvId.Value));
+                    var latestVer = latestEvId.HasValue
+                        ? myVerifications.FirstOrDefault(v => v.EvidenceId == latestEvId.Value)
+                        : myVerifications.FirstOrDefault(v => v.RequirementId == req.Id);
                     return latestVer is null || latestVer.Decision != "ACCEPTED";
                 });
                 if (unaccepted)
@@ -970,13 +988,36 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var hasScopeVeto = latestPkg is not null && await db.Set<ProjectGateRoundScopeDecision>().AsNoTracking()
             .AnyAsync(d => d.GateInstanceId == row.GateInstanceId && d.RoundNumber == latestPkg.RoundNumber && d.Decision == "REVISION_REQUIRED", token);
 
+        // NEW-03: For G1-G3 require >= 2 distinct reviewers, and for interdisciplinary projects ensure coverage across participating departments.
+        var panelMeetsCoverage = row.GateInstance.Sequence is < 1 or > 3 || panel.Length >= 2;
+        if (panelMeetsCoverage && row.GateInstance.Sequence is >= 1 and <= 3)
+        {
+            var projectScope = await ProjectAcademicScopeReader.ReadAsync(db, row.GateInstance.ProjectId, token, requireFrozenScope: false);
+            if (projectScope.DepartmentIds.Count >= 2)
+            {
+                var panelDeptIds = await db.Users.AsNoTracking()
+                    .Where(u => panel.Contains(u.Id) && u.DepartmentId.HasValue)
+                    .Select(u => u.DepartmentId!.Value)
+                    .Distinct()
+                    .ToArrayAsync(token);
+                var coveredProjectDepts = panelDeptIds.Intersect(projectScope.DepartmentIds).Count();
+                if (coveredProjectDepts < 2)
+                {
+                    var distinctAssignedMajors = activeAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).Distinct().Count();
+                    panelMeetsCoverage = distinctAssignedMajors >= 2;
+                }
+            }
+        }
+
         var gatePassed = input.Decision == "PASSED"
             && !hasScopeVeto
-            && (row.GateInstance.Sequence is < 1 or > 3 || panel.Length == 2)
+            && panelMeetsCoverage
             && activeAssignments.All(x => x.Id == row.Id || x.LatestDecision == "PASSED");
         var previousGateStatus = row.GateInstance.Status;
         ResetOverride(row.GateInstance);
-        row.GateInstance.Status = input.Decision == "REVISION_REQUIRED" || hasScopeVeto ? "REVISION_REQUIRED" : gatePassed ? "PASSED" : "IN_REVIEW";
+        row.GateInstance.Status = input.Decision == "REVISION_REQUIRED" || hasScopeVeto || activeAssignments.Any(x => x.Id != row.Id && x.LatestDecision == "REVISION_REQUIRED")
+            ? "REVISION_REQUIRED"
+            : gatePassed ? "PASSED" : "IN_REVIEW";
         row.GateInstance.ReviewEligibility = row.GateInstance.Status == "REVISION_REQUIRED" ? "BLOCKED" : "READY";
         await db.SaveChangesAsync(token);
         await NotifyGateChanged(row.GateInstance.ProjectId, row.GateInstance.Id, row.GateInstance.Code, $"Quyết định kiểm duyệt cổng {row.GateInstance.Code}: {GateStatusLabel(input.Decision)}.", token, enqueueEmail: true, includeDepartmentStaff: true);
@@ -1000,12 +1041,18 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         if (!long.TryParse(input.ProjectId, out var projectId) || projectId <= 0 || input.ReviewerId <= 0 || string.IsNullOrWhiteSpace(input.GateCode))
             throw new ValidationException(new Dictionary<string, string[]> { ["assignment"] = ["Project, gate and reviewer are required."] });
         await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
+        var projectStatus = await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Status).SingleOrDefaultAsync(token)
+            ?? throw new NotFoundException("Project", projectId);
+        if (projectStatus != "ACTIVE")
+            throw new ConflictException("Review gate reviewers can only be assigned while the project is ACTIVE (D18).", WorkflowErrorCodes.ProjectNotActive);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, token, true);
         await RequireProjectRead(projectId, scope, token);
         var gate = await db.ProjectGateInstances.Include(x => x.Requirements).ThenInclude(x => x.Evidence).SingleOrDefaultAsync(x => x.ProjectId == projectId && x.Code == input.GateCode, token)
             ?? throw new NotFoundException("ProjectGate", 0);
         if (gate.Status == "LOCKED")
             throw new ConflictException("Cổng thẩm định chưa mở do cổng trước chưa đạt, chưa thể phân công phản biện.", WorkflowErrorCodes.GateNotInReview);
+        if (gate.Status is "PASSED" or "FAILED")
+            throw new ConflictException("Cổng thẩm định đã kết thúc và bị khóa, không thể phân công thêm phản biện.", WorkflowErrorCodes.GateImmutableLocked);
         if (input.Scope is not ("COMMON" or "MAJOR_SPECIFIC" or "INDIVIDUAL")) throw new ValidationException(new Dictionary<string, string[]> { ["scope"] = ["Unsupported review scope."] });
         if (input.Scope == "MAJOR_SPECIFIC" && (!input.MajorId.HasValue || !scope.MajorIds.Contains(input.MajorId.Value))) throw new ValidationException(new Dictionary<string, string[]> { ["majorId"] = ["Major is outside the frozen project scope."] });
         if (input.Scope == "INDIVIDUAL" && (!input.StudentId.HasValue || !await db.TeamMembers.AnyAsync(m => m.Team.Project != null && m.Team.Project.Id == projectId && m.UserId == input.StudentId && m.LeftAt == null, token)))
@@ -1100,6 +1147,14 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, row.GateInstance.ProjectId, token, true);
         await RequireProjectRead(row.GateInstance.ProjectId, scope, token);
+        var normalizedRevokeScope = row.Scope == "COMMON" ? "COMMON" : row.Scope == "MAJOR_SPECIFIC"
+            ? row.MajorId?.ToString() ?? row.Scope
+            : (row.StudentId.HasValue ? (await db.Users.AsNoTracking().Where(x => x.Id == row.StudentId.Value).Select(x => x.MajorId).SingleOrDefaultAsync(token))?.ToString() ?? row.Scope : row.Scope);
+        await RequireScopeMutationAuthority(scope, normalizedRevokeScope, token);
+        if (row.SessionRole is "CHAIR" or "SECRETARY" && !await db.Users.AsNoTracking().AnyAsync(u =>
+            u.Id == Actor && u.Status == "ACTIVE" && u.DepartmentId == scope.LeadDepartmentId
+            && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token))
+            throw new ForbiddenException("Only lead department staff can revoke a gate session chair or secretary.", WorkflowErrorCodes.ScopeAccessDenied);
         row.Status = "REVOKED"; row.RevokedAt = Now; row.RevokedBy = Actor; row.RevocationReason = input.Reason.Trim(); row.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(token);
         var project = await db.Projects.AsNoTracking().SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
@@ -1514,7 +1569,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var orderedDefs = template.Gates.OrderBy(x => x.Sequence).ToArray();
         var created = orderedDefs.Select((g, idx) =>
         {
-            var openImmediately = idx == 0 || !g.BlockNextGate;
+            var openImmediately = idx == 0 || !orderedDefs[idx - 1].BlockNextGate;
             return new ProjectGateInstance
             {
                 ProjectId = project.Id, TemplateId = template.Id, TemplateVersion = template.Version, Code = g.Code, Sequence = g.Sequence,
@@ -1881,13 +1936,16 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             long? latestPkgId = gate is not null && latestPackageByGate.TryGetValue(gate.Id, out var pid) ? pid : null;
             var latestEvId = latestEvidenceIdByReq.GetValueOrDefault(reqId);
 
-            // Prefer verifications on the active evidence/package; if none match (e.g. legacy seeded rows), fall back to all non-revoked rows.
+            // STG-01: Match strictly by latestEvidenceId when present so a newly uploaded draft v2
+            // never inherits a stale REJECTED badge from v1, while unchanged ACCEPTED v1 carries into Round 2.
             var nonRevoked = activeAssignmentIds.Count > 0
                 ? grp.Where(v => activeAssignmentIds.Contains(v.AssignmentId)).ToArray()
                 : grp.ToArray();
-            var scoped = nonRevoked.Where(v =>
-                (latestEvId.HasValue && v.EvidenceId == latestEvId.Value)
-                || (latestPkgId.HasValue && v.PackageId == latestPkgId.Value)).ToArray();
+            var scoped = latestEvId.HasValue
+                ? nonRevoked.Where(v => v.EvidenceId == latestEvId.Value).ToArray()
+                : (latestPkgId.HasValue
+                    ? nonRevoked.Where(v => v.PackageId == latestPkgId.Value).ToArray()
+                    : nonRevoked);
             var source = (latestEvId.HasValue || latestPkgId.HasValue) ? scoped : nonRevoked;
 
             var latestPerAssignment = source

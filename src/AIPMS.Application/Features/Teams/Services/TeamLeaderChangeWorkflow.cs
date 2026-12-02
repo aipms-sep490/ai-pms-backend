@@ -102,12 +102,16 @@ public sealed class TeamLeaderChangeWorkflow(
             await requests.LockRequestAsync(requestId, token);
             var request = await GetRequestAsync(requestId, token);
 
+            var currentContext = await requests.GetContextAsync(request.TeamId, request.NewLeaderUserId, token);
+            var effectiveMentorUserId = currentContext?.MentorUserId ?? request.MentorUserId;
+            var effectiveMentorProfileId = currentContext?.MentorProfileId ?? request.MentorProfileId;
+
             var isAssignedMentor = false;
             var isLeadDeptStaff = false;
-            if (currentUser.Roles.Contains(AppRoles.Lecturer) && request.MentorUserId.HasValue && actor.UserId == request.MentorUserId.Value)
+            if (currentUser.Roles.Contains(AppRoles.Lecturer) && effectiveMentorUserId.HasValue && actor.UserId == effectiveMentorUserId.Value)
             {
                 var mentor = await supervisorAccess.EnsureCanReadAsync(token);
-                isAssignedMentor = mentor.UserId == request.MentorUserId.Value
+                isAssignedMentor = mentor.UserId == effectiveMentorUserId.Value
                     && mentor.HasActiveAcademicScope
                     && mentor.Roles.Contains(AppRoles.Lecturer);
             }
@@ -126,7 +130,7 @@ public sealed class TeamLeaderChangeWorkflow(
                     pureAdmin ? WorkflowErrorCodes.AdminNotAcademicAuthority : null);
             }
 
-            if (isLeadDeptStaff && request.MentorProfileId.HasValue && string.IsNullOrWhiteSpace(message))
+            if (isLeadDeptStaff && effectiveMentorProfileId.HasValue && string.IsNullOrWhiteSpace(message))
             {
                 throw new ValidationException(new Dictionary<string, string[]>
                 {
@@ -141,8 +145,8 @@ public sealed class TeamLeaderChangeWorkflow(
                 throw new ConflictException("The leader-change request has already been processed.");
 
             var team = await GetTeamAsync(request.TeamId, token);
-            if (isAssignedMentor && (!request.MentorProfileId.HasValue
-                || !await requests.HasActiveMentorAsync(request.ProjectId, request.MentorProfileId.Value, token)))
+            if (isAssignedMentor && (!effectiveMentorProfileId.HasValue
+                || !await requests.HasActiveMentorAsync(request.ProjectId, effectiveMentorProfileId.Value, token)))
                 throw new ConflictException("The mentor assignment is no longer active.");
 
             if (accept)
@@ -153,11 +157,11 @@ public sealed class TeamLeaderChangeWorkflow(
                 await RequireReplacementAllowedAsync(team, member, token);
                 if (team.Members.SingleOrDefault(m => m.IsLeader)?.UserId != request.CurrentLeaderUserId)
                     throw new ConflictException("The current team leader changed while this request was pending.");
-                var context = await requests.GetContextAsync(team.Id, request.NewLeaderUserId, token);
+                var context = currentContext ?? await requests.GetContextAsync(team.Id, request.NewLeaderUserId, token);
                 if (context?.ProjectId != request.ProjectId || context.ProjectStatus is "COMPLETED" or "ARCHIVED")
                     throw new ConflictException("The project state no longer allows changing the team leader.");
-                if (isAssignedMentor && (context.MentorProfileId != request.MentorProfileId
-                    || context.MentorUserId != request.MentorUserId
+                if (isAssignedMentor && (context.MentorProfileId != effectiveMentorProfileId
+                    || context.MentorUserId != effectiveMentorUserId
                     || !request.MentorProfileId.HasValue
                     || !await requests.HasActiveMentorAsync(request.ProjectId, request.MentorProfileId.Value, token)))
                     throw new ConflictException("The mentor assignment is no longer active.");

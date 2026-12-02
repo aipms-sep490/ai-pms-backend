@@ -84,7 +84,11 @@ internal sealed class TopicRepository(AipmsDbContext db) : ITopicRepository
 
     public async Task<PagedResult<TopicDto>> ListAsync(TopicActor actor, TopicFilter filter, CancellationToken ct)
     {
-        var query = Visible(db.Set<ProjectTopic>().AsNoTracking(), actor).Where(t => t.Status == filter.Status);
+        var query = Visible(db.Set<ProjectTopic>().AsNoTracking(), actor);
+        if (!string.IsNullOrWhiteSpace(filter.Status))
+            query = query.Where(t => t.Status == filter.Status.Trim());
+        else if (actor.IsStudent && !actor.IsStaff && !actor.IsLecturer && !actor.IsAdmin)
+            query = query.Where(t => t.Status == "PUBLISHED");
         if (filter.AcademicSemesterId.HasValue) query = query.Where(t => t.Period.AcademicSemesterId == filter.AcademicSemesterId);
         if (filter.ProjectPeriodId.HasValue) query = query.Where(t => t.ProjectPeriodId == filter.ProjectPeriodId);
         if (filter.DepartmentId.HasValue) query = query.Where(t => t.Requirements.Any(r => r.DepartmentId == filter.DepartmentId));

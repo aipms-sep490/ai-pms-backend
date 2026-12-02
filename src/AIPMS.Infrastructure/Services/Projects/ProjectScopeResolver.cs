@@ -35,16 +35,33 @@ internal sealed class ProjectScopeResolver(AipmsDbContext db) : IProjectScopeRes
 
         if (actor.Roles.Contains(AppRoles.DepartmentStaff, StringComparer.Ordinal) && actor.DepartmentId is long deptId)
         {
-            if (projectScope.LeadDepartmentId == deptId || projectScope.DepartmentIds.Contains(deptId))
+            if (projectScope.LeadDepartmentId == deptId)
                 return new ProjectActorScope(true, false, false, projectScope.MajorIds, true);
+            if (projectScope.DepartmentIds.Contains(deptId))
+            {
+                // E2E-50: Participating (co-dept) staff only sees majors within their own department + COMMON/INTEGRATION.
+                var deptMajors = await db.Majors.AsNoTracking()
+                    .Where(m => projectScope.MajorIds.Contains(m.Id) && m.DepartmentId == deptId)
+                    .Select(m => m.Id)
+                    .ToArrayAsync(ct);
+                return new ProjectActorScope(false, false, false, deptMajors, true);
+            }
         }
 
         if (actor.Roles.Contains(AppRoles.Student, StringComparer.Ordinal))
         {
-            var isMember = await db.Projects.AsNoTracking()
-                .AnyAsync(p => p.Id == projectId && p.Team.TeamMembers.Any(m => m.UserId == userId && m.LeftAt == null), ct);
-            if (isMember)
-                return new ProjectActorScope(true, false, false, projectScope.MajorIds, true);
+            var membership = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .SelectMany(p => p.Team.TeamMembers.Where(m => m.UserId == userId && m.LeftAt == null)
+                    .Select(m => new { m.IsLeader, m.User.MajorId }))
+                .SingleOrDefaultAsync(ct);
+            if (membership is not null)
+            {
+                // E2E-50: Leaders or single-major students get full project access; regular interdisciplinary members are scoped to their own major.
+                if (membership.IsLeader || projectScope.MajorIds.Count <= 1 || !membership.MajorId.HasValue)
+                    return new ProjectActorScope(true, false, false, projectScope.MajorIds, true);
+                return new ProjectActorScope(false, false, false, [membership.MajorId.Value], true);
+            }
         }
 
         if (actor.Roles.Contains(AppRoles.Lecturer, StringComparer.Ordinal))

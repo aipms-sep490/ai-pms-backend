@@ -252,21 +252,38 @@ internal sealed partial class AiSuiteService
             .Where(e => e.ProjectId == projectId && (e.Status == "SUBMITTED" || e.Status == "FINALIZED"))
             .ToListAsync(ct);
 
-        // Deterministic variance calculation grouped by (Stage/EvaluationType, RubricId, RubricCriterionId)
+        var evalIds = evals.Select(e => e.Id).ToArray();
+        Dictionary<long, (long? ComponentId, long? StudentId, string? Stage)> draftMeta = evalIds.Length == 0
+            ? new Dictionary<long, (long? ComponentId, long? StudentId, string? Stage)>()
+            : (await (from ds in db.Set<EvaluationDraftState>().AsNoTracking()
+                      join a in db.Set<EvaluationAssignment>().AsNoTracking() on ds.AssignmentId equals a.Id
+                      where evalIds.Contains(ds.EvaluationId)
+                      select new { ds.EvaluationId, a.ComponentId, a.StudentId, a.Stage })
+                .ToListAsync(ct))
+                .GroupBy(x => x.EvaluationId)
+                .ToDictionary(g => g.Key, g => ((long?)g.First().ComponentId, (long?)g.First().StudentId, (string?)g.First().Stage));
+
+        // Deterministic variance calculation grouped by (Stage/EvaluationType, ComponentId, StudentId, RubricId, RubricCriterionId)
         var deterministicAlerts = new List<ScoreCalibrationAlertDto>();
         var byCriterion = evals
-            .SelectMany(e => e.EvaluationDetails.Select(d => new
+            .SelectMany(e =>
             {
-                Stage = e.EvaluationType,
-                e.RubricId,
-                d.RubricCriterionId,
-                Evaluator = e.Evaluator.FullName,
-                CriterionName = d.RubricCriterion.Criterion?.Name ?? $"Tiêu chí #{d.RubricCriterionId}",
-                MaxScore = d.RubricCriterion.MaxScore ?? 10m,
-                d.Score,
-                d.Comments
-            }))
-            .GroupBy(x => (x.Stage, x.RubricId, x.RubricCriterionId));
+                var meta = draftMeta.GetValueOrDefault(e.Id);
+                return e.EvaluationDetails.Select(d => new
+                {
+                    Stage = meta.Stage ?? e.EvaluationType,
+                    meta.ComponentId,
+                    meta.StudentId,
+                    e.RubricId,
+                    d.RubricCriterionId,
+                    Evaluator = e.Evaluator.FullName,
+                    CriterionName = d.RubricCriterion.Criterion?.Name ?? $"Tiêu chí #{d.RubricCriterionId}",
+                    MaxScore = d.RubricCriterion.MaxScore ?? 10m,
+                    d.Score,
+                    d.Comments
+                });
+            })
+            .GroupBy(x => (x.Stage, x.ComponentId, x.StudentId, x.RubricId, x.RubricCriterionId));
 
         foreach (var group in byCriterion)
         {
@@ -283,10 +300,13 @@ internal sealed partial class AiSuiteService
                     spreadPct >= 30m ? "HIGH" : "MEDIUM",
                     "DISCREPANCY",
                     $"Chênh lệch điểm {Math.Round(spreadPct, 1)}% ở tiêu chí \"{criterionLabel}\" ({group.Key.Stage})",
-                    $"Điểm dao động từ {min:0.##} đến {max:0.##}/{maxScale:0.##} giữa các giám khảo ({string.Join("; ", items.Select(i => $"{i.Evaluator}: {i.Score:0.##}"))}).",
+                    $"Điểm dao động từ {min:0.##} đến {max:0.##}/{maxScale:0.##} giữa các giám khảo ({string.Join("; ", items.Select((item, i) => $"Giám khảo #{i + 1}: {item.Score:0.##}"))}).",
                     criterionLabel));
             }
         }
+
+        // E2E-52: Anonymize evaluator identities before sending grading sheets to external LLM.
+        var evaluatorAlias = evals.Select(e => e.EvaluatorId).Distinct().Select((id, idx) => (id, Alias: $"Giám khảo #{idx + 1}")).ToDictionary(x => x.id, x => x.Alias);
 
         var systemPrompt = AiSuiteIdentity + " " +
             "[AI_SUITE_CALIBRATION] Rà soát các phiếu chấm hội đồng đã nộp/chốt của đồ án để phát hiện lệch điểm bất thường, mâu thuẫn giữa điểm số và nhận xét văn bản, hoặc phiếu chấm thiếu nhận xét ở tiêu chí điểm thấp. " +
@@ -300,7 +320,7 @@ internal sealed partial class AiSuiteService
             evaluations = evals.Select(e => new
             {
                 e.Id,
-                evaluator = e.Evaluator.FullName,
+                evaluator = evaluatorAlias.GetValueOrDefault(e.EvaluatorId, "Giám khảo"),
                 e.EvaluationType,
                 e.RubricId,
                 e.Status,
