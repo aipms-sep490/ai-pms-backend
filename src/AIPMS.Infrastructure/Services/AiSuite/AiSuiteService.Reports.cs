@@ -86,19 +86,63 @@ internal sealed partial class AiSuiteService
             .Select(d => new { d.Title, d.Status })
             .ToListAsync(ct);
 
+        if (deliverables.Count == 0)
+        {
+            deliverables = await ScopedDeliverablesQuery(projectId, scope)
+                .OrderByDescending(d => d.UpdatedAt)
+                .Take(6)
+                .Select(d => new { d.Title, d.Status })
+                .ToListAsync(ct);
+        }
+
+        var reviewGates = await db.ProjectGateInstances.AsNoTracking()
+            .Where(g => g.ProjectId == projectId)
+            .OrderBy(g => g.Sequence)
+            .Select(g => new
+            {
+                g.Code,
+                g.Title,
+                g.Status,
+                g.SubmissionDueAt,
+                TotalRequirements = g.Requirements.Count,
+                AcceptedRequirements = g.Requirements.Count(r => r.VerificationStatus == "ACCEPTED"),
+                SubmittedRequirements = g.Requirements.Count(r => r.VerificationStatus == "SUBMITTED")
+            })
+            .ToListAsync(ct);
+
+        var milestones = await db.Milestones.AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .OrderBy(m => m.SortOrder)
+            .Take(8)
+            .Select(m => new { m.Title, m.Status, m.DueDate })
+            .ToListAsync(ct);
+
+        var recentMeetings = await db.Meetings.AsNoTracking()
+            .Where(m => m.ProjectId == projectId && m.Status != "CANCELLED"
+                && m.StartAt >= startUtc.AddDays(-7) && m.StartAt <= endUtc.AddDays(7))
+            .OrderByDescending(m => m.StartAt)
+            .Take(5)
+            .Select(m => new { m.Title, m.Status, m.StartAt })
+            .ToListAsync(ct);
+
         var evidence = new List<ProgressReportDraftEvidenceDto>();
         foreach (var t in completedTasks.Take(6))
             evidence.Add(new("TASK", t.Title, $"Hoàn thành ({t.MilestoneTitle}) · Phụ trách: {(t.Assignees.Length > 0 ? string.Join(", ", t.Assignees) : "Nhóm")}"));
+        foreach (var g in reviewGates.Where(g => g.Status is "PASSED" or "IN_REVIEW" or "REVISION_REQUIRED").Take(3))
+            evidence.Add(new("MILESTONE", $"Cổng {g.Code}: {g.Title}", $"Trạng thái: {g.Status} · {g.AcceptedRequirements}/{g.TotalRequirements} minh chứng đạt"));
         foreach (var m in meetingInsights.Take(3))
             evidence.Add(new("MEETING_AI", $"Biên bản AI: {m.Title}", Clip(m.Summary, 180)));
         foreach (var d in deliverables.Take(3))
             evidence.Add(new("DELIVERABLE", d.Title, $"Trạng thái: {d.Status}"));
 
         var systemPrompt = AiSuiteIdentity + " " +
-            "[AI_SUITE_REPORT_DRAFT] Tự động soạn bản nháp Báo cáo Tiến độ Đồ án cho nhóm sinh viên dựa trên Task, Deliverables và Biên bản AI cuộc họp thực tế trong kỳ. " +
+            "[AI_SUITE_REPORT_DRAFT] Tự động soạn bản nháp Báo cáo Tiến độ Đồ án chuyên nghiệp cho nhóm sinh viên dựa trên dữ liệu thực tế: Task (đã xong / đang làm / chờ kiểm tra / bị chặn / quá hạn), Review Gates (G1-G3), Milestones, Deliverables, Cuộc họp & Biên bản AI. " +
             "Trả ONLY raw JSON (không bọc code fence): " +
             "{\"summary\":string,\"completedWork\":string,\"inProgressWork\":string,\"plannedWork\":string,\"issuesAndRisks\":string}. " +
-            "Quy tắc: trình bày rõ ràng theo gạch đầu dòng tiếng Việt, nêu đúng tên task/thành viên có trong dữ liệu, không bịa đặt công việc chưa xảy ra.";
+            "Quy tắc bắt buộc: " +
+            "(1) summary: 2-3 câu súc tích bằng tiếng Việt nêu bật bức tranh tiến độ kỳ này (cổng kiểm duyệt nào đã qua/đang thẩm định, công việc trọng tâm nào hoàn thành, trọng tâm sắp tới). " +
+            "(2) completedWork, inProgressWork, plannedWork, issuesAndRisks: viết bằng gạch đầu dòng tiếng Việt rõ ràng, trích đúng tên công việc / cổng / hạng mục và người phụ trách có trong dữ liệu; KHÔNG dùng cụm '[Cần bổ sung]' hay câu máy móc kiểu 'tổ chức 0 cuộc họp'. " +
+            "(3) Nếu chưa có task bị chặn/quá hạn, nêu rõ chưa phát hiện vướng mắc lớn và nhắc điểm cần bám sát ở mốc/cổng gần nhất. Không bịa đặt công việc chưa xảy ra.";
 
         var raw = await CallAiAsync(systemPrompt, new
         {
@@ -111,6 +155,9 @@ internal sealed partial class AiSuiteService
             completedTasks,
             inProgressTasks,
             blockedOrOverdueTasks,
+            reviewGates,
+            milestones,
+            recentMeetings,
             meetingAiInsights = meetingInsights,
             deliverables
         }, ct);

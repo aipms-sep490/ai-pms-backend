@@ -612,7 +612,7 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
         // 2. Query in progress & blocked tasks (evaluated in SQL with deterministic sorting and cap)
         var inProgressTasks = await context.Tasks
             .AsNoTracking()
-            .Where(t => t.Milestone.ProjectId == projectId && t.Status == "IN_PROGRESS")
+            .Where(t => t.Milestone.ProjectId == projectId && (t.Status == "IN_PROGRESS" || t.Status == "IN_REVIEW"))
             .OrderBy(t => t.DueAt.HasValue ? 0 : 1)
             .ThenBy(t => t.DueAt)
             .ThenBy(t => t.Id)
@@ -718,17 +718,37 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
         var scheduledMeetingsCount = meetings.Count(m => m.Status == "SCHEDULED");
 
         string? summaryText = null;
-        if (completedTasksCount > 0 || completedMeetingsCount > 0 || scheduledMeetingsCount > 0)
+        var summaryParts = new List<string>();
+        if (completedTasksCount > 0 && completedMeetingsCount > 0)
         {
-            var summaryParts = new List<string>();
-            if (completedTasksCount > 0 || completedMeetingsCount > 0)
-            {
-                summaryParts.Add($"Trong kỳ báo cáo, nhóm đã hoàn thành {completedTasksCount} công việc và tổ chức {completedMeetingsCount} cuộc họp.");
-            }
-            if (scheduledMeetingsCount > 0)
-            {
-                summaryParts.Add($"Kế hoạch có {scheduledMeetingsCount} cuộc họp sắp tới.");
-            }
+            summaryParts.Add($"Trong kỳ báo cáo, nhóm đã hoàn thành {completedTasksCount} công việc và tổ chức {completedMeetingsCount} cuộc họp.");
+        }
+        else if (completedTasksCount > 0)
+        {
+            summaryParts.Add($"Trong kỳ báo cáo, nhóm đã hoàn thành {completedTasksCount} công việc.");
+        }
+        else if (completedMeetingsCount > 0)
+        {
+            summaryParts.Add($"Trong kỳ báo cáo, nhóm đã tổ chức {completedMeetingsCount} cuộc họp.");
+        }
+
+        if (inProgressTasks.Count > 0 || blockedTasks.Count > 0)
+        {
+            var activeText = inProgressTasks.Count > 0 && blockedTasks.Count > 0
+                ? $"Hiện có {inProgressTasks.Count} công việc đang triển khai và {blockedTasks.Count} công việc đang vướng mắc."
+                : inProgressTasks.Count > 0
+                    ? $"Hiện có {inProgressTasks.Count} công việc đang triển khai."
+                    : $"Hiện có {blockedTasks.Count} công việc đang vướng mắc cần tháo gỡ.";
+            summaryParts.Add(activeText);
+        }
+
+        if (scheduledMeetingsCount > 0)
+        {
+            summaryParts.Add($"Kế hoạch có {scheduledMeetingsCount} cuộc họp sắp tới.");
+        }
+
+        if (summaryParts.Count > 0)
+        {
             summaryText = string.Join(" ", summaryParts);
         }
 
