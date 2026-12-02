@@ -7,7 +7,8 @@ namespace AIPMS.Application.Features.Evaluations.Abstractions;
 public interface IEvaluationSchemeService
 {
     Task<AIPMS.Application.Common.Models.PagedResult<EligibleEvaluatorDto>> CandidatesAsync(long projectId, long periodId,
-        long componentId, string? scope, long? majorId, long? studentId, int page, int pageSize, CancellationToken ct);
+        long componentId, string? scope, long? majorId, long? studentId, int page, int pageSize, CancellationToken ct,
+        long? replacingAssignmentId = null);
     Task<EvaluationSchemeDto> SaveAsync(long? id, SaveEvaluationSchemeRequest input, CancellationToken ct);
     Task<BulkApplyEvaluationSchemeResultDto> BulkApplyByTrackAsync(BulkApplyEvaluationSchemeRequest input, CancellationToken ct);
     Task<EvaluationSchemeDto> UpdateComponentAsync(long schemeId, long componentId, UpdateSchemeComponentRequest input, CancellationToken ct);
@@ -17,6 +18,8 @@ public interface IEvaluationSchemeService
     Task<EvaluationSchemeDto> VersionAsync(long id, string token, CancellationToken ct);
     Task DeleteAsync(long id, string token, CancellationToken ct);
     Task EnsureCommitteeMemberForReplacementAsync(long projectId, long replacementEvaluatorId, string scope, long? majorId, CancellationToken ct) =>
+        Task.CompletedTask;
+    Task FinalizeReplacementMetadataAsync(long projectId, long? componentId, long replacedEvaluatorId, long replacementEvaluatorId, string scope, long? majorId, CancellationToken ct) =>
         Task.CompletedTask;
     Task<ScopedAssignmentContext> ResolveAssignmentAsync(long projectId, AssignEvaluatorRequest input, CancellationToken ct);
     Task EnsureWritableAsync(EvaluationAssignmentRecord assignment, CancellationToken ct);

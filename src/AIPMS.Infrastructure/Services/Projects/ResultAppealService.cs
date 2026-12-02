@@ -72,7 +72,9 @@ internal sealed partial class ResultAppealService(AipmsDbContext db, IEvaluation
     }
 
     private static bool DepartmentAccess(ResultAppealRequest r, Access access) => access.Staff
-        && (access.Lead || r.Scope != "COMMON" && r.ResponsibleDepartmentId == access.Actor.DepartmentId);
+        && (access.Lead
+            || r.ResponsibleDepartmentId == access.Actor.DepartmentId
+            || (access.Actor.DepartmentId.HasValue && access.Project.DepartmentIds.Contains(access.Actor.DepartmentId.Value)));
 
     private async Task Reviewer(ResultAppealRequest row, long reviewerId, CancellationToken ct)
     {
@@ -301,7 +303,8 @@ internal sealed partial class ResultAppealService(AipmsDbContext db, IEvaluation
         Page(page, pageSize); var access = await Scope(projectId, ct);
         if (!access.Student && !access.Staff && !access.Actor.IsLecturer) throw new ForbiddenException();
         var query = db.Set<ResultAppealRequest>().AsNoTracking().Where(r => r.ProjectId == projectId
-            && (access.Lead || access.Staff && r.Scope != "COMMON" && r.ResponsibleDepartmentId == access.Actor.DepartmentId
+            && (access.Lead
+                || (access.Staff && (r.ResponsibleDepartmentId == access.Actor.DepartmentId || access.Project.DepartmentIds.Contains(access.Actor.DepartmentId ?? 0)))
                 || access.Student && r.RequestedBy == Actor && r.Source == "STUDENT_APPEAL"
                 || access.ActivePrimarySupervisor && r.AppealKind == "PROCESS_20_ERRATA"
                 || r.ReviewerId == Actor && !access.Primary && (access.Actor.IsLecturer || access.Actor.IsStaff)
@@ -312,6 +315,39 @@ internal sealed partial class ResultAppealService(AipmsDbContext db, IEvaluation
         foreach (var row in rows) await Read(row, access, ct);
         var result = await DtosAsync(rows, access, ct);
         return new(result, page, pageSize, await query.CountAsync(ct));
+    }
+
+    public async Task<PagedResult<CorrectionRequestDto>> ListMyAppeals(int page, int pageSize, CancellationToken ct)
+    {
+        Page(page, pageSize);
+        if (!settings.Value.Enabled) return new([], page, pageSize, 0);
+        var actorId = Actor;
+        var primaryProjectIds = await db.SupervisorAssignments.AsNoTracking()
+            .Where(a => a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY" && a.SupervisorProfile.UserId == actorId)
+            .Select(a => a.ProjectId)
+            .Distinct()
+            .ToArrayAsync(ct);
+
+        var query = db.Set<ResultAppealRequest>().AsNoTracking()
+            .Where(r => r.ReviewerId == actorId
+                || (r.AppealKind == "PROCESS_20_ERRATA" && primaryProjectIds.Contains(r.ProjectId)));
+        var total = await query.CountAsync(ct);
+        var rows = await query.Include(r => r.Files)
+            .OrderByDescending(r => r.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToArrayAsync(ct);
+
+        var dtos = new List<CorrectionRequestDto>(rows.Length);
+        foreach (var group in rows.GroupBy(r => r.ProjectId))
+        {
+            effective = null;
+            var access = await Scope(group.Key, ct);
+            await LoadReviewers(group.Key, group.Where(r => r.ReviewerId.HasValue).Select(r => r.ReviewerId!.Value), ct);
+            await LoadWindows(group.Where(r => r.WindowId.HasValue).Select(r => r.WindowId!.Value), ct);
+            dtos.AddRange(await DtosAsync(group.ToArray(), access, ct));
+        }
+        return new(dtos.OrderByDescending(d => d.Id).ToArray(), page, pageSize, total);
     }
 
     private async Task LoadWindows(IEnumerable<long> ids, CancellationToken ct)

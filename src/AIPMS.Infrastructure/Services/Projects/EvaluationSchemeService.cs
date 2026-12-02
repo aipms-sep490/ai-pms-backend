@@ -26,7 +26,8 @@ internal sealed partial class EvaluationSchemeService(AipmsDbContext db, IEvalua
     IAuditTrail audit, IPublisher publisher, TimeProvider clock, ColdSubmissionService cold) : IEvaluationSchemeService
 {
     public async Task<AIPMS.Application.Common.Models.PagedResult<EligibleEvaluatorDto>> CandidatesAsync(long projectId, long periodId,
-        long componentId, string? scope, long? majorId, long? studentId, int page, int pageSize, CancellationToken ct)
+        long componentId, string? scope, long? majorId, long? studentId, int page, int pageSize, CancellationToken ct,
+        long? replacingAssignmentId = null)
     {
         await Manage(projectId, ct);
         var component = await db.Set<EvaluationSchemeComponent>().SingleOrDefaultAsync(c => c.Id == componentId, ct)
@@ -56,17 +57,18 @@ internal sealed partial class EvaluationSchemeService(AipmsDbContext db, IEvalua
             throw new ConflictException("Confirm the defense committee before assigning evaluators.", "DEFENSE_COMMITTEE_REQUIRED");
         var department = await db.Rubrics.Where(r => r.Id == rubricId).Select(r => r.DepartmentId!.Value).SingleAsync(ct);
         var slots = db.Set<EvaluationAssignment>().Where(a => a.ComponentId == componentId && a.StudentId == studentId && a.Status == "ACTIVE");
-        if (await slots.CountAsync(ct) >= component.RequiredEvaluators) return new([], page, pageSize, 0);
+        var effectiveSlots = replacingAssignmentId.HasValue ? slots.Where(a => a.Id != replacingAssignmentId.Value) : slots;
+        if (await effectiveSlots.CountAsync(ct) >= component.RequiredEvaluators) return new([], page, pageSize, 0);
         var allowedDeptIds = component.Scope == "COMMON" ? project.DepartmentIds.ToArray() : new[] { department };
         var query = db.Users.AsNoTracking().Where(u => u.Status == "ACTIVE" && u.DepartmentId != null && allowedDeptIds.Contains(u.DepartmentId.Value)
             && u.Department != null && u.Department.IsActive && u.Department.Organization.IsActive && u.UserRoleUsers.Any(r => r.Role.Code == "LECTURER")
             && !db.SupervisorAssignments.Any(a => a.ProjectId == projectId && a.SupervisorProfile.UserId == u.Id)
             && !slots.Any(a => a.EvaluatorId == u.Id));
-        if (component.Stage is "COLD" or "DEFENSE")
+        if (!replacingAssignmentId.HasValue && component.Stage is "COLD" or "DEFENSE")
             query = query.Where(u => db.Set<DefenseCommitteeMember>().Any(m => m.UserId == u.Id
                 && (component.Scope == "COMMON" || m.MajorId == component.MajorId)
                 && db.Set<DefenseCommittee>().Any(c => c.Id == m.CommitteeId && c.ProjectId == projectId && c.Status == "CONFIRMED")));
-        if (Weights(component) is { } configured)
+        if (!replacingAssignmentId.HasValue && Weights(component) is { } configured)
         {
             var weightedIds = configured.Select(w => w.EvaluatorId).ToArray();
             query = query.Where(u => weightedIds.Contains(u.Id));
@@ -401,6 +403,45 @@ internal sealed partial class EvaluationSchemeService(AipmsDbContext db, IEvalua
             });
             committee.ConcurrencyToken = Guid.NewGuid();
             await db.SaveChangesAsync(ct);
+        }
+    }
+
+    public async Task FinalizeReplacementMetadataAsync(long projectId, long? componentId, long replacedEvaluatorId, long replacementEvaluatorId, string scope, long? majorId, CancellationToken ct)
+    {
+        if (componentId.HasValue)
+        {
+            var component = await db.Set<EvaluationSchemeComponent>().SingleOrDefaultAsync(c => c.Id == componentId.Value, ct);
+            if (component is not null && !string.IsNullOrWhiteSpace(component.EvaluatorWeightsJson))
+            {
+                var weights = Weights(component);
+                if (weights is { Count: > 0 } && weights.Any(w => w.EvaluatorId == replacedEvaluatorId))
+                {
+                    var remapped = weights.Select(w => w.EvaluatorId == replacedEvaluatorId
+                        ? w with { EvaluatorId = replacementEvaluatorId, EvaluatorName = null }
+                        : w).ToArray();
+                    component.EvaluatorWeightsJson = JsonSerializer.Serialize(remapped);
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+        }
+
+        // Remove the replaced evaluator from the confirmed defense committee if they have no remaining active assignments on this project.
+        var stillAssigned = await db.Set<EvaluationAssignment>().AsNoTracking()
+            .AnyAsync(a => a.ProjectId == projectId && a.EvaluatorId == replacedEvaluatorId && a.Status == "ACTIVE", ct);
+        if (!stillAssigned)
+        {
+            var committee = await db.Set<DefenseCommittee>().Include(c => c.Members)
+                .SingleOrDefaultAsync(c => c.ProjectId == projectId && c.Status == "CONFIRMED", ct);
+            if (committee is not null)
+            {
+                var toRemove = committee.Members.Where(m => m.UserId == replacedEvaluatorId && (scope == "COMMON" || m.MajorId == majorId)).ToArray();
+                if (toRemove.Length > 0 && committee.Members.Count - toRemove.Length >= 1)
+                {
+                    foreach (var m in toRemove) committee.Members.Remove(m);
+                    committee.ConcurrencyToken = Guid.NewGuid();
+                    await db.SaveChangesAsync(ct);
+                }
+            }
         }
     }
 

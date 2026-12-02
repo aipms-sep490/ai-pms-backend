@@ -110,7 +110,9 @@ internal sealed class ResultReconciliationExportService(
         var members = teamIds.Length == 0
             ? []
             : await db.TeamMembers.AsNoTracking()
-                .Where(tm => teamIds.Contains(tm.TeamId) && tm.LeftAt == null)
+                .Where(tm => teamIds.Contains(tm.TeamId) && tm.LeftAt == null
+                    && tm.User.Major != null && tm.User.Major.DepartmentId == deptId
+                    && (!majorId.HasValue || tm.User.MajorId == majorId.Value))
                 .OrderByDescending(tm => tm.IsLeader)
                 .ThenBy(tm => tm.User.StudentCode ?? tm.User.Email)
                 .ThenBy(tm => tm.Id)
@@ -207,6 +209,17 @@ internal sealed class ResultReconciliationExportService(
                         : rootStudent is not null
                             ? PublishedResultResolver.Root(rootStudent)
                             : null;
+                    if (latestRevision is not null && resolvedResult?.Breakdown?.Components is { Count: > 0 } revComps)
+                    {
+                        var revisedProcessComp = revComps.FirstOrDefault(c =>
+                            string.Equals(c.Stage, "ON_GOING", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(c.Scope, "INDIVIDUAL", StringComparison.OrdinalIgnoreCase)
+                            && c.Score.HasValue);
+                        if (revisedProcessComp?.Score is decimal revisedProcessScore)
+                        {
+                            weightedProcess20 = Math.Round(revisedProcessScore * (revisedProcessComp.WeightPercent / 100m), 2, MidpointRounding.AwayFromZero);
+                        }
+                    }
 
                     var compSummary = resolvedResult?.Breakdown?.Components is { Count: > 0 } comps
                         ? string.Join("; ", comps.Select(c =>

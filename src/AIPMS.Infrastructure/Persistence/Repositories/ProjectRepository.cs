@@ -882,6 +882,12 @@ public sealed partial class ProjectRepository(
 
         if (isSupervisor) return true;
 
+        var isEvaluatorOrCommittee = await context.Set<AIPMS.Infrastructure.Persistence.Models.EvaluationAssignment>().AsNoTracking()
+                .AnyAsync(a => a.ProjectId == projectId && a.EvaluatorId == userId && a.Status != "REVOKED", cancellationToken)
+            || await context.Set<AIPMS.Infrastructure.Persistence.Models.DefenseCommittee>().AsNoTracking()
+                .AnyAsync(c => c.ProjectId == projectId && c.Members.Any(m => m.UserId == userId), cancellationToken);
+        if (isEvaluatorOrCommittee) return true;
+
         var utcNow = Now;
         var hasPendingInvitation = await context.SupervisorRequests.AnyAsync(sr =>
             sr.ProjectId == projectId

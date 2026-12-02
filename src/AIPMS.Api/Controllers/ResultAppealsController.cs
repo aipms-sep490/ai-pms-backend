@@ -18,6 +18,9 @@ namespace AIPMS.Api.Controllers;
 [ProducesResponseType<ProblemDetails>(409)]
 public sealed class ResultAppealsController(IAppealService appeals) : ControllerBase
 {
+    [HttpGet("/api/v1/result-appeals/my")]
+    public Task<PagedResult<CorrectionRequestDto>> MyAppeals(CancellationToken ct, int page = 1, int pageSize = 20) =>
+        appeals.ListMyAppeals(page, pageSize, ct);
     [HttpGet("appeal-policy")]
     public Task<AppealPolicyDto?> Policy(long projectId, CancellationToken ct) => appeals.Policy(projectId, ct);
     /// <summary>Lead staff records an existing academic approval source as a new immutable policy version. No default/demo approval.</summary>

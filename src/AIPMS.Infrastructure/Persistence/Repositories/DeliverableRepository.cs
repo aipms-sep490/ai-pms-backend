@@ -75,7 +75,7 @@ internal sealed class DeliverableRepository(AipmsDbContext db, IConfiguration co
         if (baseRow is null) return null;
 
         var assignments = await db.SupervisorAssignments.AsNoTracking()
-            .Where(a => a.ProjectId == id && a.EndedAt == null && a.SupervisorProfile.UserId == actorId)
+            .Where(a => a.ProjectId == id && (a.EndedAt == null || baseRow.Status == "ARCHIVED") && a.SupervisorProfile.UserId == actorId)
             .Select(a => new { a.Id, a.IsPrimary, a.AssignmentType, a.MajorId })
             .ToArrayAsync(ct);
         var primaryAssignment = assignments.FirstOrDefault(a => a.IsPrimary && a.AssignmentType == "PRIMARY");

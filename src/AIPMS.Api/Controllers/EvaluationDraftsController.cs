@@ -25,8 +25,9 @@ public sealed class EvaluationDraftsController(ISender sender, IEvaluationAssign
     public async Task<ActionResult<PagedResult<EligibleEvaluatorDto>>> EligibleEvaluators(long projectId,
         [FromQuery] long periodId, [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
         [FromQuery] long? componentId = null, [FromQuery] string? scope = null,
-        [FromQuery] long? majorId = null, [FromQuery] long? studentId = null, CancellationToken ct = default) =>
-        Ok(await sender.Send(new GetEligibleEvaluatorsQuery(projectId, periodId, page, pageSize, componentId, scope, majorId, studentId), ct));
+        [FromQuery] long? majorId = null, [FromQuery] long? studentId = null,
+        [FromQuery] long? replacingAssignmentId = null, CancellationToken ct = default) =>
+        Ok(await sender.Send(new GetEligibleEvaluatorsQuery(projectId, periodId, page, pageSize, componentId, scope, majorId, studentId, replacingAssignmentId), ct));
 
     [HttpPost("api/v1/projects/{projectId:long}/evaluation-assignments")]
     [ProducesResponseType<EvaluationAssignmentDto>(201)]

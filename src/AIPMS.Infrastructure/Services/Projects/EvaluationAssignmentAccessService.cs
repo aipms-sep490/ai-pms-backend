@@ -171,7 +171,11 @@ internal sealed class EvaluationAssignmentAccessService(
             else
             {
                 try { await schemes.EnsureWritableAsync((await evaluations.GetAssignmentAsync(row.Id, ct))!, ct); }
-                catch (ConflictException) { canScore = false; reason = "EVALUATION_EVIDENCE_OR_SCHEME_CHANGED"; }
+                catch (ConflictException ex)
+                {
+                    canScore = false;
+                    reason = string.IsNullOrWhiteSpace(ex.Code) ? "EVALUATION_EVIDENCE_OR_SCHEME_CHANGED" : ex.Code;
+                }
             }
         }
                 int? requiredEvaluators = component?.RequiredEvaluators;

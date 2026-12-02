@@ -69,6 +69,18 @@ internal sealed partial class ResultAppealService
             ids.Add(row.RequestedBy);
             if (row.Status == "ACCEPTED") ids.UnionWith(await db.Set<ResultRevision>().Where(r => r.BundleId == row.BundleId && r.StudentId != null)
                 .Select(r => r.StudentId!.Value).ToArrayAsync(ct));
+            // Notify active Primary Supervisor(s) and participating department staff (Handoff #13)
+            ids.UnionWith(await db.SupervisorAssignments.AsNoTracking()
+                .Where(a => a.ProjectId == row.ProjectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY")
+                .Select(a => a.SupervisorProfile.UserId).ToArrayAsync(ct));
+            var projectDeptIds = project.DepartmentIds.ToArray();
+            if (projectDeptIds.Length > 0)
+            {
+                ids.UnionWith(await db.Users.AsNoTracking()
+                    .Where(u => u.Status == "ACTIVE" && u.DepartmentId.HasValue && projectDeptIds.Contains(u.DepartmentId.Value)
+                        && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"))
+                    .Select(u => u.Id).ToArrayAsync(ct));
+            }
         }
         ids.Remove(Actor);
         var recipients = await db.Users.Where(u => ids.Contains(u.Id) && u.Status == "ACTIVE").Select(u => u.Id).ToArrayAsync(ct);

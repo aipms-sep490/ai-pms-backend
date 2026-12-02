@@ -31,7 +31,10 @@ internal sealed class ProjectAccessService(AipmsDbContext context, TimeProvider?
             && ((isStudent
                     && p.Team.TeamMembers.Any(m => m.UserId == userId && m.LeftAt == null))
                 || (isLecturer
-                    && p.SupervisorAssignments.Any(a => a.EndedAt == null && a.SupervisorProfile.UserId == userId))),
+                    && (p.SupervisorAssignments.Any(a => (a.EndedAt == null || p.Status == "ARCHIVED") && a.SupervisorProfile.UserId == userId)
+                        || ((p.Status == "FINAL_SUBMISSION" || p.Status == "COMPLETED" || p.Status == "ARCHIVED")
+                            && (context.Set<AIPMS.Infrastructure.Persistence.Models.EvaluationAssignment>().Any(a => a.ProjectId == projectId && a.EvaluatorId == userId && a.Status != "REVOKED")
+                                || context.Set<AIPMS.Infrastructure.Persistence.Models.DefenseCommittee>().Any(c => c.ProjectId == projectId && c.Members.Any(m => m.UserId == userId))))))),
             cancellationToken);
     }
 }

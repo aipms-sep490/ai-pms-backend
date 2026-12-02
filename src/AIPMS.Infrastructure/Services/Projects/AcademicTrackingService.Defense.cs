@@ -132,7 +132,8 @@ internal sealed partial class AcademicTrackingService
     public Task<PagedResult<CommitteeDto>> Committees(long projectId, int page, int pageSize, CancellationToken ct) => transactions.InTransactionAsync(async () =>
     {
         Page(page, pageSize); var access = await Scope(projectId, ct);
-        if (!access.Lead && !access.Primary) throw new ForbiddenException();
+        var isParticipatingStaff = access.Actor.IsStaff && access.Project.DepartmentIds.Contains(access.Actor.DepartmentId ?? 0);
+        if (!access.Lead && !access.Primary && !isParticipatingStaff) throw new ForbiddenException();
         var query = db.Set<DefenseCommittee>().AsNoTracking().Where(c => c.ProjectId == projectId);
         var count = await query.LongCountAsync(ct);
         var rows = await query.Include(c => c.Members).OrderBy(c => c.Id).Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);

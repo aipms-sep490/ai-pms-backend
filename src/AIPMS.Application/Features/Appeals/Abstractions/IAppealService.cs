@@ -12,6 +12,7 @@ public interface IAppealService
     Task<AppealWindowDto> CloseWindow(long projectId, long id, string token, CancellationToken ct);
     Task<CorrectionRequestDto> Create(long projectId, CreateCorrectionRequest input, CancellationToken ct);
     Task<PagedResult<CorrectionRequestDto>> List(long projectId, int page, int pageSize, CancellationToken ct);
+    Task<PagedResult<CorrectionRequestDto>> ListMyAppeals(int page, int pageSize, CancellationToken ct);
     Task<CorrectionRequestDto> Get(long projectId, long id, CancellationToken ct);
     Task<CorrectionRequestDto> Assign(long projectId, long id, AssignAppealReviewerRequest input, CancellationToken ct);
     Task<CorrectionRequestDto> Review(long projectId, long id, ReviewAppealRequest input, CancellationToken ct);

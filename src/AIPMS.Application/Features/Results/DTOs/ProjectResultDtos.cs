@@ -17,7 +17,8 @@ public sealed record ProjectResultDto(long Id, long ProjectId, long FinalSubmiss
     IReadOnlyList<ResultContributionDto> Contributions, long? SchemeId = null, long? PolicyVersionId = null, string? FrozenInputs = null,
     AIPMS.Application.Features.Evaluations.DTOs.ResultBreakdownDto? Breakdown = null,
     int Version = 1, long? RevisionId = null, int? SupersedesVersion = null,
-    string? OutcomeDetail = null);
+    string? OutcomeDetail = null,
+    IReadOnlyList<ResultWarningDto>? Warnings = null);
 public sealed record BatchPublishResultRequest(string ConfirmationToken);
 public sealed record BatchPublishResultDto(ProjectResultDto ProjectResult,
     IReadOnlyList<AIPMS.Application.Features.Evaluations.DTOs.StudentResultDto> StudentResults);

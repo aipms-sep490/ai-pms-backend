@@ -14,11 +14,16 @@ internal static class PublishedResultResolver
     internal static async Task<ResultRevision?> Revision(AipmsDbContext db, long projectId, long target, CancellationToken ct) =>
         await db.Set<ResultRevision>().AsNoTracking().Where(r => r.ProjectId == projectId && r.TargetKey == target)
             .OrderByDescending(r => r.Version).FirstOrDefaultAsync(ct);
-    internal static ProjectResultDto Root(ProjectResult row) => JsonSerializer.Deserialize<ProjectResultDto>(row.SnapshotJson)!
-        with { Id = row.Id, Version = 1, RevisionId = null, SupersedesVersion = null };
+    internal static ProjectResultDto Root(ProjectResult row)
+    {
+        var dto = JsonSerializer.Deserialize<ProjectResultDto>(row.SnapshotJson)!;
+        var warnings = dto.Warnings ?? ResultSnapshotReader.ReadWarnings(dto.FrozenInputs);
+        return dto with { Id = row.Id, Version = 1, RevisionId = null, SupersedesVersion = null, Warnings = warnings };
+    }
     internal static StudentResultDto Root(StudentResult row) => new(row.Id, row.ProjectId, row.StudentId, row.MajorId, row.SchemeId,
         row.TotalScore, row.PassThreshold, row.Outcome, row.CalculationRule, row.PublishedBy, DateTime.SpecifyKind(row.PublishedAt, DateTimeKind.Utc),
-        row.SnapshotJson, ResultSnapshotReader.Read(row.SnapshotJson, row.CalculationRule, row.StudentId, row.MajorId), OutcomeDetail: row.OutcomeDetail);
+        row.SnapshotJson, ResultSnapshotReader.Read(row.SnapshotJson, row.CalculationRule, row.StudentId, row.MajorId), OutcomeDetail: row.OutcomeDetail,
+        Warnings: ResultSnapshotReader.ReadWarnings(row.SnapshotJson));
     internal static ProjectResultDto Project(ResultRevision row) => JsonSerializer.Deserialize<ProjectResultDto>(row.SnapshotJson)!
         with { Version = row.Version, RevisionId = row.Id, SupersedesVersion = row.Version - 1 };
     internal static StudentResultDto Student(ResultRevision row) => JsonSerializer.Deserialize<StudentResultDto>(row.SnapshotJson)!

@@ -145,10 +145,10 @@ internal sealed partial class DefenseSchedulerV4Service
         });
         committee.ConcurrencyToken = Guid.NewGuid();
 
-        // 2. Atomically revoke non-finalized DEFENSE EvaluationAssignments of replaced evaluator & issue to replacement
+        // 2. Atomically revoke non-finalized DEFENSE & COLD EvaluationAssignments of replaced evaluator & issue to replacement
         var candidateAssignments = await db.Set<EvaluationAssignment>()
             .Where(a => a.ProjectId == session.ProjectId && a.EvaluatorId == input.ReplacedUserId
-                && a.Stage == "DEFENSE" && a.Status != "REVOKED" && a.Status != "FINALIZED")
+                && (a.Stage == "DEFENSE" || a.Stage == "COLD") && a.Status != "REVOKED" && a.Status != "FINALIZED")
             .ToArrayAsync(ct);
         var assignIds = candidateAssignments.Select(a => a.Id).ToArray();
         var finalizedAssignIds = assignIds.Length == 0

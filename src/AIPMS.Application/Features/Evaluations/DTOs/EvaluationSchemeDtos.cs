@@ -31,7 +31,8 @@ public sealed record StudentResultDto(long Id, long ProjectId, long StudentId, l
     decimal TotalScore, decimal PassThreshold, string Outcome, string CalculationRule,
     long PublishedBy, DateTime PublishedAt, string SnapshotJson,
     ResultBreakdownDto? Breakdown = null, int Version = 1, long? RevisionId = null, int? SupersedesVersion = null,
-    string? OutcomeDetail = null);
+    string? OutcomeDetail = null,
+    IReadOnlyList<AIPMS.Application.Features.Results.DTOs.ResultWarningDto>? Warnings = null);
 
 public sealed record ResultComponentScoreDto(long ComponentId, string Name, string Scope, long? MajorId,
     decimal WeightPercent, decimal? Score, int RequiredEvaluators, int FinalizedEvaluators, string? Stage = null,

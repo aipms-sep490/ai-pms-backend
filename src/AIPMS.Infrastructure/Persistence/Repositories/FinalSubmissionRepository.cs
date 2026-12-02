@@ -30,14 +30,14 @@ internal sealed class FinalSubmissionRepository(AipmsDbContext db) : IFinalSubmi
                 && ((u.UserRoleUsers.Any(r => r.Role.Code == "STUDENT") && p.Team.TeamMembers.Any(m => m.UserId == actorId && m.LeftAt == null))
                     || (u.UserRoleUsers.Any(r => r.Role.Code == "LECTURER")
                         && p.ProjectMajors.Any(m => m.Major.DepartmentId == u.DepartmentId && m.Major.IsActive)
-                        && (db.SupervisorAssignments.Any(a => a.ProjectId == projectId && a.EndedAt == null
+                        && (db.SupervisorAssignments.Any(a => a.ProjectId == projectId && (a.EndedAt == null || p.Status == "ARCHIVED")
                                 && a.SupervisorProfile.UserId == actorId
                                 && (a.IsPrimary || a.AssignmentType == "DISCIPLINE_MENTOR"))
                             || db.Set<EvaluationAssignment>().Any(a => a.ProjectId == projectId && a.EvaluatorId == actorId
                                 && a.DepartmentId == u.DepartmentId && a.Status == "ACTIVE"
                                 && a.Scope != "UNKNOWN"
                                 && (a.EvaluationType != "SUPERVISOR" || db.SupervisorAssignments.Any(s => s.ProjectId == projectId
-                                    && s.IsPrimary && s.EndedAt == null && s.SupervisorProfile.UserId == actorId))))))), ct);
+                                    && s.IsPrimary && (s.EndedAt == null || p.Status == "ARCHIVED") && s.SupervisorProfile.UserId == actorId))))))), ct);
     }
 
     public async Task<FinalReadScope> GetReadScopeAsync(long projectId, long actorId, CancellationToken ct)
@@ -50,8 +50,9 @@ internal sealed class FinalSubmissionRepository(AipmsDbContext db) : IFinalSubmi
         if (isStudentMember)
             return new FinalReadScope(true, new HashSet<long>(), new HashSet<long>(), true);
 
+        var isArchived = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.Status == "ARCHIVED", ct);
         var supAssignments = await db.SupervisorAssignments.AsNoTracking()
-            .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.SupervisorProfile.UserId == actorId)
+            .Where(a => a.ProjectId == projectId && (a.EndedAt == null || isArchived) && a.SupervisorProfile.UserId == actorId)
             .Select(a => new { a.IsPrimary, a.AssignmentType, a.MajorId })
             .ToListAsync(ct);
         if (supAssignments.Any(a => a.IsPrimary))

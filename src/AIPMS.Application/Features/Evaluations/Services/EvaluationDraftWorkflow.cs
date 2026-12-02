@@ -89,10 +89,10 @@ public sealed partial class EvaluationDraftWorkflow(IEvaluationDraftRepository r
         audit.RecordAsync(new AuditEntry(actor, action, entity, id, details), ct);
 
     public Task<PagedResult<EligibleEvaluatorDto>> Candidates(long projectId, long periodId, int page, int pageSize, CancellationToken ct,
-        long? componentId = null, string? scope = null, long? majorId = null, long? studentId = null) => repository.InTransactionAsync(async () =>
+        long? componentId = null, string? scope = null, long? majorId = null, long? studentId = null, long? replacingAssignmentId = null) => repository.InTransactionAsync(async () =>
     {
         if (componentId.HasValue)
-            return await schemes.CandidatesAsync(projectId, periodId, componentId.Value, scope, majorId, studentId, page, pageSize, ct);
+            return await schemes.CandidatesAsync(projectId, periodId, componentId.Value, scope, majorId, studentId, page, pageSize, ct, replacingAssignmentId);
         var actor = await Actor(ct);
         var project = await Project(projectId, ct);
         if (!Manages(actor, project)) throw new ForbiddenException();
@@ -208,6 +208,7 @@ public sealed partial class EvaluationDraftWorkflow(IEvaluationDraftRepository r
         var now = clock.GetUtcNow().UtcDateTime;
         var trimmedReason = input.Reason.Trim();
         var revoked = await repository.RevokeAsync(id, $"Replaced: {trimmedReason}", now, ct);
+        await schemes.FinalizeReplacementMetadataAsync(project.Id, before.ComponentId, before.EvaluatorId, evaluator.Id, before.Scope, before.MajorId, ct);
 
         var assignInput = new AssignEvaluatorRequest(
             evaluator.Id,
@@ -232,6 +233,8 @@ public sealed partial class EvaluationDraftWorkflow(IEvaluationDraftRepository r
                 ["reason"] = trimmedReason,
                 ["componentId"] = before.ComponentId
             }, ct);
+        await publisher.Publish(new WorkflowNotificationEvent(WorkflowNotificationKind.EvaluatorRevoked, revoked.Id,
+            actor.Id, now), ct);
         await publisher.Publish(new WorkflowNotificationEvent(WorkflowNotificationKind.EvaluatorAssigned, replacement.Id,
             actor.Id, replacement.AssignedAt), ct);
         await Window(project, period.Id, ct);

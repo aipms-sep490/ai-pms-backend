@@ -51,9 +51,7 @@ internal sealed partial class EvaluationSchemeService
         if (publicationForbidden)
         {
             var targetDepartment = target?.DepartmentId;
-            var componentRubricIds = components.Where(c => c.RubricId.HasValue).Select(c => c.RubricId!.Value).ToArray();
-            var outsideReadScope = target is not null ? targetDepartment != actor.DepartmentId
-                : await db.Rubrics.AnyAsync(r => componentRubricIds.Contains(r.Id) && r.DepartmentId != actor.DepartmentId, ct);
+            var outsideReadScope = target is not null && targetDepartment != actor.DepartmentId;
             if (outsideReadScope || publishing || !AcademicAuthority.HasScope(actor, project))
                 throw new ForbiddenException("Only the frozen lead department may publish project or student results.");
         }
@@ -293,6 +291,32 @@ internal sealed partial class EvaluationSchemeService
                 evaluated.OutcomeDetail,
                 publishedFeedback.Count > 0 ? publishedFeedback : null);
         var warnings = new List<ResultWarningDto>();
+        // Deterministic >= 20% evaluator score-gap alert (always-on, independent of high-risk AI flag).
+        foreach (var comp in components)
+        {
+            var compAssignments = allAssignments.Where(a => a.ComponentId == comp.Id
+                && a.StudentId == (comp.Scope == "INDIVIDUAL" ? studentId : null)).ToArray();
+            var evalTotals = compAssignments
+                .Select(a => finalized.GetValueOrDefault(a.Id))
+                .Where(e => e?.Finalization is not null && e.Status == "FINALIZED")
+                .Select(e => VersionedResultCalculator.EvaluationTotal(e!.Scores, calculation?.CalculationVersion ?? "LEGACY_V1"))
+                .ToArray();
+            if (evalTotals.Length >= 2)
+            {
+                var minScore = evalTotals.Min();
+                var maxScore = evalTotals.Max();
+                var gap = decimal.Round(maxScore - minScore, 2, MidpointRounding.AwayFromZero);
+                if (gap >= 2.00m)
+                {
+                    warnings.Add(new ResultWarningDto(
+                        "EVALUATOR_SCORE_GAP_EXCEEDED",
+                        $"Chênh lệch điểm giữa các giám khảo ở thành phần {comp.Name} là {gap:0.00} điểm (từ {minScore:0.00} đến {maxScore:0.00}, vượt ngưỡng cảnh báo 20%). Hội đồng cần đối chiếu trước khi công bố.",
+                        comp.Id,
+                        gap,
+                        2.00m));
+                }
+            }
+        }
         if (calculation?.Formula == "POL_INTER_40_40_20")
         {
             var floor = VersionedResultCalculator.EffectiveFailingFloor(calculation);
@@ -305,7 +329,7 @@ internal sealed partial class EvaluationSchemeService
                     {
                         warnings.Add(new ResultWarningDto(
                             WorkflowErrorCodes.InterdisciplinaryDefenseCommonBelowFloor,
-                            $"Điểm Bảo vệ phần Chung ({comp.Name}: {roundedScore:0.00}) dưới ngưỡng {floor.Value:0.00}. Theo POL-01 liên ngành, điều kiện điểm liệt được xét trên tổng khối 40% Chung (không chặn công bố nếu tổng khối Chung đạt >= {floor.Value:0.00}). Hội đồng cần rà soát kỹ trước khi công bố.",
+                            $"Điểm Bảo vệ phần Chung ({comp.Name}: {roundedScore:0.00}) dưới ngưỡng {floor.Value:0.00}. Theo quy định liên ngành, điều kiện điểm liệt được xét trên tổng khối 40% Chung (không chặn công bố nếu tổng khối Chung đạt >= {floor.Value:0.00}). Hội đồng cần rà soát kỹ trước khi công bố.",
                             comp.ComponentId,
                             roundedScore,
                             floor.Value));
@@ -316,7 +340,7 @@ internal sealed partial class EvaluationSchemeService
 
         var inputs = JsonSerializer.Serialize(new { SnapshotVersion = 2, Breakdown = breakdown, Scheme = Map(scheme), scheme.RegistrationSnapshotJson, Target = target,
             Policy = frozenPolicy is null ? null : new { frozenPolicy.Id, frozenPolicy.Version, frozenPolicy.Status, frozenPolicy.SnapshotJson },
-            PackageId = package.Id, project.Status, Contributions = contributions, Evaluations = frozen, Blockers = blockers });
+            PackageId = package.Id, project.Status, Contributions = contributions, Evaluations = frozen, Blockers = blockers, Warnings = warnings });
         var token = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(inputs)));
         var preview = new ProjectResultPreviewDto(projectId, final.HasValue && blockers.Count == 0, blockers.Distinct().ToArray(), final, scheme.PassThreshold,
             evaluated.Outcome, token, contributions, breakdown, evaluated.OutcomeDetail, warnings.Count > 0 ? warnings : null);
@@ -350,7 +374,7 @@ internal sealed partial class EvaluationSchemeService
         var saved = await results.PublishAsync(new(0, projectId, check.PackageId, check.Preview.TotalScore!.Value,
             check.Scheme.PassThreshold, check.Preview.Outcome!, check.Scheme.CalculationRule, Actor, now,
             check.Scheme.ConcurrencyToken.ToString("N"), check.Preview.Contributions, check.Scheme.Id, check.Scheme.PolicyVersionId, check.FrozenInputs,
-            check.Preview.Breakdown, OutcomeDetail: check.Preview.OutcomeDetail), ct);
+            check.Preview.Breakdown, OutcomeDetail: check.Preview.OutcomeDetail, Warnings: check.Preview.Warnings), ct);
         await Audit("PROJECT_RESULT_PUBLISHED", "PROJECT_RESULT", saved.Id, new { Result = saved, check.FrozenInputs }, ct);
         await publisher.Publish(new WorkflowNotificationEvent(WorkflowNotificationKind.ProjectResultPublished, saved.Id, Actor, now), ct);
         return saved;
@@ -372,24 +396,41 @@ internal sealed partial class EvaluationSchemeService
     public Task<BatchPublishResultDto> PublishBatchAsync(long projectId, string token, CancellationToken ct) => evaluations.InTransactionAsync(async () =>
     {
         await evaluations.LockProjectAsync(projectId, ct);
+        var existingProjectResult = await results.GetAsync(projectId, ct);
         var projectCheck = await Check(projectId, null, ct, publishing: true);
-        Confirm(projectCheck, token);
+        if (existingProjectResult is null)
+            Confirm(projectCheck, token);
         var students = JsonSerializer.Deserialize<SchemeStudent[]>(projectCheck.Scheme.StudentsJson)!;
+        var existingStudentIds = (await db.Set<StudentResult>().AsNoTracking()
+            .Where(r => r.ProjectId == projectId)
+            .Select(r => r.StudentId)
+            .ToListAsync(ct)).ToHashSet();
         var studentChecks = new List<(SchemeStudent Student, ResultCheck Check)>();
         foreach (var student in students)
         {
+            if (existingStudentIds.Contains(student.StudentId)) continue;
             var studentCheck = await Check(projectId, student.StudentId, ct, publishing: true);
             Confirm(studentCheck, studentCheck.Preview.ConfirmationToken, requireToken: false);
             studentChecks.Add((student, studentCheck));
         }
+        if (existingProjectResult is not null && studentChecks.Count == 0)
+            throw new ConflictException("ALREADY_PUBLISHED");
         var now = Now;
-        var savedProject = await results.PublishAsync(new(0, projectId, projectCheck.PackageId, projectCheck.Preview.TotalScore!.Value,
-            projectCheck.Scheme.PassThreshold, projectCheck.Preview.Outcome!, projectCheck.Scheme.CalculationRule, Actor, now,
-            projectCheck.Scheme.ConcurrencyToken.ToString("N"), projectCheck.Preview.Contributions, projectCheck.Scheme.Id,
-            projectCheck.Scheme.PolicyVersionId, projectCheck.FrozenInputs, projectCheck.Preview.Breakdown,
-            OutcomeDetail: projectCheck.Preview.OutcomeDetail), ct);
-        await Audit("PROJECT_RESULT_PUBLISHED", "PROJECT_RESULT", savedProject.Id, new { Result = savedProject, projectCheck.FrozenInputs, Batch = true }, ct);
-        await publisher.Publish(new WorkflowNotificationEvent(WorkflowNotificationKind.ProjectResultPublished, savedProject.Id, Actor, now), ct);
+        ProjectResultDto savedProject;
+        if (existingProjectResult is null)
+        {
+            savedProject = await results.PublishAsync(new(0, projectId, projectCheck.PackageId, projectCheck.Preview.TotalScore!.Value,
+                projectCheck.Scheme.PassThreshold, projectCheck.Preview.Outcome!, projectCheck.Scheme.CalculationRule, Actor, now,
+                projectCheck.Scheme.ConcurrencyToken.ToString("N"), projectCheck.Preview.Contributions, projectCheck.Scheme.Id,
+                projectCheck.Scheme.PolicyVersionId, projectCheck.FrozenInputs, projectCheck.Preview.Breakdown,
+                OutcomeDetail: projectCheck.Preview.OutcomeDetail, Warnings: projectCheck.Preview.Warnings), ct);
+            await Audit("PROJECT_RESULT_PUBLISHED", "PROJECT_RESULT", savedProject.Id, new { Result = savedProject, projectCheck.FrozenInputs, Batch = true }, ct);
+            await publisher.Publish(new WorkflowNotificationEvent(WorkflowNotificationKind.ProjectResultPublished, savedProject.Id, Actor, now), ct);
+        }
+        else
+        {
+            savedProject = existingProjectResult;
+        }
         var savedStudents = new List<StudentResultDto>();
         foreach (var (student, sc) in studentChecks)
         {

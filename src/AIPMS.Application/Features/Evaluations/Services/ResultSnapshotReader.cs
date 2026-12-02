@@ -48,4 +48,21 @@ public static class ResultSnapshotReader
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { }
         return null;
     }
+
+    public static IReadOnlyList<AIPMS.Application.Features.Results.DTOs.ResultWarningDto>? ReadWarnings(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("Warnings", out var warningsProp)
+                && warningsProp.ValueKind == JsonValueKind.Array)
+            {
+                var parsed = warningsProp.Deserialize<AIPMS.Application.Features.Results.DTOs.ResultWarningDto[]>();
+                if (parsed is { Length: > 0 }) return parsed;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { }
+        return null;
+    }
 }
