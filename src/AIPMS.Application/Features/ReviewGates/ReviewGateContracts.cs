@@ -41,7 +41,7 @@ public sealed record DisciplineBranchProgressDto(string Scope, string Name, deci
 public sealed record SupervisorFeedbackDto(string GateCode, string Feedback, DateTime SubmittedAt, string? SupervisorName = null);
 public sealed record AddReviewGateFeedbackRequest(string Feedback);
 public sealed record ReviewGateBlockingReasonDto(string Code, string? RequirementCode, string Message);
-public sealed record ReviewGateCapabilitiesDto(bool CanSubmitPackage, bool CanSubmitRevision, IReadOnlyList<string> BlockingReasons);
+public sealed record ReviewGateCapabilitiesDto(bool CanSubmitPackage, bool CanSubmitRevision, IReadOnlyList<string> BlockingReasons, bool? IsTeamLeader = null);
 public sealed record GateEvidenceVerificationSummaryDto(long AssignmentId, long ReviewerId, string ReviewerName,
     string Decision, string? Feedback, DateTime VerifiedAt);
 public sealed record StudentGateRequirementDto(string Id, string Code, string Title, string Type, string Scope, bool IsMandatory,

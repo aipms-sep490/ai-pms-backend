@@ -98173,6 +98173,10 @@
               "type": "string"
             },
             "nullable": true
+          },
+          "isTeamLeader": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false
