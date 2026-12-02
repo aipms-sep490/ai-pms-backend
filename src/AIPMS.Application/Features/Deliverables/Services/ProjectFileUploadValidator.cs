@@ -29,7 +29,14 @@ public static class ProjectFileUploadValidator
             ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             _ => null
         };
-        if (mime is null || !string.Equals(mime, contentType, StringComparison.OrdinalIgnoreCase))
+        var mimeMatches = mime is not null && (
+            string.Equals(mime, contentType, StringComparison.OrdinalIgnoreCase)
+            || (extension == ".zip" && (
+                string.Equals(contentType, "application/x-zip-compressed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(contentType, "multipart/x-zip", StringComparison.OrdinalIgnoreCase)))
+            || ((extension == ".jpg" || extension == ".jpeg")
+                && string.Equals(contentType, "image/pjpeg", StringComparison.OrdinalIgnoreCase)));
+        if (!mimeMatches)
             throw Invalid("Chỉ hỗ trợ PDF, DOCX, ZIP, PNG, JPG, JPEG với định dạng nội dung tương ứng.");
         if (extension == ".zip")
         {
@@ -62,7 +69,13 @@ public static class ProjectFileUploadValidator
         content.Position = 0;
         var checksum = Convert.ToHexString(await SHA256.HashDataAsync(content, ct)).ToLowerInvariant();
         content.Position = 0;
-        return new(fileName, contentType, length, checksum);
+        var canonicalContentType = extension switch
+        {
+            ".zip" => "application/zip",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            _ => contentType
+        };
+        return new(fileName, canonicalContentType, length, checksum);
     }
 
     private static async Task<bool> ValidateArchiveAsync(Stream content, string extension, CancellationToken ct)

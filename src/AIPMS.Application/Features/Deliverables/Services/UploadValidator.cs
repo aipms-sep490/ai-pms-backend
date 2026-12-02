@@ -33,6 +33,19 @@ public static class UploadValidator
     public static Task<ValidatedUpload> ReadAsync(UploadContent upload, CancellationToken ct) =>
         ReadAsync(upload, ct, allowArchiveVideoTier: false, allowQuarantineFallback: false);
 
+    private static bool IsAcceptedContentType(string extension, string canonicalMime, string? actualContentType)
+    {
+        if (string.IsNullOrWhiteSpace(actualContentType)) return false;
+        if (string.Equals(actualContentType, canonicalMime, StringComparison.OrdinalIgnoreCase)) return true;
+        // Windows browsers (Chrome/Edge) send application/x-zip-compressed for .zip files.
+        if (extension.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(actualContentType, "application/x-zip-compressed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(actualContentType, "multipart/x-zip", StringComparison.OrdinalIgnoreCase);
+        if (extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(actualContentType, "image/pjpeg", StringComparison.OrdinalIgnoreCase);
+        return false;
+    }
+
     public static async Task<ValidatedUpload> ReadAsync(UploadContent upload, CancellationToken ct,
         bool allowArchiveVideoTier, bool allowQuarantineFallback = false)
     {
@@ -44,7 +57,7 @@ public static class UploadValidator
             || name.EndsWith('.') || upload.Length <= 0)
             throw Invalid($"File name or size is invalid (maximum {maxLabel}).");
         var extension = Path.GetExtension(name);
-        if (!Types.TryGetValue(extension, out var mime) || !string.Equals(upload.ContentType, mime, StringComparison.OrdinalIgnoreCase))
+        if (!Types.TryGetValue(extension, out var mime) || !IsAcceptedContentType(extension, mime, upload.ContentType))
             throw Invalid("File extension and MIME type must match a supported format.");
         using var output = new MemoryStream();
         var buffer = new byte[81920];

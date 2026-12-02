@@ -134,6 +134,15 @@ public sealed record SubmitReviewerEvaluationRequest(
     string? ReviewerRecommendation = null);
 
 // Pre-defense 2-step Final Lock & Mid-semester Roster Withdrawal (Spec §6.4.3 & §6.4.4)
+public sealed record PreDefenseDraftItemDto(
+    long DeliverableVersionId,
+    long DeliverableId,
+    string Title,
+    int VersionNumber,
+    string VersionStatus,
+    bool WasRequired,
+    IReadOnlyList<AIPMS.Application.Features.Deliverables.DTOs.ProjectFileDto> Files);
+
 public sealed record PreDefenseLockStatusDto(
     long ProjectId,
     string ProjectStatus,
@@ -150,7 +159,9 @@ public sealed record PreDefenseLockStatusDto(
     IReadOnlyList<string>? Blockers = null,
     bool HasG3Checklist = false,
     string? LastReturnReason = null,
-    DateTime? LastReturnedAt = null);
+    DateTime? LastReturnedAt = null,
+    string? DraftNotes = null,
+    IReadOnlyList<PreDefenseDraftItemDto>? DraftItems = null);
 
 public sealed record RequestFinalLockRequest(string? ConcurrencyToken = null);
 

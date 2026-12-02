@@ -227,9 +227,14 @@ internal sealed partial class ProjectChecklistService
             .SingleOrDefaultAsync(p => p.Id == projectId, ct)
             ?? throw new NotFoundException("Project", projectId);
 
-        var isMember = project.Team.TeamMembers.Any(m => m.UserId == ActorId && m.LeftAt == null);
-        var isSupOrMentor = await db.SupervisorAssignments.AsNoTracking()
-            .AnyAsync(a => a.ProjectId == projectId && a.EndedAt == null && a.SupervisorProfile.UserId == ActorId, ct);
+        var activeMember = project.Team.TeamMembers.FirstOrDefault(m => m.UserId == ActorId && m.LeftAt == null);
+        var isMember = activeMember is not null;
+        var supAssignments = await db.SupervisorAssignments.AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.SupervisorProfile.UserId == ActorId)
+            .Select(a => new { a.IsPrimary, a.AssignmentType, a.MajorId })
+            .ToArrayAsync(ct);
+        var isSupOrMentor = supAssignments.Length > 0;
+        var isPrimarySup = supAssignments.Any(a => a.IsPrimary && a.AssignmentType == "PRIMARY");
         var isDeptStaff = actor.IsStaff && actor.DepartmentId.HasValue
             && project.ProjectMajors.Any(pm => pm.Major.DepartmentId == actor.DepartmentId.Value);
         if (!actor.IsAdmin && !isMember && !isSupOrMentor && !isDeptStaff)
@@ -244,6 +249,93 @@ internal sealed partial class ProjectChecklistService
         var blockers = finalSub is not null ? new List<string>() : await ComputePreDefenseBlockersAsync(projectId, draft, ct);
         var hasG3Checklist = await db.Set<ProjectGateChecklist>().AsNoTracking()
             .AnyAsync(c => c.ProjectId == projectId && db.ProjectGateInstances.Any(g => g.Id == c.GateInstanceId && g.Code == "G3"), ct);
+
+        string? draftNotes = null;
+        IReadOnlyList<PreDefenseDraftItemDto>? draftItems = null;
+        if (finalSub is null && draft is not null)
+        {
+            draftNotes = draft.Notes;
+            var draftVersionIds = draft.Items.OrderBy(i => i.DeliverableVersionId).Select(i => i.DeliverableVersionId).ToArray();
+            if (draftVersionIds.Length == 0)
+            {
+                draftItems = [];
+            }
+            else
+            {
+                var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: false);
+                var isLeadDeptStaff = isDeptStaff && actor.DepartmentId == scope.LeadDepartmentId;
+                var fullAccess = actor.IsAdmin || isPrimarySup || isLeadDeptStaff || (isMember && activeMember!.IsLeader);
+                HashSet<long>? allowedMajors = null;
+                long? studentMajorId = null;
+                if (!fullAccess)
+                {
+                    if (isMember)
+                    {
+                        studentMajorId = await db.Users.AsNoTracking()
+                            .Where(u => u.Id == ActorId)
+                            .Select(u => u.MajorId)
+                            .SingleOrDefaultAsync(ct);
+                    }
+                    else
+                    {
+                        allowedMajors = [];
+                        foreach (var a in supAssignments.Where(x => x.MajorId.HasValue))
+                            allowedMajors.Add(a.MajorId!.Value);
+                        if (isDeptStaff && actor.DepartmentId.HasValue)
+                        {
+                            foreach (var pm in project.ProjectMajors.Where(pm => pm.Major.DepartmentId == actor.DepartmentId.Value))
+                                allowedMajors.Add(pm.MajorId);
+                        }
+                    }
+                }
+
+                var reqDeliverableIds = (await db.Set<FinalSubmissionRequirements>().AsNoTracking()
+                    .Where(r => r.ProjectId == projectId)
+                    .SelectMany(r => r.Items.Select(i => i.DeliverableId))
+                    .ToListAsync(ct))
+                    .ToHashSet();
+
+                var versions = await db.DeliverableVersions.AsNoTracking()
+                    .Include(v => v.Deliverable)
+                    .Include(v => v.Files)
+                    .Where(v => draftVersionIds.Contains(v.Id) && v.Deliverable.ProjectId == projectId)
+                    .OrderBy(v => v.DeliverableId).ThenBy(v => v.Id)
+                    .ToListAsync(ct);
+
+                var visibleVersions = versions.Where(v =>
+                {
+                    if (fullAccess) return true;
+                    var evScope = v.Deliverable.EvidenceScope;
+                    if (evScope is null or "COMMON" or "INTEGRATION") return true;
+                    if (isMember)
+                    {
+                        if (evScope == "INDIVIDUAL" && v.Deliverable.TargetStudentId.HasValue)
+                            return v.Deliverable.TargetStudentId.Value == ActorId;
+                        if (v.Deliverable.TargetMajorId.HasValue && studentMajorId.HasValue)
+                            return v.Deliverable.TargetMajorId.Value == studentMajorId.Value;
+                        return true;
+                    }
+                    return v.Deliverable.TargetMajorId.HasValue && allowedMajors is not null
+                        && allowedMajors.Contains(v.Deliverable.TargetMajorId.Value);
+                }).ToList();
+
+                var uploaderIds = visibleVersions.SelectMany(v => v.Files).Select(f => f.UploadedBy).Distinct().ToArray();
+                var uploaderNames = uploaderIds.Length == 0
+                    ? new Dictionary<long, string>()
+                    : await db.Users.AsNoTracking().Where(u => uploaderIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+                draftItems = visibleVersions.Select(v => new PreDefenseDraftItemDto(
+                    v.Id,
+                    v.DeliverableId,
+                    v.Deliverable.Title,
+                    v.VersionNumber,
+                    v.Status,
+                    reqDeliverableIds.Contains(v.DeliverableId),
+                    v.Files.OrderBy(f => f.Id)
+                        .Select(f => f.ToDto(uploaderNames.GetValueOrDefault(f.UploadedBy)) with { CreatedAt = Utc(f.CreatedAt) })
+                        .ToArray())).ToArray();
+            }
+        }
 
         string? lastReturnReason = null;
         DateTime? lastReturnedAt = null;
@@ -287,7 +379,9 @@ internal sealed partial class ProjectChecklistService
             blockers,
             hasG3Checklist,
             lastReturnReason,
-            lastReturnedAt);
+            lastReturnedAt,
+            draftNotes,
+            draftItems);
     }
 
     public async Task<PreDefenseLockStatusDto> RequestFinalLockAsync(long projectId, string? concurrencyToken = null, CancellationToken ct = default)

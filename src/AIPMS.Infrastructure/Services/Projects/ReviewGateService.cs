@@ -1694,7 +1694,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ? []
             : await (from d in db.GateDecisions.AsNoTracking()
                      join a in db.GateReviewerAssignments.AsNoTracking() on d.AssignmentId equals a.Id
-                     where gateIds.Contains(a.GateInstanceId) && d.Notes != null && d.Notes != ""
+                     where gateIds.Contains(a.GateInstanceId)
                      orderby d.DecidedAt descending
                      select new
                      {
@@ -1725,7 +1725,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                             decisionReviewerNames.GetValueOrDefault(x.ReviewerId, $"GV #{x.ReviewerId}"),
                             x.Scope,
                             x.Decision,
-                            x.Notes!.Trim(),
+                            (x.Notes ?? string.Empty).Trim(),
                             roundNum,
                             DateTime.SpecifyKind(x.DecidedAt, DateTimeKind.Utc));
                     })

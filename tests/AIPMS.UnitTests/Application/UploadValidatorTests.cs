@@ -90,6 +90,16 @@ public sealed class UploadValidatorTests
         await Assert.ThrowsAsync<ValidationException>(() => Read(Zip(Enumerable.Range(0, 10001).Select(i => $"{i}.txt").ToArray()), "evidence.zip", "application/zip"));
     }
 
+    [Fact]
+    public async Task Windows_zip_mime_alias_is_accepted_and_normalized_for_valid_archives()
+    {
+        var bytes = Zip("README.md", "src/main.ts");
+        var result = await Read(bytes, "AI_PMS_DEMO_PACKAGE.zip", "application/x-zip-compressed");
+        Assert.Equal("application/zip", result.ContentType);
+        Assert.Equal(bytes, result.Bytes);
+        await Assert.ThrowsAsync<ValidationException>(() => Read("not-a-zip"u8.ToArray(), "spoofed.zip", "application/x-zip-compressed"));
+    }
+
     private static byte[] Zip(params string[] names)
     {
         using var content = new MemoryStream();

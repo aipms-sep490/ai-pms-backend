@@ -36,8 +36,9 @@ public sealed class ProjectFileUploadValidatorTests
             ProjectFileUploadValidator.ValidateMetadata("spec.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", over20MiB));
         Assert.Equal(UploadValidator.MaxBytes, docxEx.MaxBytes);
 
-        // ZIP up to 500 MiB is permitted in metadata validation
+        // ZIP up to 500 MiB is permitted in metadata validation (including Windows x-zip-compressed alias)
         ProjectFileUploadValidator.ValidateMetadata("source.zip", "application/zip", UploadPolicies.ProjectFileLimit);
+        ProjectFileUploadValidator.ValidateMetadata("source.zip", "application/x-zip-compressed", UploadPolicies.ProjectFileLimit);
         var zipEx = Assert.Throws<PayloadTooLargeException>(() =>
             ProjectFileUploadValidator.ValidateMetadata("source.zip", "application/zip", UploadPolicies.ProjectFileLimit + 1));
         Assert.Equal(UploadPolicies.ProjectFileLimit, zipEx.MaxBytes);
