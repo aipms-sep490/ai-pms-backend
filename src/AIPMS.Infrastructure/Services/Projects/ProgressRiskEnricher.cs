@@ -31,8 +31,17 @@ internal static class ProgressRiskEnricher
         var near = nearAll.Where(d => !d.HasVersion).ToArray();
         var lateMilestones = scope.Whole ? await db.Milestones.CountAsync(m => m.ProjectId == scope.ProjectId &&
             m.Status != "COMPLETED" && m.Status != "CANCELLED" && m.DueDate < DateOnly.FromDateTime(now), ct) : 0;
-        var missed = scope.Whole ? await db.Meetings.CountAsync(m => m.ProjectId == scope.ProjectId && m.Status == "COMPLETED" &&
-            m.StartAt >= now.AddDays(-30) && m.EndAt < now && m.MeetingParticipants.Any(p => p.UserId == scope.Actor && p.AttendanceStatus == "ABSENT"), ct) : 0;
+        var activeMemberIds = scope.Whole
+            ? await db.Projects.AsNoTracking()
+                .Where(p => p.Id == scope.ProjectId)
+                .SelectMany(p => p.Team.TeamMembers.Where(tm => tm.LeftAt == null).Select(tm => tm.UserId))
+                .ToArrayAsync(ct)
+            : [];
+        var missed = scope.Whole && activeMemberIds.Length > 0
+            ? await db.Meetings.CountAsync(m => m.ProjectId == scope.ProjectId && m.Status == "COMPLETED" &&
+                m.StartAt >= now.AddDays(-30) && m.EndAt < now &&
+                m.MeetingParticipants.Any(p => activeMemberIds.Contains(p.UserId) && p.AttendanceStatus == "ABSENT"), ct)
+            : 0;
         var evidence = active.Where(t => t.DueAt < now || t.Status == "BLOCKED" || t.UpdatedAt < now.AddDays(-7) || t.Returns >= 2)
             .Select(t => new EvidenceReferenceDto("TASK", $"TASK-{t.Id}", t.Title, null, null, t.Status)).ToList();
         evidence.AddRange(near.Select(d => new EvidenceReferenceDto("DELIVERABLE", $"D-{d.Id}", d.Title, null, null, "Chưa có phiên bản")));
@@ -69,7 +78,7 @@ internal static class ProgressRiskEnricher
 
             // Hybrid Supervised ML Ensemble (ONNX Runtime) + Hard Safety Guardrails
             // E2E-53: Never override INSUFFICIENT_DATA with ML guesses, and never downgrade HealthPulse RED below HIGH.
-            var mlEnabled = configuration?.GetValue<bool?>("AiAssistant:ProgressRiskMlEnabled") ?? true;
+            var mlEnabled = configuration?.GetValue<bool?>("AiAssistant:ProgressRiskMlEnabled") ?? false;
             if (mlEnabled && mlPredictor is { IsAvailable: true }
                 && !string.Equals(pulse.Status, "INSUFFICIENT_DATA", StringComparison.OrdinalIgnoreCase)
                 && (counts.Tasks + counts.Milestones > 0))

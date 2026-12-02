@@ -133,28 +133,40 @@ internal sealed partial class ProjectAiSetupService
 
         var saveReq = new SaveReviewGateTemplateRequest(
             request.ProjectPeriodId, code, name, mode, request.Major?.Trim() ?? "", "1.0", null, gatesInput);
-        var created = await reviewGates.SaveTemplate(saveReq, null, ct);
-        var templateId = long.TryParse(created.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedId) ? parsedId : 0L;
-
-        var result = new ApplyReviewGateSetupResultDto(
-            templateId, created.Code, created.Name, created.Status, created.GatesCount, false,
-            warnings.Count > 0 ? warnings : null);
-
-        db.AiSetupApplications.Add(new AiSetupApplication
+        await using var tx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        try
         {
-            ActorId = actorId,
-            IdempotencyKey = request.IdempotencyKey,
-            ScopeType = "REVIEW_GATE",
-            ProjectId = null,
-            RunId = request.RunId,
-            ResultJson = JsonSerializer.Serialize(result),
-            CreatedAt = clock.GetUtcNow().UtcDateTime
-        });
-        await db.SaveChangesAsync(ct);
+            var created = await reviewGates.SaveTemplate(saveReq, null, ct);
+            var templateId = long.TryParse(created.Id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedId) ? parsedId : 0L;
 
-        await audit.RecordAsync(new AuditEntry(actorId, "AI_REVIEW_GATE_SETUP_APPLIED", "REVIEW_GATE_TEMPLATE", templateId,
-            new Dictionary<string, object?> { ["runId"] = request.RunId, ["code"] = created.Code, ["gatesCount"] = created.GatesCount }), ct);
-        return result;
+            var result = new ApplyReviewGateSetupResultDto(
+                templateId, created.Code, created.Name, created.Status, created.GatesCount, false,
+                warnings.Count > 0 ? warnings : null);
+
+            db.AiSetupApplications.Add(new AiSetupApplication
+            {
+                ActorId = actorId,
+                IdempotencyKey = request.IdempotencyKey,
+                ScopeType = "REVIEW_GATE",
+                ProjectId = null,
+                RunId = request.RunId,
+                ResultJson = JsonSerializer.Serialize(result),
+                CreatedAt = clock.GetUtcNow().UtcDateTime
+            });
+            await db.SaveChangesAsync(ct);
+
+            await audit.RecordAsync(new AuditEntry(actorId, "AI_REVIEW_GATE_SETUP_APPLIED", "REVIEW_GATE_TEMPLATE", templateId,
+                new Dictionary<string, object?> { ["runId"] = request.RunId, ["code"] = created.Code, ["gatesCount"] = created.GatesCount }), ct);
+            if (tx is not null) await tx.CommitAsync(ct);
+            return result;
+        }
+        catch
+        {
+            if (tx is not null) await tx.RollbackAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<ApplyTopicBatchSetupResultDto> ApplyTopicBatchSetupAsync(
@@ -279,7 +291,9 @@ internal sealed partial class ProjectAiSetupService
                 }
                 if (reqList.Count < 2)
                 {
-                    var otherMajor = orgMajors.FirstOrDefault(m => !usedMajorIds.Contains(m.Id));
+                    // Prefer a second major from a different department for true interdisciplinary collaboration.
+                    var otherMajor = orgMajors.FirstOrDefault(m => m.DepartmentId != leadDeptId && !usedMajorIds.Contains(m.Id))
+                        ?? orgMajors.FirstOrDefault(m => !usedMajorIds.Contains(m.Id));
                     if (otherMajor is not null)
                     {
                         reqList.Add(new(otherMajor.Id, 1, 3, "Phụ trách phần phối hợp chuyên ngành liên kết."));
@@ -374,12 +388,19 @@ internal sealed partial class ProjectAiSetupService
             if (prev is not null) return prev with { Replay = true };
         }
 
-        await RequireDepartmentStaffActorAsync(actorId, ct);
+        var coldActor = await RequireDepartmentStaffActorAsync(actorId, ct);
 
         var scope = request.Scope?.Trim().ToUpperInvariant() == "COMMON" ? "COMMON" : "MAJOR_SPECIFIC";
         long? majorId = scope == "COMMON" ? null : request.MajorId;
-        if (scope == "MAJOR_SPECIFIC" && !majorId.HasValue)
-            throw new ArgumentException("Mẫu chấm nguội theo ngành cần chọn chuyên ngành áp dụng.");
+        if (scope == "MAJOR_SPECIFIC")
+        {
+            if (!majorId.HasValue)
+                throw new ArgumentException("Mẫu chấm nguội theo ngành cần chọn chuyên ngành áp dụng.");
+            var majorAllowed = await db.Majors.AsNoTracking()
+                .AnyAsync(m => m.Id == majorId.Value && m.IsActive && m.DepartmentId == coldActor.DepartmentId, ct);
+            if (!majorAllowed)
+                throw new ForbiddenException("Chuyên ngành đã chọn không hợp lệ hoặc không thuộc phạm vi bộ môn của bạn.");
+        }
 
         var warnings = new List<string>();
         var reports = new List<ColdReportInput>();
@@ -413,28 +434,40 @@ internal sealed partial class ProjectAiSetupService
         var templateName = string.IsNullOrWhiteSpace(request.Name) ? "Mẫu hồ sơ chấm nguội (AI)" : request.Name.Trim();
         if (templateName.Length > 200) templateName = templateName[..200];
 
-        var created = await coldService.CreateTemplate(
-            new CreateColdTemplateRequest(majorId, request.ProjectPeriodId, templateName, reports, scope), ct);
-
-        var result = new ApplyColdTemplateSetupResultDto(
-            created.Id, created.Name, created.Version, created.Scope ?? scope, created.Reports.Count, false,
-            warnings.Count > 0 ? warnings : null);
-
-        db.AiSetupApplications.Add(new AiSetupApplication
+        await using var coldTx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        try
         {
-            ActorId = actorId,
-            IdempotencyKey = request.IdempotencyKey,
-            ScopeType = "COLD_TEMPLATE",
-            ProjectId = null,
-            RunId = request.RunId,
-            ResultJson = JsonSerializer.Serialize(result),
-            CreatedAt = clock.GetUtcNow().UtcDateTime
-        });
-        await db.SaveChangesAsync(ct);
+            var created = await coldService.CreateTemplate(
+                new CreateColdTemplateRequest(majorId, request.ProjectPeriodId, templateName, reports, scope), ct);
 
-        await audit.RecordAsync(new AuditEntry(actorId, "AI_COLD_TEMPLATE_SETUP_APPLIED", "COLD_TEMPLATE", created.Id,
-            new Dictionary<string, object?> { ["runId"] = request.RunId, ["version"] = created.Version, ["reportsCount"] = created.Reports.Count }), ct);
-        return result;
+            var result = new ApplyColdTemplateSetupResultDto(
+                created.Id, created.Name, created.Version, created.Scope ?? scope, created.Reports.Count, false,
+                warnings.Count > 0 ? warnings : null);
+
+            db.AiSetupApplications.Add(new AiSetupApplication
+            {
+                ActorId = actorId,
+                IdempotencyKey = request.IdempotencyKey,
+                ScopeType = "COLD_TEMPLATE",
+                ProjectId = null,
+                RunId = request.RunId,
+                ResultJson = JsonSerializer.Serialize(result),
+                CreatedAt = clock.GetUtcNow().UtcDateTime
+            });
+            await db.SaveChangesAsync(ct);
+
+            await audit.RecordAsync(new AuditEntry(actorId, "AI_COLD_TEMPLATE_SETUP_APPLIED", "COLD_TEMPLATE", created.Id,
+                new Dictionary<string, object?> { ["runId"] = request.RunId, ["version"] = created.Version, ["reportsCount"] = created.Reports.Count }), ct);
+            if (coldTx is not null) await coldTx.CommitAsync(ct);
+            return result;
+        }
+        catch
+        {
+            if (coldTx is not null) await coldTx.RollbackAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<ApplyMilestoneTemplateSetupResultDto> ApplyMilestoneTemplateSetupAsync(
@@ -461,54 +494,66 @@ internal sealed partial class ProjectAiSetupService
         var name = string.IsNullOrWhiteSpace(request.Name) ? "Mẫu mốc đồ án (Nháp AI)" : request.Name.Trim();
         if (name.Length > 200) name = name[..200];
 
-        long templateId;
-        string templateName;
-        if (request.ExistingTemplateId.HasValue && request.ExistingTemplateId.Value > 0)
+        await using var msTx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        try
         {
-            templateId = request.ExistingTemplateId.Value;
-            templateName = name;
-        }
-        else
-        {
-            var tpl = await sender.Send(new CreateMilestoneTemplateCommand(name, request.Description?.Trim()), ct);
-            templateId = tpl.Id;
-            templateName = tpl.Name;
-        }
+            long templateId;
+            string templateName;
+            if (request.ExistingTemplateId.HasValue && request.ExistingTemplateId.Value > 0)
+            {
+                templateId = request.ExistingTemplateId.Value;
+                templateName = name;
+            }
+            else
+            {
+                var tpl = await sender.Send(new CreateMilestoneTemplateCommand(name, request.Description?.Trim()), ct);
+                templateId = tpl.Id;
+                templateName = tpl.Name;
+            }
 
-        var version = await sender.Send(new CreateMilestoneTemplateVersionCommand(templateId), ct);
-        var addedCount = 0;
-        for (var i = 0; i < request.Items.Count; i++)
-        {
-            var item = request.Items[i];
-            if (string.IsNullOrWhiteSpace(item.Title)) continue;
-            var startOff = item.StartOffsetDays is >= 0 ? item.StartOffsetDays : null;
-            var dueOff = item.DueOffsetDays is >= 0 ? item.DueOffsetDays : null;
-            if (startOff.HasValue && dueOff.HasValue && dueOff < startOff) dueOff = startOff;
-            await sender.Send(new AddMilestoneTemplateItemCommand(version.Id, new SaveMilestoneTemplateItemRequest(
-                item.Title.Trim().Length > 200 ? item.Title.Trim()[..200] : item.Title.Trim(),
-                item.Description?.Trim(),
-                startOff,
-                dueOff,
-                i)), ct);
-            addedCount++;
+            var version = await sender.Send(new CreateMilestoneTemplateVersionCommand(templateId), ct);
+            var addedCount = 0;
+            for (var i = 0; i < request.Items.Count; i++)
+            {
+                var item = request.Items[i];
+                if (string.IsNullOrWhiteSpace(item.Title)) continue;
+                var startOff = item.StartOffsetDays is >= 0 ? item.StartOffsetDays : null;
+                var dueOff = item.DueOffsetDays is >= 0 ? item.DueOffsetDays : null;
+                if (startOff.HasValue && dueOff.HasValue && dueOff < startOff) dueOff = startOff;
+                await sender.Send(new AddMilestoneTemplateItemCommand(version.Id, new SaveMilestoneTemplateItemRequest(
+                    item.Title.Trim().Length > 200 ? item.Title.Trim()[..200] : item.Title.Trim(),
+                    item.Description?.Trim(),
+                    startOff,
+                    dueOff,
+                    i)), ct);
+                addedCount++;
+            }
+
+            var result = new ApplyMilestoneTemplateSetupResultDto(templateId, version.Id, version.VersionNumber, templateName, "DRAFT", addedCount, false);
+            db.AiSetupApplications.Add(new AiSetupApplication
+            {
+                ActorId = actorId,
+                IdempotencyKey = request.IdempotencyKey,
+                ScopeType = "MILESTONE_TEMPLATE",
+                ProjectId = null,
+                RunId = request.RunId,
+                ResultJson = JsonSerializer.Serialize(result),
+                CreatedAt = clock.GetUtcNow().UtcDateTime
+            });
+            await db.SaveChangesAsync(ct);
+
+            await audit.RecordAsync(new AuditEntry(actorId, "AI_MILESTONE_TEMPLATE_SETUP_APPLIED", "MILESTONE_TEMPLATE_VERSION", version.Id,
+                new Dictionary<string, object?> { ["runId"] = request.RunId, ["templateId"] = templateId, ["itemsCount"] = addedCount }), ct);
+            if (msTx is not null) await msTx.CommitAsync(ct);
+            return result;
         }
-
-        var result = new ApplyMilestoneTemplateSetupResultDto(templateId, version.Id, version.VersionNumber, templateName, "DRAFT", addedCount, false);
-        db.AiSetupApplications.Add(new AiSetupApplication
+        catch
         {
-            ActorId = actorId,
-            IdempotencyKey = request.IdempotencyKey,
-            ScopeType = "MILESTONE_TEMPLATE",
-            ProjectId = null,
-            RunId = request.RunId,
-            ResultJson = JsonSerializer.Serialize(result),
-            CreatedAt = clock.GetUtcNow().UtcDateTime
-        });
-        await db.SaveChangesAsync(ct);
-
-        await audit.RecordAsync(new AuditEntry(actorId, "AI_MILESTONE_TEMPLATE_SETUP_APPLIED", "MILESTONE_TEMPLATE_VERSION", version.Id,
-            new Dictionary<string, object?> { ["runId"] = request.RunId, ["templateId"] = templateId, ["itemsCount"] = addedCount }), ct);
-        return result;
+            if (msTx is not null) await msTx.RollbackAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     private async Task<(long DepartmentId, long OrganizationId)> RequireDepartmentStaffActorAsync(long actorId, CancellationToken ct)

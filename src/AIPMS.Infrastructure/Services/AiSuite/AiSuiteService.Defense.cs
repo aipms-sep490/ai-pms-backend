@@ -194,10 +194,10 @@ internal sealed partial class AiSuiteService
         if (committeeRole is not ("CHAIR" or "REVIEWER" or "SECRETARY")) committeeRole = "REVIEWER";
 
         var systemPrompt = AiSuiteIdentity + " " +
-            "[AI_SUITE_DEFENSE_EVAL] Đóng vai Giám khảo Hội đồng Bảo vệ chấm thử câu trả lời luyện tập của sinh viên (có thể được nhập tay hoặc nhận diện từ giọng nói Web Speech). " +
-            "Chấm công tâm trên thang 0..10 (chỉ mang tính luyện tập cá nhân, không phải điểm hội đồng chính thức), chỉ rõ điểm mạnh, ý còn thiếu, đưa ra mẫu câu trả lời thuyết phục hơn và 1 câu hỏi xoáy tiếp nối (followUpProbe). " +
+            "[AI_SUITE_DEFENSE_EVAL] Đóng vai Cố vấn luyện tập bảo vệ đồ án góp ý định tính cho câu trả lời thử của sinh viên (KHÔNG chấm điểm số 0..10 để tránh neo điểm hội đồng). " +
+            "Đánh giá mức độ thuyết phục định tính (STRONG | ADEQUATE | NEEDS_IMPROVEMENT), chỉ rõ điểm mạnh, ý còn thiếu, đưa ra mẫu câu trả lời thuyết phục hơn và 1 câu hỏi xoáy tiếp nối (followUpProbe). " +
             "Trả ONLY raw JSON (không bọc code fence): " +
-            "{\"score\":number,\"verdict\":\"STRONG\"|\"ADEQUATE\"|\"NEEDS_IMPROVEMENT\",\"feedback\":string,\"strengths\":string[],\"missingPoints\":string[],\"improvedAnswerSample\":string,\"followUpProbe\":string|null}.";
+            "{\"verdict\":\"STRONG\"|\"ADEQUATE\"|\"NEEDS_IMPROVEMENT\",\"feedback\":string,\"strengths\":string[],\"missingPoints\":string[],\"improvedAnswerSample\":string,\"followUpProbe\":string|null}.";
 
         var raw = await CallAiAsync(systemPrompt, new
         {
@@ -215,15 +215,14 @@ internal sealed partial class AiSuiteService
         if (doc is not null)
         {
             var r = doc.RootElement;
-            var score = ReadDecimal(r, "score", 0m, 10m) ?? 7.0m;
-            var verdict = ReadString(r, "verdict", score >= 7.5m ? "STRONG" : score >= 5.5m ? "ADEQUATE" : "NEEDS_IMPROVEMENT", 24).ToUpperInvariant();
+            var verdict = ReadString(r, "verdict", "ADEQUATE", 24).ToUpperInvariant();
             if (verdict is not ("STRONG" or "ADEQUATE" or "NEEDS_IMPROVEMENT")) verdict = "ADEQUATE";
             await RecordAuditAsync(actor, "AI_SUITE_DEFENSE_EVAL", "PROJECT", projectId, ct);
             return new DefenseAnswerEvalDto(
                 projectId,
-                score,
+                0m,
                 verdict,
-                ReadString(r, "feedback", "Đã chấm thử câu trả lời.", 1500),
+                ReadString(r, "feedback", "Đã hoàn tất nhận xét định tính cho câu trả lời luyện tập.", 1500),
                 ReadStringArray(r, "strengths", 5, 240),
                 ReadStringArray(r, "missingPoints", 5, 240),
                 ReadString(r, "improvedAnswerSample", "", 1500),

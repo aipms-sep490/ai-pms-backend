@@ -128,8 +128,10 @@ public sealed class OnnxMultilingualEmbeddingProvider : IEmbeddingProvider, IDis
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "ONNX embedding inference failed; falling back to HashedNgram.");
-            return HashedNgramEmbeddingProvider.Embed(text);
+            // Never mix incompatible HashedNgram vectors into an active E5 ONNX vector space;
+            // return a zero vector so dense cosine is 0 and BM25 lexical ranking safely handles the query.
+            logger.LogWarning(ex, "ONNX embedding inference failed; returning zero vector to avoid vector-space mismatch.");
+            return new float[VectorDim];
         }
     }
 

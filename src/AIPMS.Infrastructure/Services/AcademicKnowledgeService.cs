@@ -497,20 +497,9 @@ internal sealed partial class AcademicKnowledgeService(
                         }
                         else if (kind == "GROUNDED" && ids.Length == 0)
                         {
-                            if (insufficientExplicit == true)
-                            {
-                                kind = "INSUFFICIENT_EVIDENCE";
-                                insufficient = true;
-                            }
-                            else if (projectSummaryData is not null)
-                            {
-                                insufficient = false;
-                            }
-                            else
-                            {
-                                kind = officialIds.Count > 0 ? "INSUFFICIENT_EVIDENCE" : "GENERAL";
-                                insufficient = kind == "INSUFFICIENT_EVIDENCE";
-                            }
+                            // Anti-hallucination guard: never label an answer GROUNDED without at least one verified citation ID.
+                            kind = (officialIds.Count > 0 || projectSummaryData is not null) ? "INSUFFICIENT_EVIDENCE" : "GENERAL";
+                            insufficient = kind == "INSUFFICIENT_EVIDENCE";
                         }
                         else if (kind == "INSUFFICIENT_EVIDENCE")
                         {
@@ -526,7 +515,20 @@ internal sealed partial class AcademicKnowledgeService(
                         if (expectedDraftKind != null && draft is null)
                             throw new JsonException("The provider did not return the requested editable draft.");
 
-                        answer = SanitizePersona(generated);
+                        var sanitizedAnswer = SanitizePersona(generated);
+                        if (insufficient && ids.Length == 0)
+                        {
+                            var lowerAns = sanitizedAnswer.ToLowerInvariant();
+                            var acknowledgesGap = lowerAns.Contains("chưa đủ") || lowerAns.Contains("không đủ")
+                                || lowerAns.Contains("chưa có") || lowerAns.Contains("không tìm thấy")
+                                || lowerAns.Contains("thiếu") || lowerAns.Contains("insufficient")
+                                || lowerAns.Contains("không thể xác nhận");
+                            if (!acknowledgesGap)
+                            {
+                                sanitizedAnswer = "Hiện chưa có đủ căn cứ trong tài liệu quy chế đã công bố hoặc dữ liệu đồ án để khẳng định câu trả lời cho câu hỏi này. Vui lòng nêu rõ học kỳ/chuyên ngành hoặc đối chiếu trực tiếp quy định chính thức của Khoa.";
+                            }
+                        }
+                        answer = sanitizedAnswer;
                         answerType = kind;
                         status = insufficient ? "INSUFFICIENT_EVIDENCE" : "COMPLETED";
                         citations = citations.Where((_, i) => ids.Contains($"DOC-{i + 1}")).ToArray();
@@ -860,7 +862,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (string.IsNullOrWhiteSpace(version) || version.Length > 64 || string.IsNullOrWhiteSpace(content) || content.Length > 100000 || file?.Length > 255 || (from.HasValue && to.HasValue && from >= to)) throw new ArgumentException("Invalid version, content or effective dates.");
         if (document.Versions.Any(v => v.Version == version.Trim())) throw new ConflictException("Version already exists.");
         if (inputs?.Count > 100) throw new ArgumentException("At most 100 chunks are allowed.");
-        var chunks = inputs is { Count: > 0 } ? inputs : SplitSemanticOverlapChunks(content.Trim(), maxChunkChars: 900, overlapChars: 150);
+        var chunks = inputs is { Count: > 0 } ? inputs : SplitSemanticOverlapChunks(content.Trim(), maxChunkChars: 850, overlapChars: 150);
         if (chunks.Any(c => string.IsNullOrWhiteSpace(c.Content) || c.Content.Length > 4000 || c.Heading?.Length > 500 || c.PageNumber < 1)) throw new ArgumentException("Invalid chunk content, heading or page.");
         var v = new AcademicKnowledgeDocumentVersion { Document = document, Version = version.Trim(), Content = content.Trim(), SourceFileName = file, SourceChecksum = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))), EffectiveFrom = from, EffectiveTo = to, CreatedBy = actor, CreatedAt = now };
         var i = 0;
@@ -945,7 +947,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (remaining.Length > 0 && result.Count < 100 && (result.Count == 0 || !result[^1].Content.EndsWith(remaining, StringComparison.Ordinal)))
             result.Add(new KnowledgeChunkInput(activeHeading, null, remaining));
 
-        return result.Count > 0 ? result : [new KnowledgeChunkInput(null, null, content[..Math.Min(1000, content.Length)])];
+        return result.Count > 0 ? result : [new KnowledgeChunkInput(null, null, content[..Math.Min(850, content.Length)])];
     }
     private static KnowledgeDocumentDto ToDto(AcademicKnowledgeDocument x) => new(x.Id, x.Title, x.DocumentType, x.DepartmentId, x.AcademicSemesterId, x.ProjectPeriodId, x.Status, x.CurrentVersion, x.CreatedAt, x.UpdatedAt);
     private static KnowledgeVersionDto ToVersionDto(AcademicKnowledgeDocumentVersion x) => new(x.Id, x.DocumentId, x.Version, x.Status, x.SourceFileName, x.EffectiveFrom, x.EffectiveTo, x.CreatedAt, x.PublishedAt, x.Chunks.Count);

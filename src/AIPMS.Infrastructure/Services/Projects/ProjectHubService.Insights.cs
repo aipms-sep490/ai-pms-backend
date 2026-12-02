@@ -131,13 +131,45 @@ internal sealed partial class ProjectHubService
         RequireAuditTimelineScope(ctx);
         var take = Math.Clamp(limit, 1, 200);
         var pid = projectId.ToString();
-        var marker = $"\"projectId\":{projectId}";
-        return await db.AuditLogs.AsNoTracking()
+        var mComma = $"\"projectId\":{projectId},";
+        var mBrace = $"\"projectId\":{projectId}}}";
+        var mSpaceComma = $"\"projectId\": {projectId},";
+        var mSpaceBrace = $"\"projectId\": {projectId}}}";
+        var candidates = await db.AuditLogs.AsNoTracking()
             .Where(a => (a.EntityType == "PROJECT" && a.EntityId == pid)
-                || (a.DetailsJson != null && a.DetailsJson.Contains(marker)))
+                || (a.DetailsJson != null && (a.DetailsJson.Contains(mComma) || a.DetailsJson.Contains(mBrace)
+                    || a.DetailsJson.Contains(mSpaceComma) || a.DetailsJson.Contains(mSpaceBrace))))
             .OrderByDescending(a => a.OccurredAt)
+            .Take(take * 2)
+            .Select(a => new { a.Id, a.ActorUserId, a.Action, a.EntityType, a.EntityId, a.Outcome, a.OccurredAt, a.DetailsJson })
+            .ToArrayAsync(ct);
+
+        static bool MatchesExactProjectId(string? detailsJson, long targetId)
+        {
+            if (string.IsNullOrWhiteSpace(detailsJson)) return false;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(detailsJson);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+                if (doc.RootElement.TryGetProperty("projectId", out var prop))
+                {
+                    if (prop.ValueKind == System.Text.Json.JsonValueKind.Number && prop.TryGetInt64(out var val))
+                        return val == targetId;
+                    if (prop.ValueKind == System.Text.Json.JsonValueKind.String && long.TryParse(prop.GetString(), out var sval))
+                        return sval == targetId;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return candidates
+            .Where(a => (a.EntityType == "PROJECT" && a.EntityId == pid) || MatchesExactProjectId(a.DetailsJson, projectId))
             .Take(take)
             .Select(a => new ProjectAuditTimelineEntryDto(a.Id, a.ActorUserId, a.Action, a.EntityType, a.EntityId, a.Outcome, a.OccurredAt))
-            .ToArrayAsync(ct);
+            .ToArray();
     }
 }

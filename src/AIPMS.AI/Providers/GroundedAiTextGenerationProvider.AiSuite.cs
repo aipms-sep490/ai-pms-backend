@@ -109,20 +109,29 @@ public sealed partial class GroundedAiTextGenerationProvider
     private static string GenerateDefenseEvalFallback(JsonElement root)
     {
         var answer = ReadStr(root, "studentAnswer");
-        var words = answer.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
-        var score = words >= 50 ? 8.0m : words >= 25 ? 6.8m : 5.2m;
-        var verdict = score >= 7.5m ? "STRONG" : score >= 6.0m ? "ADEQUATE" : "NEEDS_IMPROVEMENT";
+        var outline = ReadStr(root, "suggestedOutline");
+        var hasEvidenceSignals = answer.Contains('%') || answer.Any(char.IsDigit)
+            || answer.Contains("kiểm thử", StringComparison.OrdinalIgnoreCase)
+            || answer.Contains("test", StringComparison.OrdinalIgnoreCase)
+            || answer.Contains("dữ liệu", StringComparison.OrdinalIgnoreCase);
+        var verdict = hasEvidenceSignals && answer.Length >= 80 ? "ADEQUATE" : "NEEDS_IMPROVEMENT";
+        var strengths = new List<string> { "Đã đưa ra phản hồi trực tiếp theo câu hỏi luyện tập." };
+        if (hasEvidenceSignals) strengths.Add("Có đề cập dẫn chứng hoặc số liệu/kiểm thử minh họa.");
+        var missingPoints = new List<string>();
+        if (!hasEvidenceSignals) missingPoints.Add("Chưa có số liệu kiểm chứng, kịch bản test hoặc dẫn chứng thực tế từ đồ án.");
+        missingPoints.Add("Nên bổ sung rõ đánh đổi kỹ thuật/nghiệp vụ (trade-off) và phương án dự phòng khi có sự cố.");
+        if (!string.IsNullOrWhiteSpace(outline))
+            missingPoints.Add($"Đối chiếu lại đầy đủ các ý trọng tâm theo dàn ý gợi ý: {outline}");
+
         return JsonSerializer.Serialize(new
         {
-            score,
+            score = 0m,
             verdict,
-            feedback = words >= 40
-                ? "Câu trả lời có mạch lập luận rõ và chạm đúng trọng tâm câu hỏi. Nên bổ sung thêm con số kiểm thử hoặc ví dụ luồng thực tế để thuyết phục hội đồng hơn."
-                : "Câu trả lời còn khá ngắn, cần mở rộng thêm lập luận kỹ thuật, dẫn chứng kiểm thử và nêu rõ phương án dự phòng.",
-            strengths = new[] { "Trả lời thẳng vào câu hỏi", "Ngôn ngữ mạch lạc" },
-            missingPoints = new[] { "Thiếu số liệu/bằng chứng kiểm chứng cụ thể", "Chưa nêu rõ giới hạn hoặc trade-off kỹ thuật" },
-            improvedAnswerSample = "Bắt đầu bằng khẳng định trực tiếp (1 câu), tiếp theo giải thích cơ chế kiến trúc/triển khai bằng 2-3 gạch đầu dòng, và kết thúc bằng số liệu kiểm thử thực tế trên hệ thống.",
-            followUpProbe = "Nếu quy mô người dùng tăng gấp 10 lần, điểm nghẽn đầu tiên trong thiết kế này nằm ở đâu?"
+            feedback = "Nhận xét định tính tham khảo (chế độ dự phòng cục bộ — không chấm điểm số): hãy cấu trúc câu trả lời theo 3 bước (khẳng định chính, cơ chế triển khai và bằng chứng kiểm chứng thực tế).",
+            strengths,
+            missingPoints,
+            improvedAnswerSample = "1) Nêu thẳng kết luận cốt lõi (1 câu). 2) Giải thích cơ chế triển khai hoặc quy trình xử lý chính (2–3 ý ngắn). 3) Chốt bằng kết quả đo lường/kiểm thử thực tế của nhóm và phương án dự phòng.",
+            followUpProbe = "Nếu dữ liệu hoặc lượng người dùng tăng đột biến trong thực tế, điểm nghẽn đầu tiên cần xử lý là gì?"
         });
     }
 

@@ -12,11 +12,18 @@ public static class ContributionScoring
     public const int MinimumActivity = 3;
     public static ContributionSummaryDto Summarize(IReadOnlyList<ContributionMemberDto> members)
     {
-        var values = members.Select(m => m.ActivityScore).ToArray();
+        var totalScore = members.Sum(m => m.ActivityScore);
+        var enriched = members
+            .Select(m => m with
+            {
+                TeamSharePercent = totalScore > 0 ? Math.Round(m.ActivityScore * 100.0 / totalScore, 1) : 0.0
+            })
+            .ToArray();
+        var values = enriched.Select(m => m.ActivityScore).ToArray();
         if (values.Length < 2 || values.Sum() < MinimumActivity)
-            return new("INSUFFICIENT_DATA", null, members, TotalCount: members.Count);
+            return new("INSUFFICIENT_DATA", null, enriched, TotalCount: enriched.Length);
         var average = values.Average();
-        return new("SUFFICIENT", values.Select(v => Math.Pow(v - average, 2)).Average(), members, TotalCount: members.Count);
+        return new("SUFFICIENT", values.Select(v => Math.Pow(v - average, 2)).Average(), enriched, TotalCount: enriched.Length);
     }
 
     public static ContributionSummaryDto Page(ContributionSummaryDto summary, int page, int pageSize) => summary with

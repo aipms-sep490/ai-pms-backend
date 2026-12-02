@@ -178,7 +178,11 @@ public sealed class AiSuiteServiceTests
             mock.Questions[0].Question,
             "Hệ thống dùng Clean Architecture, optimistic concurrency token, transaction SQL Server và kiểm thử tự động 1500+ test case để đảm bảo độ tin cậy và nhất quán dữ liệu.",
             "CHAIR"), Ct);
-        Assert.True(evalAns.Score > 0);
+        // Qualitative coaching only (no numeric 0-10 score anchoring in mock defense practice)
+        Assert.Equal(0m, evalAns.Score);
+        Assert.Contains(evalAns.Verdict, new[] { "STRONG", "ADEQUATE", "NEEDS_IMPROVEMENT" });
+        Assert.NotEmpty(evalAns.Strengths);
+        Assert.NotEmpty(evalAns.MissingPoints);
         Assert.False(string.IsNullOrWhiteSpace(evalAns.Feedback));
 
         // Independent gate reviewer (user 5) generates gate script (obeying D17/QĐ-06 COI)

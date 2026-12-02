@@ -181,6 +181,13 @@ public sealed partial class ProjectRepository
             project.TrackCode = scope.TrackCode;
         if (string.IsNullOrWhiteSpace(project.MktAttributionLimits) && !string.IsNullOrWhiteSpace(scope.MktAttributionLimitsNote))
             project.MktAttributionLimits = scope.MktAttributionLimitsNote;
+        if (string.Equals(scope.TrackCode, AcademicTrackCodes.MktOnly, StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrWhiteSpace(project.MktAttributionLimits))
+        {
+            throw new AIPMS.Domain.Exceptions.DomainException(
+                "Đề tài chuyên ngành Marketing bắt buộc khai báo giải trình giới hạn quy kết và phạm vi đo lường trước khi gửi duyệt.",
+                WorkflowErrorCodes.AttributionLimitsRequired);
+        }
         var majors = await context.ProjectMajors.Where(m => m.ProjectId == project.Id).Select(m => m.MajorId).ToArrayAsync(ct);
         await ValidateProjectMajorsAsync(project.TeamId, majors, ct);
         var requiredIds = scope.Requirements.Select(r => r.MajorId).ToArray();

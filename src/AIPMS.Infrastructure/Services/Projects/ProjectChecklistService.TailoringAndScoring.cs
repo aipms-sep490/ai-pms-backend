@@ -386,13 +386,18 @@ internal sealed partial class ProjectChecklistService
             throw new ConflictException("A current or former primary supervisor or discipline mentor cannot score the independent GATE_REVIEWER checklist column (D17).", WorkflowErrorCodes.EvaluatorRoleConflict);
 
         var now = Now;
-        var hasReviewerAssignment = await db.GateReviewerAssignments.AsNoTracking()
-            .AnyAsync(a => a.GateInstanceId == checklist.GateInstanceId && a.ReviewerId == ActorId
+        var reviewerAssignments = await db.GateReviewerAssignments.AsNoTracking()
+            .Where(a => a.GateInstanceId == checklist.GateInstanceId && a.ReviewerId == ActorId
                 && a.Status != "REVOKED"
                 && (a.ValidFrom == null || a.ValidFrom <= now)
-                && (a.ValidUntil == null || now <= a.ValidUntil), ct);
-        if (!hasReviewerAssignment)
+                && (a.ValidUntil == null || now <= a.ValidUntil))
+            .Select(a => new { a.Scope, a.MajorId })
+            .ToArrayAsync(ct);
+        if (reviewerAssignments.Length == 0)
             throw new ForbiddenException("An active GATE_REVIEWER assignment on this gate is required to score the independent checklist column.");
+
+        var hasAllScope = reviewerAssignments.Any(a => a.MajorId is null && a.Scope is "COMMON" or "HYBRID" or "ALL" or "");
+        var allowedReviewerMajors = reviewerAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
 
         var byCode = checklist.Items.ToDictionary(i => i.ItemCode, StringComparer.OrdinalIgnoreCase);
         foreach (var entry in request.Items ?? [])
@@ -401,11 +406,32 @@ internal sealed partial class ProjectChecklistService
                 throw new DomainException($"Unknown checklist item '{entry.ItemCode}'.", "UNKNOWN_CHECKLIST_ITEM");
             if (!item.IsApplicable)
                 throw new DomainException($"Item '{item.ItemCode}' is marked N/A and excluded from scoring.", "ITEM_NOT_APPLICABLE");
+            if (!hasAllScope && item.MajorId.HasValue && !allowedReviewerMajors.Contains(item.MajorId.Value))
+                throw new ForbiddenException($"Reviewer cannot score checklist item '{item.ItemCode}' outside their assigned major scope.");
             if (entry.Score is not (0.0m or 0.5m or 1.0m))
                 throw new DomainException("Reviewer score must be 1.0 (Met), 0.5 (Partial), or 0.0 (Not Met).", "INVALID_CHECKLIST_SCORE");
-            item.ReviewerScore = entry.Score;
-            item.ReviewerNotes = entry.Notes?.Trim();
-            item.ReviewerBy = ActorId;
+
+            var incomingNote = entry.Notes?.Trim();
+            if (item.ReviewerBy.HasValue && item.ReviewerBy.Value != ActorId && item.ReviewerScore.HasValue)
+            {
+                // Preserve prior reviewer's evaluation without silent overwrite by averaging scores & appending attributed notes.
+                item.ReviewerScore = Math.Round((item.ReviewerScore.Value + entry.Score) / 2m, 2, MidpointRounding.AwayFromZero);
+                if (!string.IsNullOrWhiteSpace(incomingNote))
+                {
+                    var tagged = $"[Phản biện #{ActorId}]: {incomingNote}";
+                    item.ReviewerNotes = string.IsNullOrWhiteSpace(item.ReviewerNotes)
+                        ? tagged
+                        : item.ReviewerNotes.Contains(tagged, StringComparison.Ordinal)
+                            ? item.ReviewerNotes
+                            : $"{item.ReviewerNotes}\n{tagged}";
+                }
+            }
+            else
+            {
+                item.ReviewerScore = entry.Score;
+                item.ReviewerNotes = incomingNote;
+                item.ReviewerBy = ActorId;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(request.ReviewerRecommendation))
@@ -413,7 +439,12 @@ internal sealed partial class ProjectChecklistService
             var rec = request.ReviewerRecommendation.Trim().ToUpperInvariant();
             if (rec is not ("PENDING" or "RECOMMEND_DEFENSE" or "NOT_RECOMMENDED"))
                 throw new DomainException("Invalid reviewer recommendation.", "INVALID_RECOMMENDATION");
-            checklist.ReviewerRecommendation = rec;
+            // Preserve veto: if another reviewer already recorded NOT_RECOMMENDED, do not silently overwrite it with RECOMMEND_DEFENSE.
+            if (!(checklist.ReviewerRecommendation == "NOT_RECOMMENDED" && rec == "RECOMMEND_DEFENSE"
+                  && checklist.Items.Any(i => i.ReviewerBy.HasValue && i.ReviewerBy.Value != ActorId)))
+            {
+                checklist.ReviewerRecommendation = rec;
+            }
             checklist.Review3ConsensusStatus = ComputeConsensus(checklist.AdvisorRecommendation, checklist.ReviewerRecommendation);
         }
 

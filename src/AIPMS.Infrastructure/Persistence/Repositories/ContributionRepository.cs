@@ -126,14 +126,62 @@ public sealed class ContributionRepository(AipmsDbContext context) : IContributi
             && m.JoinedAt <= at && (!m.LeftAt.HasValue || at <= m.LeftAt.Value));
 
         var assignments = await context.TaskAssignees.Where(a => a.Task.Milestone.ProjectId == projectId)
-            .Select(a => new { a.UserId, a.AssignedAt, a.TaskId, a.Task.Title, a.Task.Status, a.Task.CompletedAt })
+            .Select(a => new
+            {
+                a.UserId,
+                a.AssignedAt,
+                a.TaskId,
+                a.Task.MilestoneId,
+                a.Task.Title,
+                a.Task.Status,
+                a.Task.Priority,
+                a.Task.DueAt,
+                a.Task.CompletedAt,
+                ReworkCount = a.Task.TaskStatusHistories.Count(h => h.OldStatus == "IN_REVIEW" && h.NewStatus == "IN_PROGRESS")
+            })
             .AsNoTracking().ToListAsync(ct);
+
+        static double PriorityWeight(string? priority) => (priority?.Trim().ToUpperInvariant()) switch
+        {
+            "CRITICAL" or "URGENT" => 2.0,
+            "HIGH" => 1.5,
+            "LOW" => 0.75,
+            _ => 1.0
+        };
+
         var activities = new List<Activity>();
+        var weightedPointsByUser = new Dictionary<long, double>();
+        var onTimeDoneByUser = new Dictionary<long, int>();
+        var dueTrackedDoneByUser = new Dictionary<long, int>();
+        var reworkedDoneByUser = new Dictionary<long, int>();
+        var contributorsByMilestone = new Dictionary<long, HashSet<long>>();
+
         foreach (var task in assignments.Where(a => a.Status == "DONE" && a.CompletedAt.HasValue
                      && a.AssignedAt <= a.CompletedAt && MemberAt(a.UserId, a.CompletedAt.Value)).GroupBy(a => a.TaskId))
         {
             var assignees = task.DistinctBy(a => a.UserId).ToArray();
-            activities.AddRange(assignees.Select(a => new Activity(a.UserId, "TASK", a.TaskId, a.Title, a.CompletedAt!.Value, 1d / assignees.Length)));
+            var weight = PriorityWeight(assignees[0].Priority);
+            var perAssignee = Math.Round(weight / assignees.Length, 3);
+            foreach (var a in assignees)
+            {
+                activities.Add(new Activity(a.UserId, "TASK", a.TaskId, a.Title, a.CompletedAt!.Value, perAssignee));
+                weightedPointsByUser[a.UserId] = weightedPointsByUser.GetValueOrDefault(a.UserId) + perAssignee;
+                if (a.DueAt.HasValue)
+                {
+                    dueTrackedDoneByUser[a.UserId] = dueTrackedDoneByUser.GetValueOrDefault(a.UserId) + 1;
+                    if (a.CompletedAt!.Value <= a.DueAt.Value)
+                        onTimeDoneByUser[a.UserId] = onTimeDoneByUser.GetValueOrDefault(a.UserId) + 1;
+                }
+                if (a.ReworkCount > 0)
+                    reworkedDoneByUser[a.UserId] = reworkedDoneByUser.GetValueOrDefault(a.UserId) + 1;
+
+                if (!contributorsByMilestone.TryGetValue(a.MilestoneId, out var set))
+                {
+                    set = new HashSet<long>();
+                    contributorsByMilestone[a.MilestoneId] = set;
+                }
+                set.Add(a.UserId);
+            }
         }
         activities.AddRange(await context.ProgressReports.Where(r => r.ProjectId == projectId
                 && (r.Status == "SUBMITTED" || r.Status == "REVIEWED") && r.SubmittedAt != null)
@@ -141,8 +189,26 @@ public sealed class ContributionRepository(AipmsDbContext context) : IContributi
         activities.AddRange(await context.MeetingParticipants.Where(p => p.Meeting.ProjectId == projectId
                 && p.Meeting.Status == "COMPLETED" && p.AttendanceStatus == "ATTENDED")
             .Select(p => new Activity(p.UserId, "MEETING", p.MeetingId, p.Meeting.Title, p.Meeting.StartAt, 1)).ToListAsync(ct));
-        activities.AddRange(await context.DeliverableVersions.Where(v => v.Deliverable.ProjectId == projectId)
-            .Select(v => new Activity(v.SubmittedBy, "DELIVERABLE_VERSION", v.Id, v.Deliverable.Title, v.SubmittedAt, 1)).ToListAsync(ct));
+
+        var deliverableVersions = await context.DeliverableVersions
+            .Where(v => v.Deliverable.ProjectId == projectId)
+            .Select(v => new { v.Id, v.SubmittedBy, v.SubmittedAt, v.Deliverable.Title, v.Deliverable.MilestoneId })
+            .AsNoTracking()
+            .ToListAsync(ct);
+        foreach (var v in deliverableVersions)
+        {
+            var creditedUsers = new HashSet<long>();
+            if (MemberAt(v.SubmittedBy, v.SubmittedAt)) creditedUsers.Add(v.SubmittedBy);
+            if (v.MilestoneId.HasValue && contributorsByMilestone.TryGetValue(v.MilestoneId.Value, out var milestoneContributors))
+            {
+                foreach (var uid in milestoneContributors)
+                    if (MemberAt(uid, v.SubmittedAt)) creditedUsers.Add(uid);
+            }
+            if (creditedUsers.Count == 0) creditedUsers.Add(v.SubmittedBy);
+            var share = Math.Round(1.0 / creditedUsers.Count, 3);
+            foreach (var uid in creditedUsers)
+                activities.Add(new Activity(uid, "DELIVERABLE_VERSION", v.Id, v.Title, v.SubmittedAt, share));
+        }
         // File evidence explains existing work without increasing credit merely by uploading more files.
         activities.AddRange(await context.Files.Where(f =>
                 (f.Task != null && f.Task.Milestone.ProjectId == projectId)
@@ -161,9 +227,23 @@ public sealed class ContributionRepository(AipmsDbContext context) : IContributi
         {
             var items = byUser.GetValueOrDefault(member.Key) ?? [];
             int Count(string type) => items.Count(e => e.SourceType == type);
+            var completedTasks = Count("TASK");
+            var onTimeCount = onTimeDoneByUser.GetValueOrDefault(member.Key);
+            var dueTracked = dueTrackedDoneByUser.GetValueOrDefault(member.Key);
+            var reworkedCount = reworkedDoneByUser.GetValueOrDefault(member.Key);
+            double? onTimeRate = dueTracked > 0 ? Math.Round(onTimeCount * 100.0 / dueTracked, 1) : null;
+            double? reworkRate = completedTasks > 0 ? Math.Round(reworkedCount * 100.0 / completedTasks, 1) : null;
+            var weightedPts = Math.Round(weightedPointsByUser.GetValueOrDefault(member.Key), 2);
             members.Add(new(member.Key, member.First().FullName,
-                assignments.Count(a => a.UserId == member.Key && MemberAt(member.Key, a.AssignedAt)), Count("TASK"),
-                Count("PROGRESS_REPORT"), Count("MEETING"), Count("DELIVERABLE_VERSION"), items.Sum(e => e.Credit), items.Length, Count("FILE")));
+                assignments.Count(a => a.UserId == member.Key && MemberAt(member.Key, a.AssignedAt)), completedTasks,
+                Count("PROGRESS_REPORT"), Count("MEETING"), Count("DELIVERABLE_VERSION"),
+                Math.Round(items.Sum(e => e.Credit), 2), items.Length, Count("FILE"),
+                TeamSharePercent: 0,
+                OnTimeRate: onTimeRate,
+                ReworkRate: reworkRate,
+                WeightedTaskPoints: weightedPts,
+                OnTimeCompletedTasks: onTimeCount,
+                ReworkedTasks: reworkedCount));
             evidence.Add(new(member.Key, items));
         }
         return new(ContributionScoring.RuleVersion, members, evidence);

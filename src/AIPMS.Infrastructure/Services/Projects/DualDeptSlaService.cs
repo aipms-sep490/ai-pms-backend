@@ -173,6 +173,61 @@ internal sealed class DualDeptSlaService(AipmsDbContext db, TimeProvider clock) 
             }
         }
 
+        // 3. Cross-discipline Task Handoff 48h Nudge (WAITING_FOR_IT / WAITING_FOR_MKT)
+        var handoffCutoff = nowUtc.AddHours(-48);
+        var staleHandoffTasks = await db.Tasks.AsNoTracking()
+            .Where(t => t.DeletedAt == null
+                && t.Status != "DONE" && t.Status != "CANCELLED"
+                && (t.HandoffFlag == "WAITING_FOR_IT" || t.HandoffFlag == "WAITING_FOR_MKT")
+                && (t.HandoffFlaggedAt ?? t.UpdatedAt) <= handoffCutoff)
+            .Select(t => new { t.Id, t.Title, t.HandoffFlag, ProjectId = t.Milestone.ProjectId, TeamId = t.Milestone.Project.TeamId })
+            .Take(200)
+            .ToListAsync(ct);
+
+        if (staleHandoffTasks.Count > 0)
+        {
+            var handoffTeamIds = staleHandoffTasks.Select(t => t.TeamId).Distinct().ToArray();
+            var handoffProjectIds = staleHandoffTasks.Select(t => t.ProjectId).Distinct().ToArray();
+            var memberLookup = (await db.TeamMembers.AsNoTracking()
+                .Where(m => handoffTeamIds.Contains(m.TeamId) && m.LeftAt == null)
+                .Select(m => new { m.TeamId, m.UserId })
+                .ToArrayAsync(ct))
+                .ToLookup(x => x.TeamId, x => x.UserId);
+            var supervisorLookup = (await db.SupervisorAssignments.AsNoTracking()
+                .Where(a => handoffProjectIds.Contains(a.ProjectId) && a.EndedAt == null)
+                .Select(a => new { a.ProjectId, a.SupervisorProfile.UserId })
+                .ToArrayAsync(ct))
+                .ToLookup(x => x.ProjectId, x => x.UserId);
+
+            foreach (var task in staleHandoffTasks)
+            {
+                var alreadyNudged = await db.Set<WorkflowSlaNotification>().AsNoTracking()
+                    .AnyAsync(x => x.EntityType == "TASK_HANDOFF" && x.EntityId == task.Id && x.SlaTier == "HANDOFF_48H", ct);
+                if (alreadyNudged) continue;
+
+                db.Set<WorkflowSlaNotification>().Add(new WorkflowSlaNotification
+                {
+                    EntityType = "TASK_HANDOFF",
+                    EntityId = task.Id,
+                    RoundNumber = 1,
+                    DepartmentId = 0,
+                    SlaTier = "HANDOFF_48H",
+                    SentAt = nowUtc
+                });
+
+                var recipients = memberLookup[task.TeamId].Concat(supervisorLookup[task.ProjectId]).Distinct().ToArray();
+                if (recipients.Length > 0)
+                {
+                    var waitingLabel = task.HandoffFlag == "WAITING_FOR_IT" ? "nhánh CNTT" : "nhánh Marketing";
+                    await V4WorkflowNotificationHelper.EmitAsync(
+                        db, actorUserId, "TASK_HANDOFF_NUDGE",
+                        $"Nhắc bàn giao chéo quá 48 giờ: {task.Title}",
+                        $"Công việc \"{task.Title}\" đang chờ {waitingLabel} quá 48 giờ. Nhóm cần phối hợp tháo gỡ để tránh ảnh hưởng tiến độ chung.",
+                        "TASK", task.Id, recipients, nowUtc, enqueueEmail: false, ct, excludeActor: false);
+                }
+            }
+        }
+
         await db.SaveChangesAsync(ct);
         return new SlaSweepResultDto(
             events.Count(e => e.SlaTier == "REMINDER_48H"),

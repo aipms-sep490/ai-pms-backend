@@ -48,7 +48,10 @@ internal sealed class ProjectHealthPulseCalculator(AipmsDbContext db) : IProject
             .Include(r => r.Evidence)
             .Where(r => distinctIds.Contains(r.GateInstance.ProjectId)
                 && r.Required
-                && r.VerificationStatus != "WAIVED_WITHDRAWN")
+                && r.VerificationStatus != "WAIVED_WITHDRAWN"
+                && (r.GateInstance.Status != "PLANNED"
+                    || (r.GateInstance.WindowStart != null && r.GateInstance.WindowStart <= nowUtc)
+                    || r.Evidence.Any()))
             .Select(r => new
             {
                 r.GateInstance.ProjectId,

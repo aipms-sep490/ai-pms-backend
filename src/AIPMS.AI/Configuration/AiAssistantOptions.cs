@@ -20,7 +20,7 @@ public sealed class AiAssistantOptions
     public bool KnowledgeEnabled { get; set; } = false;
     public bool DeliverableReviewEnabled { get; set; } = false;
     public bool ProgressRiskEnabled { get; set; } = false;
-    public bool ProgressRiskMlEnabled { get; set; } = true;
+    public bool ProgressRiskMlEnabled { get; set; } = false;
     public string ProgressRiskOnnxModelPath { get; set; } = "";
     public bool TopicSimilarityEnabled { get; set; } = false;
     public bool PreSemesterAiEnabled { get; set; } = false;
