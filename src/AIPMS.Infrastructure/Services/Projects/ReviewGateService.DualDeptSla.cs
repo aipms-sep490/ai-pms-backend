@@ -38,7 +38,7 @@ internal sealed partial class ReviewGateService
         await RequireDepartmentStaff(token);
         var projectStatus = await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Status).SingleOrDefaultAsync(token)
             ?? throw new NotFoundException("Project", projectId);
-        if (projectStatus != "ACTIVE")
+        if (projectStatus is not ("ACTIVE" or "FINAL_SUBMISSION"))
             throw new ConflictException("Gate round scope decisions can only be recorded while the project is ACTIVE (D18).", WorkflowErrorCodes.ProjectNotActive);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, token, true);
         await RequireProjectRead(projectId, scope, token);
@@ -55,10 +55,7 @@ internal sealed partial class ReviewGateService
         var latestRound = await db.Set<ReviewGatePackage>().AsNoTracking()
             .Where(p => p.GateInstanceId == gate.Id)
             .Select(p => (int?)p.RoundNumber)
-            .MaxAsync(token) ?? 0;
-
-        if (latestRound == 0)
-            throw new ConflictException("Nhóm sinh viên chưa gửi gói hồ sơ thẩm định cho cổng này.", WorkflowErrorCodes.GateNotInReview);
+            .MaxAsync(token) ?? 1;
 
         if (input.RoundNumber != latestRound)
             throw new ConflictException(

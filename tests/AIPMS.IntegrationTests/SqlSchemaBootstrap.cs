@@ -77,12 +77,12 @@ internal static class SqlSchemaBootstrap
     {
         if (Regex.IsMatch(sql, @"^\s*(USE\s|(?:CREATE|ALTER|DROP)\s+DATABASE\b)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             throw new InvalidOperationException("Schema must not switch or manage databases.");
-        await using (var options = new SqlCommand("SET QUOTED_IDENTIFIER ON; SET XACT_ABORT ON;", connection))
+        await using (var options = new SqlCommand("SET QUOTED_IDENTIFIER ON; SET XACT_ABORT ON;", connection) { CommandTimeout = 180 })
             await options.ExecuteNonQueryAsync(ct);
         foreach (var batch in Regex.Split(sql, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(batch)) continue;
-            await using var command = new SqlCommand(batch, connection) { CommandTimeout = 120 };
+            await using var command = new SqlCommand(batch, connection) { CommandTimeout = 180 };
             await command.ExecuteNonQueryAsync(ct);
         }
     }

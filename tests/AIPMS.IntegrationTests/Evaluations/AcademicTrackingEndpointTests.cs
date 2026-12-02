@@ -366,14 +366,16 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal(2, nextSlot.Allocations.Single().SlotNumber);
         var preview = await Body<AutoSchedulePreviewDto>(await staff.PostAsJsonAsync(url + "/preview", request));
         Assert.Single(preview.Allocations, a => a.ProjectId == x.S.ProjectId && a.RoomId == roomId);
-        var adminPreview = await Body<AutoSchedulePreviewDto>(await admin.PostAsJsonAsync(url + "/preview", request));
-        Assert.Single(adminPreview.Allocations, a => a.ProjectId == x.S.ProjectId && a.RoomId == roomId);
+        // NEW-01: Platform ADMIN without DEPARTMENT_STAFF authority cannot run academic defense auto-scheduling.
+        var adminPreviewRes = await admin.PostAsJsonAsync(url + "/preview", request);
+        Assert.Equal(HttpStatusCode.Forbidden, adminPreviewRes.StatusCode);
         await using (var db = database.CreateContext())
             Assert.False(await db.Set<DefenseSession>().AnyAsync(s => s.ProjectId == x.S.ProjectId));
         var apply = new AutoScheduleApplyRequest(preview.Allocations, preview.ConcurrencyToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync(url + "/apply", apply)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(url + "/apply",
             apply with { Exclusions = [new RoomSchedulingExclusion(roomId, request.StartDate, 1)] })).StatusCode);
-        var result = await Body<AutoScheduleApplyDto>(await admin.PostAsJsonAsync(url + "/apply", apply));
+        var result = await Body<AutoScheduleApplyDto>(await staff.PostAsJsonAsync(url + "/apply", apply));
         Assert.True(result.Success); Assert.Equal(1, result.CreatedSessionsCount);
         Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(url + "/apply", apply)).StatusCode);
         await using (var db = database.CreateContext())
@@ -389,7 +391,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
     {
         using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
         var gate = await AddSchedulingGates(x.S);
-        using var admin = app.CreateAuthenticatedClient(x.S.Scope.Users.Admin);
+        using var staff = app.CreateAuthenticatedClient(x.S.Scope.Users.Staff);
         long roomId;
         await using (var db = database.CreateContext())
         {
@@ -410,10 +412,10 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         }
         await CompleteCold(app, x.S, x.Major, x.S.Scope.Users.NewLecturer);
         var url = $"/api/v1/project-periods/{x.S.PeriodId}/defense-sessions/auto-schedule/preview";
-        var preview = await Body<AutoSchedulePreviewDto>(await admin.PostAsJsonAsync(url,
+        var preview = await Body<AutoSchedulePreviewDto>(await staff.PostAsJsonAsync(url,
             new AutoSchedulePreviewRequest(new DateOnly(2026, 9, 14), new DateOnly(2026, 9, 14), [roomId])));
         Assert.Equal(2, Assert.Single(preview.Allocations).SlotNumber);
-        var available = await Body<RoomDto[]>(await admin.GetAsync(
+        var available = await Body<RoomDto[]>(await staff.GetAsync(
             $"/api/v1/project-periods/{x.S.PeriodId}/rooms/availability?date=2026-09-14&startAt=08:00&endAt=08:45"));
         Assert.DoesNotContain(available, room => room.Id == roomId);
     }
@@ -423,7 +425,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
     {
         using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
         await AddSchedulingGates(x.S, "REVISION_REQUIRED");
-        using var admin = app.CreateAuthenticatedClient(x.S.Scope.Users.Admin);
+        using var staff = app.CreateAuthenticatedClient(x.S.Scope.Users.Staff);
         long roomId;
         await using (var db = database.CreateContext())
         {
@@ -438,7 +440,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         await CompleteCold(app, x.S, x.Major, x.S.Scope.Users.NewLecturer);
         var url = $"/api/v1/project-periods/{x.S.PeriodId}/defense-sessions/auto-schedule/preview";
         var input = new AutoSchedulePreviewRequest(new DateOnly(2026, 9, 14), new DateOnly(2026, 9, 14), [roomId]);
-        var blocked = await Body<AutoSchedulePreviewDto>(await admin.PostAsJsonAsync(url, input));
+        var blocked = await Body<AutoSchedulePreviewDto>(await staff.PostAsJsonAsync(url, input));
         Assert.Empty(blocked.Allocations);
         Assert.Contains(blocked.Conflicts, c => c.ProjectId == x.S.ProjectId && c.Reason == "REVIEW_GATE_3_NOT_PASSED");
         await using (var db = database.CreateContext())
@@ -449,7 +451,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
             r4.WindowEnd = DefenseSchedulingRules.SlotV4(new DateOnly(2026, 9, 14), 1, false).End.UtcDateTime;
             r4.ConcurrencyToken = Guid.NewGuid(); await db.SaveChangesAsync();
         }
-        var limited = await Body<AutoSchedulePreviewDto>(await admin.PostAsJsonAsync(url, input));
+        var limited = await Body<AutoSchedulePreviewDto>(await staff.PostAsJsonAsync(url, input));
         Assert.Single(limited.Allocations);
         Assert.Equal(1, limited.Allocations.Single().SlotNumber);
         await using (var db = database.CreateContext())
@@ -459,7 +461,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
             committee.ConcurrencyToken = Guid.NewGuid();
             await db.SaveChangesAsync();
         }
-        var staleApply = await admin.PostAsJsonAsync(url.Replace("/preview", "/apply"),
+        var staleApply = await staff.PostAsJsonAsync(url.Replace("/preview", "/apply"),
             new AutoScheduleApplyRequest(limited.Allocations, limited.ConcurrencyToken));
         Assert.Equal(HttpStatusCode.Conflict, staleApply.StatusCode);
         await using (var verify = database.CreateContext())

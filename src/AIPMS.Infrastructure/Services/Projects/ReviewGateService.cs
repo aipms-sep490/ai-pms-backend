@@ -1043,7 +1043,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
         var projectStatus = await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Status).SingleOrDefaultAsync(token)
             ?? throw new NotFoundException("Project", projectId);
-        if (projectStatus != "ACTIVE")
+        if (projectStatus is not ("ACTIVE" or "FINAL_SUBMISSION"))
             throw new ConflictException("Review gate reviewers can only be assigned while the project is ACTIVE (D18).", WorkflowErrorCodes.ProjectNotActive);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, token, true);
         await RequireProjectRead(projectId, scope, token);
