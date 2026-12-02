@@ -603,19 +603,25 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var gates = rows.Select(x => x.GateInstance).GroupBy(g => g.Id).Select(g => g.First()).ToArray();
         var submitterNames = await LoadSubmitterNamesAsync(gates, ct);
         var gateIds = gates.Select(g => g.Id).ToArray();
-        var latestPackageByGate = gateIds.Length == 0
-            ? new Dictionary<long, long>()
+        var latestPackageRows = gateIds.Length == 0
+            ? []
             : (await db.Set<ReviewGatePackage>().AsNoTracking()
+                .Include(p => p.Items)
                 .Where(p => gateIds.Contains(p.GateInstanceId))
-                .Select(p => new { p.GateInstanceId, p.Id, p.RoundNumber })
                 .ToListAsync(ct))
                 .GroupBy(p => p.GateInstanceId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.RoundNumber).First().Id);
+                .Select(g => g.OrderByDescending(p => p.RoundNumber).First())
+                .ToArray();
+        var latestPackageByGate = latestPackageRows.ToDictionary(p => p.GateInstanceId, p => p.Id);
+        var pinnedEvidenceByGate = latestPackageRows.ToDictionary(
+            p => p.GateInstanceId,
+            p => (IReadOnlyDictionary<long, long>)p.Items.GroupBy(i => i.RequirementId).ToDictionary(g => g.Key, g => g.First().EvidenceId));
         var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync(gates, latestPackageByGate, ct);
         return new(ids.Where(byId.ContainsKey).Select(id =>
             AssignmentDto(byId[id], projects[byId[id].GateInstance.ProjectId], submitterNames,
                 latestPackageByGate.TryGetValue(byId[id].GateInstanceId, out var pkgId) ? pkgId : null,
-                verificationsByReq, requiredCountByReq)).ToArray(), page, pageSize, total);
+                verificationsByReq, requiredCountByReq,
+                pinnedEvidenceByGate.GetValueOrDefault(byId[id].GateInstanceId))).ToArray(), page, pageSize, total);
     }
 
     public async Task<FileDownload> DownloadEvidence(long projectId, string gateCode, long requirementId, int version, CancellationToken ct)
@@ -628,7 +634,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("ReviewGateEvidence", requirementId);
         if (!await IsAdmin(ct))
         {
-            if (!await CanReadEvidence(projectId, scope, evidence.Requirement, ct))
+            if (!await CanReadEvidence(projectId, scope, evidence.Requirement, ct, evidenceId: evidence.Id))
             {
                 var now = Now;
                 var hasRevokedOrExpired = await db.GateReviewerAssignments.AsNoTracking().AnyAsync(
@@ -751,7 +757,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
     private async Task EnsureCanReadGateEvidenceAsync(long projectId, ProjectAcademicScope scope, GateEvidence evidence, CancellationToken ct)
     {
         if (await IsAdmin(ct)) return;
-        if (await CanReadEvidence(projectId, scope, evidence.Requirement, ct)) return;
+        if (await CanReadEvidence(projectId, scope, evidence.Requirement, ct, evidenceId: evidence.Id)) return;
         var now = Now;
         var hasRevokedOrExpired = await db.GateReviewerAssignments.AsNoTracking().AnyAsync(
             x => x.GateInstanceId == evidence.Requirement.GateInstanceId && x.ReviewerId == Actor
@@ -778,7 +784,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         {
             var evidence = requirement.Evidence.OrderByDescending(e => e.Version).FirstOrDefault();
             if (evidence is null) continue;
-            if (!await IsAdmin(ct) && !await CanReadEvidence(projectId, scope, requirement, ct))
+            if (!await IsAdmin(ct) && !await CanReadEvidence(projectId, scope, requirement, ct, evidenceId: evidence.Id))
             {
                 var now = Now;
                 var hasRevokedOrExpired = await db.GateReviewerAssignments.AsNoTracking().AnyAsync(
@@ -854,7 +860,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ? new Dictionary<long, long> { [row.GateInstanceId] = latestPackage.Id }
             : new Dictionary<long, long>();
         var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync([row.GateInstance], pkgMap, token);
-        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPackage?.Id, verificationsByReq, requiredCountByReq);
+        var pinnedMap = latestPackage?.Items.GroupBy(i => i.RequirementId).ToDictionary(g => g.Key, g => g.First().EvidenceId);
+        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPackage?.Id, verificationsByReq, requiredCountByReq, pinnedMap);
     }, ct);
 
     private async Task RecomputeRequirementAggregateStatusAsync(
@@ -926,9 +933,9 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         if (input.Decision is not ("PASSED" or "REVISION_REQUIRED") || string.IsNullOrWhiteSpace(input.Notes)) throw new ValidationException(new Dictionary<string, string[]> { ["decision"] = ["A decision and notes are required."] });
         var latestPkg = await db.Set<ReviewGatePackage>().AsNoTracking()
+            .Include(p => p.Items)
             .Where(p => p.GateInstanceId == row.GateInstanceId)
             .OrderByDescending(p => p.RoundNumber)
-            .Select(p => new { p.Id, p.RoundNumber })
             .FirstOrDefaultAsync(token);
         var latestPkgId = latestPkg?.Id;
         if (input.PackageId.HasValue && latestPkgId != input.PackageId.Value)
@@ -991,7 +998,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ? new Dictionary<long, long> { [row.GateInstanceId] = latestPkgId.Value }
             : new Dictionary<long, long>();
         var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync([row.GateInstance], pkgMap, token);
-        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPkgId, verificationsByReq, requiredCountByReq);
+        var decidePinnedMap = latestPkg?.Items.GroupBy(i => i.RequirementId).ToDictionary(g => g.Key, g => g.First().EvidenceId);
+        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token), latestPkgId, verificationsByReq, requiredCountByReq, decidePinnedMap);
     }, ct);
 
     public Task<AssignedReviewItemDto> Assign(CreateReviewGateAssignmentRequest input, CancellationToken ct) => transactions.InTransactionAsync(async token =>
@@ -999,7 +1007,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await RequireDepartmentStaff(token);
         if (!long.TryParse(input.ProjectId, out var projectId) || projectId <= 0 || input.ReviewerId <= 0 || string.IsNullOrWhiteSpace(input.GateCode))
             throw new ValidationException(new Dictionary<string, string[]> { ["assignment"] = ["Project, gate and reviewer are required."] });
-        await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
+        if (db.Database.IsRelational())
+            await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, token, true);
         await RequireProjectRead(projectId, scope, token);
         var gate = await db.ProjectGateInstances.Include(x => x.Requirements).ThenInclude(x => x.Evidence).SingleOrDefaultAsync(x => x.ProjectId == projectId && x.Code == input.GateCode, token)
@@ -1213,7 +1222,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         if (string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length > 128)
             throw new ValidationException(new Dictionary<string, string[]> { ["idempotencyKey"] = ["Idempotency-Key header (1..128 characters) is required to submit a gate package snapshot."] });
 
-        await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
+        if (db.Database.IsRelational())
+            await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
         var project = await db.Projects.SingleOrDefaultAsync(x => x.Id == projectId, token) ?? throw new NotFoundException("Project", projectId);
         if (project.Status != "ACTIVE")
             throw new ConflictException("Review gate packages can only be submitted while the project is ACTIVE (D18).", WorkflowErrorCodes.ProjectNotActive);
@@ -1247,6 +1257,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 .Where(x => x.ProjectId == projectId).OrderBy(x => x.Sequence).ToArrayAsync(token);
             return await TimelineDto(project, scope, existingTimeline, token);
         }
+
+        if (gate.Status == "IN_REVIEW")
+            throw new ConflictException(
+                $"Hồ sơ cổng {gate.Code} đã được gửi và đóng băng để Phản biện thẩm định. Chỉ có thể nộp vòng mới khi cổng chuyển sang trạng thái Cần chỉnh sửa (REVISION_REQUIRED).",
+                WorkflowErrorCodes.GateAlreadySubmitted);
 
         CheckToken(gate.ConcurrencyToken, input.ConcurrencyToken);
         if (gate.ReviewEligibility == "BLOCKED" && gate.Status != "REVISION_REQUIRED") throw new ConflictException("The previous gate must be passed before submitting this gate.");
@@ -1635,8 +1650,26 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var feedbacks = await db.Set<AIPMS.Infrastructure.Persistence.Generated.Models.SupervisorFeedback>().AsNoTracking()
             .Where(x => x.ProjectId == project.Id).OrderByDescending(x => x.CreatedAt).Take(20)
             .Select(x => new SupervisorFeedbackDto(x.GateCode ?? "GENERAL", x.FeedbackText, x.CreatedAt, x.SupervisorAssignment.SupervisorProfile.User.FullName)).ToArrayAsync(ct);
+        var currentAlreadySubmitted = current is not null && current.Status == "IN_REVIEW";
+        var canSubmitPackage = leader
+            && current is not null
+            && current.ReviewEligibility == "READY"
+            && current.Status == "PLANNED";
+        var canSubmitRevision = leader
+            && current is not null
+            && current.Status == "REVISION_REQUIRED";
+        var currentRoundNumber = current is not null && latestPackages.TryGetValue(current.Id, out var currentPkg)
+            ? currentPkg.RoundNumber
+            : (int?)null;
+        var capabilityBlockingReasons = !leader
+            ? new[] { "Chỉ trưởng nhóm mới được nộp minh chứng." }
+            : currentAlreadySubmitted
+                ? new[] { currentRoundNumber.HasValue
+                    ? $"Đã gửi gói hồ sơ thẩm định Vòng {currentRoundNumber.Value} — đang chờ Hội đồng Phản biện duyệt."
+                    : "Đã gửi gói hồ sơ thẩm định — đang chờ Hội đồng Phản biện duyệt." }
+                : Array.Empty<string>();
         return new(project.Id.ToString(), project.Code, project.Title, mode, string.Join(" + ", majorNames), policyVersion, current?.Code ?? "", timelineGates,
-            new(leader && current is not null && current.ReviewEligibility == "READY", leader && current is not null && current.Status == "REVISION_REQUIRED", leader ? [] : ["Chỉ trưởng nhóm mới được nộp minh chứng."]),
+            new(canSubmitPackage, canSubmitRevision, capabilityBlockingReasons, leader),
             academicProgress, academicSource, defenseReady, defenseReady is null ? "NOT_CONFIGURED" : defenseReady.Value ? "READY" : "BLOCKED", disciplineProgress, feedbacks, taskProgress);
     }
 
@@ -1673,15 +1706,42 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 ? reqNotes
                 : [new("REVISION_REQUIRED", null, "Cổng đang yêu cầu chỉnh sửa và nộp lại theo góp ý thẩm định.")];
         }
-        if (g.ReviewEligibility == "BLOCKED" && g.Sequence > 1)
+        if (g.Status == "LOCKED" || (g.ReviewEligibility == "BLOCKED" && g.Sequence > 1))
             return [new("PREVIOUS_GATE_REQUIRED", null, "Cổng trước chưa đạt.")];
-        return requirements.Where(x => x.Required && x.VerificationStatus != "ACCEPTED")
-            .Select(x => new ReviewGateBlockingReasonDto("EVIDENCE_REQUIRED", x.Code, "Minh chứng bắt buộc chưa được chấp thuận."))
-            .ToArray();
+        var blockers = new List<ReviewGateBlockingReasonDto>();
+        foreach (var x in requirements)
+        {
+            if (!x.Required || x.VerificationStatus is "ACCEPTED" or "WAIVED_WITHDRAWN") continue;
+            var latest = x.Evidence.OrderByDescending(e => e.Version).FirstOrDefault();
+            if (latest?.ScanStatus == FileScanStatuses.Quarantined || x.VerificationStatus == FileScanStatuses.Quarantined)
+            {
+                blockers.Add(new("EVIDENCE_QUARANTINED", x.Code, "Tệp minh chứng bị cách ly an toàn — vui lòng tải lên tệp hợp lệ khác."));
+                continue;
+            }
+            if (x.VerificationStatus == "REJECTED")
+            {
+                blockers.Add(new("EVIDENCE_REJECTED", x.Code,
+                    !string.IsNullOrWhiteSpace(x.ReviewerFeedback)
+                        ? x.ReviewerFeedback!.Trim()
+                        : "Minh chứng bị từ chối — cần chỉnh sửa và nộp lại."));
+                continue;
+            }
+            if (g.Status == "PLANNED" && x.LatestEvidenceId is null && latest is null)
+            {
+                blockers.Add(new("EVIDENCE_MISSING", x.Code, "Chưa tải lên minh chứng bắt buộc."));
+            }
+        }
+        return blockers;
     }
-    private static ReviewGateArtifactDto? Artifact(ProjectGateRequirement r, string gateCode, IReadOnlyDictionary<long, string>? submitterNames = null)
+    private static ReviewGateArtifactDto? Artifact(
+        ProjectGateRequirement r,
+        string gateCode,
+        IReadOnlyDictionary<long, string>? submitterNames = null,
+        long? pinnedEvidenceId = null)
     {
-        var latest = r.Evidence.OrderByDescending(x => x.Version).FirstOrDefault();
+        var latest = pinnedEvidenceId.HasValue
+            ? r.Evidence.FirstOrDefault(x => x.Id == pinnedEvidenceId.Value)
+            : r.Evidence.OrderByDescending(x => x.Version).FirstOrDefault();
         return latest is null ? null : new(latest.Version, latest.ArtifactName, latest.SubmittedAt, latest.SubmittedBy.ToString(), latest.Notes,
             latest.ContentType, latest.SizeBytes, latest.Sha256,
             $"/api/v1/projects/{latest.ProjectId}/review-gates/{gateCode}/requirements/{latest.RequirementId}/evidence/{latest.Version}/download",
@@ -1909,18 +1969,52 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         IReadOnlyDictionary<long, string>? submitterNames = null,
         long? latestPackageId = null,
         IReadOnlyDictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>>? verificationsByReq = null,
-        IReadOnlyDictionary<long, int>? requiredCountByReq = null) => new(
-        x.Id.ToString(), project.Id.ToString(), project.Code, project.Title, x.GateInstance.Code, x.GateInstance.Title,
-        x.Scope, x.GateInstance.WindowEnd, x.Status, x.LatestDecision,
-        x.GateInstance.Requirements.Where(r => CoversRequirement(x, r))
-            .Select(r => new StudentGateRequirementDto(
-                r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
-                r.VerificationStatus, Artifact(r, x.GateInstance.Code, submitterNames), r.ReviewerFeedback,
-                r.MajorId, r.TargetStudentId,
-                verificationsByReq?.GetValueOrDefault(r.Id),
-                requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1)).ToArray(),
-        x.ReviewerNotes, x.ConcurrencyToken.ToString("N"), LatestPackageId: latestPackageId, GateInstanceId: x.GateInstanceId,
-        GateStatus: x.GateInstance.Status);
+        IReadOnlyDictionary<long, int>? requiredCountByReq = null,
+        IReadOnlyDictionary<long, long>? pinnedEvidenceByReq = null)
+    {
+        // TK-W2-07: Never leak unsubmitted draft uploads to reviewers before the team submits the gate package.
+        var hideUnsubmittedDrafts = string.Equals(x.GateInstance.Status, "PLANNED", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(x.GateInstance.Status, "LOCKED", StringComparison.OrdinalIgnoreCase);
+
+        var requirementDtos = x.GateInstance.Requirements.Where(r => CoversRequirement(x, r))
+            .Select(r =>
+            {
+                if (hideUnsubmittedDrafts)
+                {
+                    return new StudentGateRequirementDto(
+                        r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
+                        "PENDING", null, null,
+                        r.MajorId, r.TargetStudentId, null,
+                        requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1);
+                }
+
+                ReviewGateArtifactDto? artifact;
+                if (pinnedEvidenceByReq is not null)
+                {
+                    artifact = pinnedEvidenceByReq.TryGetValue(r.Id, out var pinnedId)
+                        ? Artifact(r, x.GateInstance.Code, submitterNames, pinnedId)
+                        : null;
+                }
+                else
+                {
+                    artifact = Artifact(r, x.GateInstance.Code, submitterNames);
+                }
+
+                return new StudentGateRequirementDto(
+                    r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
+                    artifact is null ? "PENDING" : r.VerificationStatus, artifact, r.ReviewerFeedback,
+                    r.MajorId, r.TargetStudentId,
+                    verificationsByReq?.GetValueOrDefault(r.Id),
+                    requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1);
+            }).ToArray();
+
+        return new(
+            x.Id.ToString(), project.Id.ToString(), project.Code, project.Title, x.GateInstance.Code, x.GateInstance.Title,
+            x.Scope, x.GateInstance.WindowEnd, x.Status, x.LatestDecision,
+            requirementDtos,
+            x.ReviewerNotes, x.ConcurrencyToken.ToString("N"), LatestPackageId: latestPackageId, GateInstanceId: x.GateInstanceId,
+            GateStatus: x.GateInstance.Status);
+    }
     private async Task<ProjectReviewMatrixRowDto> MatrixRow(long projectId, CancellationToken ct)
     {
         var project = await db.Projects.AsNoTracking().Include(x => x.ProjectMajors).ThenInclude(x => x.Major).ThenInclude(x => x.Department).SingleAsync(x => x.Id == projectId, ct);

@@ -39,7 +39,8 @@ internal sealed partial class ReviewGateService
         ProjectAcademicScope scope,
         ProjectGateRequirement requirement,
         CancellationToken ct,
-        bool forTimeline = false)
+        bool forTimeline = false,
+        long? evidenceId = null)
     {
         if (requirement.Scope is not ("COMMON" or "INTEGRATION" or "MAJOR_SPECIFIC" or "INDIVIDUAL")) return false;
         if (requirement.Scope is "MAJOR_SPECIFIC" or "INDIVIDUAL" && (!requirement.MajorId.HasValue || !scope.MajorIds.Contains(requirement.MajorId.Value)))
@@ -76,7 +77,35 @@ internal sealed partial class ReviewGateService
                 && (x.ValidUntil == null || now <= x.ValidUntil))
             .ToArrayAsync(ct);
         if (activeReviewAssignments.Any(a => CoversRequirement(a, requirement)))
+        {
+            if (forTimeline) return true;
+
+            // TK-W2-07: Reviewers cannot download or preview draft files before the team officially submits the gate package.
+            var gateStatus = requirement.GateInstance?.Status
+                ?? await db.ProjectGateInstances.AsNoTracking()
+                    .Where(g => g.Id == requirement.GateInstanceId)
+                    .Select(g => g.Status)
+                    .SingleOrDefaultAsync(ct);
+            if (string.Equals(gateStatus, "PLANNED", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(gateStatus, "LOCKED", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (evidenceId.HasValue)
+            {
+                var submittedPackageIds = await db.Set<ReviewGatePackage>().AsNoTracking()
+                    .Where(p => p.GateInstanceId == requirement.GateInstanceId)
+                    .Select(p => p.Id)
+                    .ToArrayAsync(ct);
+                if (submittedPackageIds.Length > 0)
+                {
+                    var isPinnedInPackage = await db.Set<ReviewGatePackageItem>().AsNoTracking()
+                        .AnyAsync(i => submittedPackageIds.Contains(i.PackageId)
+                            && i.EvidenceId == evidenceId.Value, ct);
+                    if (!isPinnedInPackage) return false;
+                }
+            }
             return true;
+        }
 
         // Project visibility alone never grants access to another department's evidence.
         if (!await IsStaff(ct)) return false;

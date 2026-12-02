@@ -14,6 +14,12 @@ internal static class AcademicAssignmentGuard
 
     internal static async Task LockProjectAsync(AipmsDbContext db, long projectId, CancellationToken ct)
     {
+        if (!db.Database.IsRelational())
+        {
+            if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
+                throw new NotFoundException("Project", projectId);
+            return;
+        }
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Academic assignments require a transaction.");
         var rows = await db.Database.SqlQuery<long>($"SELECT id AS Value FROM dbo.projects WITH (XLOCK, HOLDLOCK) WHERE id = {projectId}").ToListAsync(ct);
