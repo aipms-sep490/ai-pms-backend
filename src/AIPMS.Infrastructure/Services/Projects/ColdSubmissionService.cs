@@ -108,7 +108,7 @@ internal sealed partial class ColdSubmissionService(AipmsDbContext db, IEvaluati
         package.ProjectId, item.ReportType, item.Scope, item.MajorId, item.StudentId, row.Version, row.Status, row.Note,
         row.CreatedBy, DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc), Utc(row.SubmittedAt), Utc(row.LockedAt), row.ConcurrencyToken.ToString("N"),
         row.Files.OrderBy(f => f.FileId).Select(f => new ColdFileDto(f.FileId, f.FileName, f.ContentType, f.SizeBytes, f.Sha256,
-            $"/api/v1/cold-submissions/{row.Id}/files/{f.FileId}/download")).ToArray());
+            $"/api/v1/cold-submissions/{row.Id}/files/{f.FileId}/download", "READY")).ToArray());
     private static DateTime? Utc(DateTime? date) => date.HasValue ? DateTime.SpecifyKind(date.Value, DateTimeKind.Utc) : null;
 
     private async Task TemplateScope(long? majorId, long periodId, CancellationToken ct, bool write = false)

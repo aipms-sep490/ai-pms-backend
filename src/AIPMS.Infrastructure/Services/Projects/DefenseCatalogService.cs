@@ -162,6 +162,20 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
         var committeeIds = rows.Select(r => r.CommitteeId).Distinct().ToArray();
         var committees = await db.Set<DefenseCommittee>().AsNoTracking().Where(c => committeeIds.Contains(c.Id))
             .Select(c => new { c.Id, c.Name }).ToDictionaryAsync(c => c.Id, ct);
+        var committeeMembers = await (
+            from m in db.Set<DefenseCommitteeMember>().AsNoTracking()
+            join u in db.Users.AsNoTracking() on m.UserId equals u.Id
+            where committeeIds.Contains(m.CommitteeId)
+            orderby m.Role, u.FullName
+            select new { m.CommitteeId, m.UserId, u.FullName, m.Role }
+        ).ToArrayAsync(ct);
+        var evaluatorsByCommittee = committeeMembers
+            .GroupBy(m => m.CommitteeId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<PeriodDefenseEvaluatorDto>)g
+                    .Select(x => new PeriodDefenseEvaluatorDto(x.UserId, x.FullName, x.Role))
+                    .ToArray());
         var roomIds = rows.Where(r => r.RoomId.HasValue).Select(r => r.RoomId!.Value).Distinct().ToArray();
         var rooms = await db.Set<Room>().AsNoTracking().Where(r => roomIds.Contains(r.Id)).ToDictionaryAsync(r => r.Id, ct);
         var scopes = await db.Set<ProjectRegistrationSnapshot>().AsNoTracking().Where(s => ids.Contains(s.ProjectId))
@@ -187,7 +201,8 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
                 s.RoomId, s.RoomId.HasValue && rooms.TryGetValue(s.RoomId.Value, out var room) ? room.Code : s.Room,
                 slotNumber, local, localEnd, s.Status, s.ConcurrencyToken.ToString("N"),
                 actor.Staff && actor.DepartmentId == leads.GetValueOrDefault(s.ProjectId)
-                    && s.Status == "SCHEDULED" && s.StartAt > Now);
+                    && s.Status == "SCHEDULED" && s.StartAt > Now,
+                Evaluators: evaluatorsByCommittee.GetValueOrDefault(s.CommitteeId) ?? []);
         }).ToArray();
     }
     public async Task<IReadOnlyList<RoomDto>> AvailableRooms(long periodId, DateOnly date, TimeOnly startAt, TimeOnly endAt, CancellationToken ct)

@@ -17,13 +17,15 @@ internal static class DeliverableMapper
             f.TaskId ?? f.DeliverableVersionId ?? f.ProgressReportId ?? f.MeetingId ?? f.SupervisorFeedbackId ?? 0,
             f.OriginalFileName, f.MimeType ?? "application/octet-stream", f.FileSizeBytes,
             f.ChecksumSha256 ?? "", f.UploadedBy, f.CreatedAt,
-            f.UploadedByNavigation != null ? f.UploadedByNavigation.FullName : null);
+            f.UploadedByNavigation != null ? f.UploadedByNavigation.FullName : null,
+            f.ScanStatus, f.ScanDetails);
 
     public static ProjectFileDto ToDto(this M.File f, string? uploadedByName = null) => new(f.Id,
         f.TaskId.HasValue ? "TASK" : f.DeliverableVersionId.HasValue ? "VERSION" : f.ProgressReportId.HasValue ? "REPORT" : f.MeetingId.HasValue ? "MEETING" : "FEEDBACK",
         f.TaskId ?? f.DeliverableVersionId ?? f.ProgressReportId ?? f.MeetingId ?? f.SupervisorFeedbackId ?? 0,
         f.OriginalFileName, f.MimeType ?? "application/octet-stream", f.FileSizeBytes,
-        f.ChecksumSha256 ?? "", f.UploadedBy, f.CreatedAt, uploadedByName ?? f.UploadedByNavigation?.FullName);
+        f.ChecksumSha256 ?? "", f.UploadedBy, f.CreatedAt, uploadedByName ?? f.UploadedByNavigation?.FullName,
+        f.ScanStatus, f.ScanDetails);
 
     public static DeliverableVersionDto ToDto(this M.DeliverableVersion v,
         IReadOnlyDictionary<long, string>? userNames = null) =>

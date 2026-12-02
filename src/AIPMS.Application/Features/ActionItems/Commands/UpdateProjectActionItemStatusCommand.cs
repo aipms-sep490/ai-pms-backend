@@ -84,8 +84,8 @@ public sealed class UpdateProjectActionItemStatusCommandHandler(
             ("BLOCKED", "IN_PROGRESS") => true,
             ("BLOCKED", "CANCELLED") => true,
 
-            ("DONE", "IN_PROGRESS") => true,     // Reopen terminal
-            ("CANCELLED", "TODO") => true,        // Reopen terminal
+            ("DONE", "IN_PROGRESS") => true,
+            ("CANCELLED", "TODO") => true,
 
             _ => false
         };

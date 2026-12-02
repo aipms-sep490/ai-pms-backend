@@ -6,7 +6,7 @@ public sealed record DeliverableDto(long Id, long ProjectId, long? MilestoneId, 
     bool IsSupervisorCreated = false);
 public sealed record ProjectFileDto(long Id, string ParentType, long ParentId, string FileName,
     string ContentType, long SizeBytes, string Sha256, long UploadedBy, DateTime CreatedAt,
-    string? UploadedByName = null)
+    string? UploadedByName = null, string ScanStatus = "READY", string? ScanDetails = null)
 {
     public bool CanDelete { get; init; }
 }

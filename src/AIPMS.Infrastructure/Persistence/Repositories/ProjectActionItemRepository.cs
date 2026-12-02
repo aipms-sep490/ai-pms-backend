@@ -364,6 +364,18 @@ public sealed class ProjectActionItemRepository(AipmsDbContext context, ICurrent
             entity.UpdatedAt = now;
             entity.ConcurrencyToken = Guid.NewGuid();
 
+            // Two-way status sync to linked Task when present (Overlap #5)
+            if (entity.TaskId.HasValue)
+            {
+                var linkedTask = await context.Tasks.SingleOrDefaultAsync(t => t.Id == entity.TaskId.Value, cancellationToken);
+                if (linkedTask is not null && linkedTask.Status != normalizedNext)
+                {
+                    linkedTask.Status = normalizedNext;
+                    linkedTask.UpdatedAt = now;
+                    linkedTask.ConcurrencyToken = Guid.NewGuid();
+                }
+            }
+
             await context.SaveChangesAsync(cancellationToken);
 
             var dto = (await GetByIdAsync(entity.Id, cancellationToken))!;
