@@ -365,7 +365,7 @@ public sealed class Wave2ExecutionAndGatesIntegrationTests(EvaluationDraftDataba
             var g1 = new ProjectGateInstance
             {
                 ProjectId = s.ProjectId, TemplateId = tpl.Id, TemplateVersion = 1, Code = "G1", Sequence = 1,
-                Title = "Gate 1", Status = "IN_REVIEW", ReviewEligibility = "READY", Required = true,
+                Title = "Gate 1", Status = "PASSED", ReviewEligibility = "READY", Required = true,
                 BlockNextGate = true, BlocksDefense = false, Weight = 30m, CreatedAt = Now, ConcurrencyToken = Guid.NewGuid()
             };
             db.ProjectGateInstances.Add(g1);

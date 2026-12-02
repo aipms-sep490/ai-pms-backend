@@ -43,8 +43,16 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
             .Select(p => (long?)p.AcademicSemester.OrganizationId).SingleOrDefaultAsync(ct)
             ?? throw new NotFoundException("ProjectPeriod", periodId);
         var user = await User(ct);
-        if (!user.Admin && (!user.Staff || user.OrganizationId != organizationId))
-            throw new ForbiddenException("The project period is outside the actor's staff scope.");
+        if (!user.Staff)
+        {
+            throw new ForbiddenException(
+                user.Admin
+                    ? "Platform administrators without DEPARTMENT_STAFF authority cannot access academic defense scheduling."
+                    : "The project period is outside the actor's staff scope.",
+                user.Admin ? WorkflowErrorCodes.AdminNotAcademicAuthority : WorkflowErrorCodes.ScopeAccessDenied);
+        }
+        if (user.OrganizationId != organizationId)
+            throw new ForbiddenException("The project period is outside the actor's staff scope.", WorkflowErrorCodes.ScopeAccessDenied);
         return (user.Admin, user.Staff, user.DepartmentId);
     }
     private static void Validate(SaveRoomRequest input)
@@ -119,8 +127,28 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
     public async Task<IReadOnlyList<PeriodDefenseSessionDto>> PeriodSessions(long periodId, DateOnly? date, CancellationToken ct)
     {
         var actor = await PeriodStaff(periodId, ct);
-        var projects = db.Set<ProjectRegistrationSnapshot>().AsNoTracking().Where(s => s.ProjectPeriodId == periodId).Select(s => s.ProjectId).Distinct();
-        var query = db.Set<DefenseSession>().AsNoTracking().Where(s => projects.Contains(s.ProjectId));
+        var snapshotProjectIds = await db.Set<ProjectRegistrationSnapshot>().AsNoTracking()
+            .Where(s => s.ProjectPeriodId == periodId)
+            .Select(s => s.ProjectId)
+            .Distinct()
+            .ToArrayAsync(ct);
+        // E2E-42: EVALUATION periods do not own registration snapshots; fall back to all projects in the period's semester.
+        if (snapshotProjectIds.Length == 0)
+        {
+            var semesterId = await db.ProjectPeriods.AsNoTracking()
+                .Where(p => p.Id == periodId)
+                .Select(p => (long?)p.AcademicSemesterId)
+                .SingleOrDefaultAsync(ct);
+            if (semesterId.HasValue)
+            {
+                snapshotProjectIds = await db.Projects.AsNoTracking()
+                    .Where(p => p.Team.AcademicSemesterId == semesterId.Value)
+                    .Select(p => p.Id)
+                    .Distinct()
+                    .ToArrayAsync(ct);
+            }
+        }
+        var query = db.Set<DefenseSession>().AsNoTracking().Where(s => snapshotProjectIds.Contains(s.ProjectId));
         if (date.HasValue)
         {
             var start = new DateTimeOffset(date.Value.ToDateTime(TimeOnly.MinValue), VietnamOffset).UtcDateTime;
@@ -130,7 +158,7 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
         var rows = await query.OrderBy(s => s.StartAt).ThenBy(s => s.Id).ToArrayAsync(ct);
         var ids = rows.Select(r => r.ProjectId).Distinct().ToArray();
         var projectDetails = await db.Projects.AsNoTracking().Where(p => ids.Contains(p.Id))
-            .Select(p => new { p.Id, p.Code, p.Title }).ToDictionaryAsync(p => p.Id, ct);
+            .Select(p => new { p.Id, p.Code, p.Title, p.TrackCode, MajorCount = p.ProjectMajors.Count }).ToDictionaryAsync(p => p.Id, ct);
         var committeeIds = rows.Select(r => r.CommitteeId).Distinct().ToArray();
         var committees = await db.Set<DefenseCommittee>().AsNoTracking().Where(c => committeeIds.Contains(c.Id))
             .Select(c => new { c.Id, c.Name }).ToDictionaryAsync(c => c.Id, ct);
@@ -141,12 +169,23 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
         var leads = scopes.GroupBy(s => s.ProjectId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Id).First().LeadDepartmentId);
         return rows.Select(s => {
             var local = Local(s.StartAt);
-            var slot = new[] { new TimeOnly(8, 0), new TimeOnly(9, 30), new TimeOnly(11, 0),
-                new TimeOnly(13, 30), new TimeOnly(15, 0), new TimeOnly(16, 30) }.ToList().IndexOf(TimeOnly.FromDateTime(local.DateTime));
-            return new PeriodDefenseSessionDto(s.Id, s.ProjectId, projectDetails[s.ProjectId].Code,
-                projectDetails[s.ProjectId].Title, s.CommitteeId, committees[s.CommitteeId].Name,
+            var localEnd = Local(s.EndAt);
+            var day = DateOnly.FromDateTime(local.Date);
+            var proj = projectDetails[s.ProjectId];
+            var isInterdisciplinary = string.Equals(proj.TrackCode, "IT_MKT", StringComparison.OrdinalIgnoreCase) || proj.MajorCount > 1;
+            var matchedV4 = DefenseSchedulingRules.AllSlotsV4(day, isInterdisciplinary)
+                .FirstOrDefault(sl => sl.Start == local && sl.End == localEnd);
+            int? slotNumber = matchedV4.SlotNumber > 0 ? matchedV4.SlotNumber : null;
+            if (!slotNumber.HasValue)
+            {
+                var legacyIdx = new[] { new TimeOnly(8, 0), new TimeOnly(9, 30), new TimeOnly(11, 0),
+                    new TimeOnly(13, 30), new TimeOnly(15, 0), new TimeOnly(16, 30) }.ToList().IndexOf(TimeOnly.FromDateTime(local.DateTime));
+                if (legacyIdx >= 0) slotNumber = legacyIdx + 1;
+            }
+            return new PeriodDefenseSessionDto(s.Id, s.ProjectId, proj.Code,
+                proj.Title, s.CommitteeId, committees[s.CommitteeId].Name,
                 s.RoomId, s.RoomId.HasValue && rooms.TryGetValue(s.RoomId.Value, out var room) ? room.Code : s.Room,
-                slot < 0 ? null : slot + 1, local, Local(s.EndAt), s.Status, s.ConcurrencyToken.ToString("N"),
+                slotNumber, local, localEnd, s.Status, s.ConcurrencyToken.ToString("N"),
                 actor.Staff && actor.DepartmentId == leads.GetValueOrDefault(s.ProjectId)
                     && s.Status == "SCHEDULED" && s.StartAt > Now);
         }).ToArray();

@@ -807,10 +807,17 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
 
     public async Task<TaskDto> RestoreAsync(long id, long actorUserId, DateTime utcNow, CancellationToken cancellationToken)
     {
-        var entity = await context.Tasks.IgnoreQueryFilters().SingleOrDefaultAsync(t => t.Id == id && t.DeletedAt != null, cancellationToken)
+        var entity = await context.Tasks.IgnoreQueryFilters()
+            .Include(t => t.Milestone).ThenInclude(m => m.Project)
+            .SingleOrDefaultAsync(t => t.Id == id && t.DeletedAt != null, cancellationToken)
             ?? throw new AIPMS.Application.Common.Exceptions.NotFoundException("DeletedTask", id);
         if (entity.DeletedBy != actorUserId)
             throw new AIPMS.Application.Common.Exceptions.ForbiddenException("Only the user who deleted this task can undo deletion.");
+        // E2E-33 / D18: Never allow restoring tasks on a non-ACTIVE project.
+        if (entity.Milestone?.Project is not null && !string.Equals(entity.Milestone.Project.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            throw new AIPMS.Application.Common.Exceptions.ConflictException(
+                "Project must be ACTIVE to restore tasks.",
+                AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.ProjectNotActive);
         if (!entity.RestoreUntilAt.HasValue || utcNow > entity.RestoreUntilAt.Value)
             throw new AIPMS.Application.Common.Exceptions.ConflictException("The 5-second undo window has expired.", "UNDO_WINDOW_EXPIRED");
         entity.DeletedAt = null;

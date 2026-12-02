@@ -657,6 +657,9 @@ internal sealed class MeetingVideoAiService(
     private async Task<(M.Meeting Meeting, long Actor)> RequireTranscriptWriteAccessAsync(long meetingId, CancellationToken ct)
     {
         var (meeting, actor) = await RequireReadableMeetingAsync(meetingId, ct);
+        // E2E-57 / D18: Never allow writing meeting transcripts on non-ACTIVE projects.
+        if (meeting.Project is not null && !string.Equals(meeting.Project.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException("Đồ án phải ở trạng thái Đang thực hiện (ACTIVE) mới được ghi nhận lời nói/biên bản.", WorkflowErrorCodes.ProjectNotActive);
         if (meeting.Status == "CANCELLED")
             throw new ConflictException("Không thể ghi nhận lời nói cho cuộc họp đã hủy.");
 

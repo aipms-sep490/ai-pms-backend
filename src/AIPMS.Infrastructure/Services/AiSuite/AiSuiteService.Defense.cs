@@ -17,10 +17,15 @@ internal sealed partial class AiSuiteService
     private const string FeatureDefensePrep = "DEFENSE_PREP";
     private const string FeatureGateScript = "GATE_SCRIPT_DRAFT";
 
+    private static string DefensePrepKey(AIPMS.Application.Abstractions.Security.ProjectActorScope scope) =>
+        scope.IsFullProjectAccess
+            ? FeatureDefensePrep
+            : $"{FeatureDefensePrep}_M_{string.Join('_', scope.AllowedMajorIds.OrderBy(x => x))}";
+
     public async Task<DefenseMockDto?> GetLatestDefenseMockAsync(long projectId, CancellationToken ct)
     {
-        await RequireProjectAccessAsync(projectId, ct);
-        var snap = await LoadLatestSnapshotAsync(FeatureDefensePrep, "PROJECT", projectId, ct);
+        var (_, _, _, scope) = await RequireProjectAccessAsync(projectId, ct);
+        var snap = await LoadLatestSnapshotAsync(DefensePrepKey(scope), "PROJECT", projectId, ct);
         if (snap is null) return null;
         try
         {
@@ -171,7 +176,7 @@ internal sealed partial class AiSuiteService
                 [], []);
         }
 
-        var meta = await SaveSnapshotAsync(FeatureDefensePrep, "PROJECT", projectId, projectId, null, status, parsed.Headline, parsed, actor, actorName, ct);
+        var meta = await SaveSnapshotAsync(DefensePrepKey(scope), "PROJECT", projectId, projectId, null, status, parsed.Headline, parsed, actor, actorName, ct);
         return new DefenseMockDto(projectId, parsed.Headline, parsed.ReadinessAssessment, parsed.WeakSpots, parsed.Questions, meta);
     }
 

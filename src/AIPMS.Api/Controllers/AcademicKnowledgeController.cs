@@ -181,8 +181,23 @@ public sealed class AcademicKnowledgeController(IAcademicKnowledgeService servic
         // Audit uses this after the response begins, so allocate its header before streaming.
         _ = requestContext.CorrelationId;
         var lastPreviewAt = 0L;
+        var statusEmitted = false;
+        async Task WriteFrame(AssistantStreamEvent item)
+        {
+            if (!Response.HasStarted) Response.ContentType = "application/x-ndjson; charset=utf-8";
+            await Response.WriteAsync(System.Text.Json.JsonSerializer.Serialize(item, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) + "\n", ct);
+            await Response.Body.FlushAsync(ct);
+        }
         async Task Emit(AssistantStreamEvent item)
         {
+            // E2E-51: Defer the initial status frame until the service passes auth/scope/rate-limit checks
+            // and begins streaming, so 401/403/429/503 errors still produce proper HTTP status codes.
+            if (!statusEmitted && item.Type != "error")
+            {
+                statusEmitted = true;
+                if (item.Type != "status")
+                    await WriteFrame(new("status", "Đang kiểm tra dữ liệu và quyền truy cập…"));
+            }
             // Provider deltas can arrive once per token. Flushing each one through
             // the tunnel creates backpressure and delays the completed response;
             // the final event still contains the complete answer.
@@ -192,14 +207,11 @@ public sealed class AcademicKnowledgeController(IAcademicKnowledgeService servic
                 if (lastPreviewAt != 0 && Stopwatch.GetElapsedTime(lastPreviewAt, now) < TimeSpan.FromMilliseconds(100)) return;
                 lastPreviewAt = now;
             }
-            if (!Response.HasStarted) Response.ContentType = "application/x-ndjson; charset=utf-8";
-            await Response.WriteAsync(System.Text.Json.JsonSerializer.Serialize(item, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) + "\n", ct);
-            await Response.Body.FlushAsync(ct);
+            await WriteFrame(item);
         }
         try
         {
-            // Let the dock show progress while file buffering and scoped retrieval run.
-            await Emit(new("status", "Đang kiểm tra dữ liệu và quyền truy cập…"));
+            // E2E-51: Buffer files before emitting the first NDJSON line so auth/rate-limit/availability errors return proper 401/403/429/503 status codes.
             var files = new List<AssistantUpload>();
             foreach (var file in input.Files)
             {

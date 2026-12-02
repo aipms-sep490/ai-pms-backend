@@ -479,6 +479,46 @@
         }
       }
     },
+    "/api/v1/projects/{projectId}/blueprint-snapshot": {
+      "get": {
+        "tags": [
+          "AcademicBlueprints"
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAppliedBlueprintDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAppliedBlueprintDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAppliedBlueprintDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{projectId}/blueprint-plan/dry-run": {
       "post": {
         "tags": [
@@ -568,6 +608,53 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProjectBlueprintSnapshotDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/departments/deadline-change-requests": {
+      "get": {
+        "tags": [
+          "AcademicBlueprints"
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GateDeadlineChangeRequestDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GateDeadlineChangeRequestDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GateDeadlineChangeRequestDto"
+                  }
                 }
               }
             }
@@ -810,6 +897,38 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{projectId}/deadline-change-requests/{requestId}": {
+      "delete": {
+        "tags": [
+          "AcademicBlueprints"
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }
@@ -17281,6 +17400,21 @@
               "format": "int32",
               "default": 20
             }
+          },
+          {
+            "name": "riskLevel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "supervisorId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -17448,6 +17582,21 @@
               "format": "int32",
               "default": 20
             }
+          },
+          {
+            "name": "riskLevel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "supervisorId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -17605,6 +17754,21 @@
             "schema": {
               "type": "string",
               "default": "csv"
+            }
+          },
+          {
+            "name": "riskLevel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "supervisorId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
@@ -51983,6 +52147,13 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "concurrencyToken",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -70594,6 +70765,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "sprintId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -73542,8 +73721,7 @@
             "name": "status",
             "in": "query",
             "schema": {
-              "type": "string",
-              "default": "PUBLISHED"
+              "type": "string"
             }
           },
           {
@@ -79881,6 +80059,15 @@
             "type": "integer",
             "format": "int64",
             "nullable": true
+          },
+          "gateInstanceId": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "gateStatus": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -85729,6 +85916,9 @@
             "type": "integer",
             "format": "int64",
             "nullable": true
+          },
+          "isSupervisorCreated": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -87518,7 +87708,8 @@
           },
           "rubricId": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "nullable": true
           },
           "rubricCode": {
             "type": "string",
@@ -88752,6 +88943,45 @@
           "concurrencyToken": {
             "type": "string",
             "nullable": true
+          },
+          "currentSubmissionDueAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "currentReviewEndAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "currentRevisionDueAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "gateStatus": {
+            "type": "string",
+            "nullable": true
+          },
+          "projectCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "projectTitle": {
+            "type": "string",
+            "nullable": true
+          },
+          "requestedByName": {
+            "type": "string",
+            "nullable": true
+          },
+          "reviewedByName": {
+            "type": "string",
+            "nullable": true
+          },
+          "canReview": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -89460,6 +89690,9 @@
           "deadline": {
             "type": "string",
             "format": "date-time"
+          },
+          "adjustedForHolidayOrWeekend": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -89775,6 +90008,28 @@
             "items": {
               "$ref": "#/components/schemas/CreateUserAccountRequest"
             },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "IndividualProcessGateStatusDto": {
+        "type": "object",
+        "properties": {
+          "gateInstanceId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "gateNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "gateCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
             "nullable": true
           }
         },
@@ -93030,6 +93285,9 @@
               "type": "string"
             },
             "nullable": true
+          },
+          "hasG3Checklist": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -94207,6 +94465,64 @@
         },
         "additionalProperties": false
       },
+      "ProjectAppliedBlueprintDto": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "isApplied": {
+            "type": "boolean"
+          },
+          "snapshotId": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "blueprintId": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "blueprintCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "blueprintName": {
+            "type": "string",
+            "nullable": true
+          },
+          "blueprintVersion": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "trackCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "leadDepartmentId": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "participatingDepartmentId": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "appliedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "config": {
+            "$ref": "#/components/schemas/AcademicBlueprintConfig"
+          }
+        },
+        "additionalProperties": false
+      },
       "ProjectArchiveDossierDto": {
         "type": "object",
         "properties": {
@@ -95198,6 +95514,13 @@
               "$ref": "#/components/schemas/StudentIndividualProcessSummaryDto"
             },
             "nullable": true
+          },
+          "gateStatuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IndividualProcessGateStatusDto"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -95988,6 +96311,13 @@
           },
           "projectCode": {
             "type": "string",
+            "nullable": true
+          },
+          "hybridScopeTokens": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
             "nullable": true
           }
         },
@@ -97843,6 +98173,10 @@
               "type": "string"
             },
             "nullable": true
+          },
+          "isTeamLeader": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -98044,6 +98378,10 @@
           },
           "required": {
             "type": "boolean"
+          },
+          "targetCardinality": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -99126,6 +99464,14 @@
           },
           "requiresApprovalReferenceForSelfApproval": {
             "type": "boolean"
+          },
+          "requiredLevelCount": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "previousVersion": {
+            "$ref": "#/components/schemas/RubricDto"
           },
           "approvals": {
             "type": "array",
@@ -101539,6 +101885,21 @@
             "type": "integer",
             "format": "int32",
             "nullable": true
+          },
+          "submissionDueAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "reviewWindowEndAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "revisionDueAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -101596,6 +101957,10 @@
               "$ref": "#/components/schemas/GateEvidenceVerificationSummaryDto"
             },
             "nullable": true
+          },
+          "requiredReviewerCount": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false

@@ -68,8 +68,11 @@ internal static class ProgressRiskEnricher
             };
 
             // Hybrid Supervised ML Ensemble (ONNX Runtime) + Hard Safety Guardrails
+            // E2E-53: Never override INSUFFICIENT_DATA with ML guesses, and never downgrade HealthPulse RED below HIGH.
             var mlEnabled = configuration?.GetValue<bool?>("AiAssistant:ProgressRiskMlEnabled") ?? true;
-            if (mlEnabled && mlPredictor is { IsAvailable: true } && (counts.Tasks + counts.Milestones > 0))
+            if (mlEnabled && mlPredictor is { IsAvailable: true }
+                && !string.Equals(pulse.Status, "INSUFFICIENT_DATA", StringComparison.OrdinalIgnoreCase)
+                && (counts.Tasks + counts.Milestones > 0))
             {
                 var snap = result.FeatureSnapshot;
                 var activeCount = Math.Max(1, active.Length);
@@ -102,8 +105,13 @@ internal static class ProgressRiskEnricher
                 {
                     var finalLevel = mlPred.RiskLevel;
                     var finalScore = mlPred.RiskScore;
-                    // Deterministic safety floor guardrail for extreme overdue/blocked states
-                    if ((blockedRatio >= 0.40 || overdueRatio >= 0.50) && finalLevel is "LOW" or "MEDIUM")
+                    // Deterministic safety floor guardrail for HealthPulse RED or extreme overdue/blocked states
+                    if (string.Equals(pulse.Status, "RED", StringComparison.OrdinalIgnoreCase) && finalLevel is "LOW" or "MEDIUM")
+                    {
+                        finalLevel = "HIGH";
+                        finalScore = Math.Max(finalScore, 70.0);
+                    }
+                    else if ((blockedRatio >= 0.40 || overdueRatio >= 0.50) && finalLevel is "LOW" or "MEDIUM")
                     {
                         finalLevel = "HIGH";
                         finalScore = Math.Max(finalScore, 65.0);

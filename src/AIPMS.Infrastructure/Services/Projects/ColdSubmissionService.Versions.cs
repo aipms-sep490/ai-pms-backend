@@ -151,6 +151,12 @@ internal sealed partial class ColdSubmissionService
         var package = await Package(projectId, ct);
         var access = await Scope(projectId, package, ct);
         if (!access.Leader) throw new ForbiddenException("Only the active project leader locks COLD evidence.");
+        // E2E-33: Enforce open COLD write window and Gate 3 PASSED before allowing legacy one-step COLD lock.
+        await WriteWindow(package, access, ct);
+        var gate3Pending = await db.ProjectGateInstances.AsNoTracking()
+            .AnyAsync(g => g.ProjectId == projectId && g.Sequence == 3 && g.Status != "PASSED", ct);
+        if (gate3Pending && !string.Equals(access.Project.Status, "FINAL_SUBMISSION", StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException("Review Gate 3 must be PASSED before locking the COLD package.", "REVIEW_GATE_3_NOT_PASSED");
         Token(package.ConcurrencyToken, token);
         var checklist = await ChecklistDto(package, access, ct);
         if (!checklist.CanLock) throw new ConflictException(string.Join(", ", checklist.Blockers));

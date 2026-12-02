@@ -53,7 +53,7 @@ public class ProjectPeriodSqlTests
         var period = await repo.CreateProjectPeriodAsync(
             semester.Id, code, $"{prefix} Test Period", "EXECUTION",
             new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc),
-            new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc),
             minTeamSize: 3, maxTeamSize: 5, minDistinctMajors: 1, maxProjectsPerSupervisor: 5,
             milestoneTemplateId: null, rubricId: null, utcNow: DateTime.UtcNow);
 

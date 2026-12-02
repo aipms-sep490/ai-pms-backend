@@ -119,10 +119,52 @@ internal sealed class AiRunStore(AipmsDbContext db, AiActorScope access, ICurren
         var allowed = (await access.Tasks(scope).Where(t => tasks.Contains(t.Id)).Select(t => t.Id).ToArrayAsync(ct)).Select(id => $"TASK-{id}").ToHashSet();
         var versions = Ids("DELIVERABLE_VERSION", "DV-");
         allowed.UnionWith((await DeliverableReviewAccess.VisibleVersions(db, scope).Where(v => versions.Contains(v.Id)).Select(v => v.Id).ToArrayAsync(ct)).Select(id => $"DV-{id}"));
-        var deliverables = Ids("DELIVERABLE", "D-");
-        allowed.UnionWith((await db.Deliverables.Where(d => d.ProjectId == scope.ProjectId && deliverables.Contains(d.Id) &&
-            (scope.Whole || (d.TargetMajorId.HasValue && scope.Majors.Contains(d.TargetMajorId.Value))))
-            .Select(d => d.Id).ToArrayAsync(ct)).Select(id => $"D-{id}"));
+        var deliverables = Ids("DELIVERABLE", "D-").Concat(Ids("DELIVERABLE", "DEL-")).Distinct().ToArray();
+        if (deliverables.Length > 0)
+        {
+            var visibleDelivIds = await db.Deliverables.Where(d => d.ProjectId == scope.ProjectId && deliverables.Contains(d.Id) &&
+                (scope.Whole || d.EvidenceScope == null || d.EvidenceScope == "COMMON" || d.EvidenceScope == "INTEGRATION"
+                    || (d.TargetMajorId.HasValue && scope.Majors.Contains(d.TargetMajorId.Value))))
+                .Select(d => d.Id).ToArrayAsync(ct);
+            allowed.UnionWith(visibleDelivIds.Select(id => $"D-{id}"));
+            allowed.UnionWith(visibleDelivIds.Select(id => $"DEL-{id}"));
+        }
+        var coldIds = Ids("COLD_REPORT", "COLD-").Concat(Ids("COLD", "COLD-")).Distinct().ToArray();
+        if (coldIds.Length > 0)
+        {
+            var visibleCold = await (from c in db.Set<ColdChecklistItem>().AsNoTracking()
+                                     join pkg in db.Set<ColdPackage>().AsNoTracking() on c.PackageId equals pkg.Id
+                                     where pkg.ProjectId == scope.ProjectId && coldIds.Contains(c.Id) &&
+                                         (scope.Whole || c.Scope == "COMMON" || (c.MajorId.HasValue && scope.Majors.Contains(c.MajorId.Value)))
+                                     select c.Id).ToArrayAsync(ct);
+            allowed.UnionWith(visibleCold.Select(id => $"COLD-{id}"));
+        }
+        var gateIds = Ids("REVIEW_GATE", "GATE-").Concat(Ids("PROJECT_GATE", "GATE-")).Distinct().ToArray();
+        if (gateIds.Length > 0)
+        {
+            var visibleGates = await db.ProjectGateInstances.AsNoTracking()
+                .Where(g => g.ProjectId == scope.ProjectId && gateIds.Contains(g.Id))
+                .Select(g => g.Id).ToArrayAsync(ct);
+            allowed.UnionWith(visibleGates.Select(id => $"GATE-{id}"));
+        }
+        var evIds = Ids("GATE_EVIDENCE", "EV-").Concat(Ids("EVIDENCE", "EV-")).Distinct().ToArray();
+        if (evIds.Length > 0)
+        {
+            var visibleEv = await db.Set<GateEvidence>().AsNoTracking()
+                .Where(e => e.ProjectId == scope.ProjectId && evIds.Contains(e.Id) &&
+                    (scope.Whole || e.Requirement.Scope == "COMMON" || e.Requirement.Scope == "INTEGRATION"
+                        || (e.Requirement.MajorId.HasValue && scope.Majors.Contains(e.Requirement.MajorId.Value))))
+                .Select(e => e.Id).ToArrayAsync(ct);
+            allowed.UnionWith(visibleEv.Select(id => $"EV-{id}"));
+        }
+        var bpIds = Ids("ACADEMIC_BLUEPRINT", "BP-").Concat(Ids("BLUEPRINT", "BP-")).Distinct().ToArray();
+        if (bpIds.Length > 0)
+        {
+            var visibleBp = await db.AcademicBlueprints.AsNoTracking()
+                .Where(b => bpIds.Contains(b.Id) && b.Status == "PUBLISHED")
+                .Select(b => b.Id).ToArrayAsync(ct);
+            allowed.UnionWith(visibleBp.Select(id => $"BP-{id}"));
+        }
         if (scope.Whole)
         {
             var sprints = Ids("SPRINT", "SPRINT-");

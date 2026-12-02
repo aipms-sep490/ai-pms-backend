@@ -50,10 +50,14 @@ public sealed class FilesController(
     [ProducesResponseType(typeof(FileStreamResult), 200)]
     public async Task<IActionResult> Download(long id, CancellationToken ct)
     {
+        // E2E-73: Authorize file access BEFORE checking quarantine status so unauthorized callers cannot probe arbitrary file IDs.
+        var file = await sender.Send(new DownloadProjectFileQuery(id), ct);
         var scanStatus = await db.Files.AsNoTracking().Where(f => f.Id == id).Select(f => f.ScanStatus).SingleOrDefaultAsync(ct);
         if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+        {
+            await file.Content.DisposeAsync();
             throw new ConflictException("File is quarantined or not ready for download.", "FILE_QUARANTINED");
-        var file = await sender.Send(new DownloadProjectFileQuery(id), ct);
+        }
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers.CacheControl = "no-store";
         if (file.Length.HasValue) Response.ContentLength = file.Length.Value;
@@ -99,12 +103,13 @@ public sealed class FilesController(
     [ProducesResponseType<OfficePreviewDto>(200)]
     public async Task<ActionResult<OfficePreviewDto>> SafePreview(long id, CancellationToken ct)
     {
-        var scanStatus = await db.Files.AsNoTracking().Where(f => f.Id == id).Select(f => f.ScanStatus).SingleOrDefaultAsync(ct);
-        if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
-            throw new ConflictException("Quarantined or unready files cannot be previewed.", "FILE_QUARANTINED");
+        // E2E-73: Authorize file access BEFORE checking quarantine status.
         var file = await sender.Send(new DownloadProjectFileQuery(id), ct);
         await using (file.Content)
         {
+            var scanStatus = await db.Files.AsNoTracking().Where(f => f.Id == id).Select(f => f.ScanStatus).SingleOrDefaultAsync(ct);
+            if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+                throw new ConflictException("Quarantined or unready files cannot be previewed.", "FILE_QUARANTINED");
             using var ms = new MemoryStream();
             await file.Content.CopyToAsync(ms, ct);
             return Ok(officePreview.Preview(file.FileName, ms.ToArray()));

@@ -20,7 +20,7 @@ public sealed class TopicsController(ISender sender) : ControllerBase
     [ProducesResponseType<PagedResult<TopicDto>>(StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<TopicDto>>> List([FromQuery] long? academicSemesterId,
         [FromQuery] long? projectPeriodId, [FromQuery] long? departmentId, [FromQuery] long? majorId,
-        [FromQuery] string? projectMode, [FromQuery] string status = "PUBLISHED", [FromQuery] string? search = null,
+        [FromQuery] string? projectMode, [FromQuery] string? status = null, [FromQuery] string? search = null,
         [FromQuery] bool compatibleOnly = false, [FromQuery] bool mineOnly = false,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
         Ok(await sender.Send(new ListTopicsQuery(new TopicFilter(academicSemesterId, projectPeriodId, departmentId,

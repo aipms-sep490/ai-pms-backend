@@ -162,7 +162,7 @@ public sealed class Wave4AppealsArchiveGoLiveIntegrationTests(EvaluationDraftDat
                 Sequence = 1,
                 Title = "G1",
                 Objective = "Check token",
-                Status = "IN_PROGRESS",
+                Status = "PASSED",
                 CreatedAt = EvaluationDraftDatabaseFixture.Now,
             };
             db.ProjectGateInstances.Add(gate);

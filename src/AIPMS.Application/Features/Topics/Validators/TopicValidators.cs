@@ -98,7 +98,7 @@ public sealed class ListTopicsQueryValidator : AbstractValidator<ListTopicsQuery
             RuleFor(x => x.Filter.DepartmentId).GreaterThan(0).When(x => x.Filter.DepartmentId.HasValue);
             RuleFor(x => x.Filter.MajorId).GreaterThan(0).When(x => x.Filter.MajorId.HasValue);
             RuleFor(x => x.Filter.ProjectMode).Must(x => x is null or "SINGLE_MAJOR" or "INTERDISCIPLINARY");
-            RuleFor(x => x.Filter.Status).Must(x => x is "DRAFT" or "PUBLISHED" or "CLOSED");
+            RuleFor(x => x.Filter.Status).Must(x => string.IsNullOrWhiteSpace(x) || x.Trim() is "DRAFT" or "PUBLISHED" or "CLOSED");
             RuleFor(x => x.Filter.Search).MaximumLength(200);
         });
     }

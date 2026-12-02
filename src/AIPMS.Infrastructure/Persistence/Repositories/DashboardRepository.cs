@@ -38,7 +38,8 @@ public sealed class DashboardRepository(
         if (projectId is null) return new(null, unread, 0, 0, [], []);
         var projects = db.Projects.AsNoTracking().Where(p => p.Id == projectId
             && p.Team.TeamMembers.Any(m => m.UserId == userId && m.LeftAt == null));
-        var project = (await ReadProjectsAsync(projects, now, ct)).SingleOrDefault()
+        // NEW-01 (Spec §5.3): Never calculate or expose internal HealthPulse diagnostics to students.
+        var project = (await ReadProjectsAsync(projects, now, ct, includeHealthPulse: false)).SingleOrDefault()
             ?? throw new ForbiddenException("Current project membership is required.");
         var tasks = db.Tasks.AsNoTracking().Where(t => t.Milestone.ProjectId == projectId
             && OpenTaskStates.Contains(t.Status) && t.TaskAssignees.Any(a => a.UserId == userId));
@@ -114,6 +115,18 @@ public sealed class DashboardRepository(
             var search = filter.Search.Trim();
             query = query.Where(p => p.Code.Contains(search) || p.Title.Contains(search));
         }
+        if (filter.SupervisorId.HasValue)
+        {
+            var supUserId = filter.SupervisorId.Value;
+            if (supUserId <= 0)
+            {
+                query = query.Where(p => !db.SupervisorAssignments.Any(a => a.ProjectId == p.Id && a.EndedAt == null && a.IsPrimary));
+            }
+            else
+            {
+                query = query.Where(p => db.SupervisorAssignments.Any(a => a.ProjectId == p.Id && a.EndedAt == null && a.IsPrimary && a.SupervisorProfile.UserId == supUserId));
+            }
+        }
 
         var total = await query.LongCountAsync(ct);
         if (total > MaxPortfolioProjects)
@@ -122,7 +135,7 @@ public sealed class DashboardRepository(
         return new(departmentId, projects);
     }
 
-    private async Task<IReadOnlyList<DashboardProjectFacts>> ReadProjectsAsync(IQueryable<Project> projects, DateTime nowUtc, CancellationToken ct)
+    private async Task<IReadOnlyList<DashboardProjectFacts>> ReadProjectsAsync(IQueryable<Project> projects, DateTime nowUtc, CancellationToken ct, bool includeHealthPulse = true)
     {
         var rows = await projects.Select(p => new { p.Id, p.Code, p.Title, p.Status, p.TeamId,
             p.CreatedAt, SemesterId = p.Team.AcademicSemesterId, MemberCount = p.Team.TeamMembers.Count(m => m.LeftAt == null),
@@ -130,7 +143,8 @@ public sealed class DashboardRepository(
                 pm.Major.DepartmentId, pm.Major.Department.Name)).ToArray() }).ToArrayAsync(ct);
         if (rows.Length == 0) return [];
         var ids = rows.Select(p => p.Id).ToArray();
-        // Four batched fact queries for the whole page, independent of the number of projects.
+        var teamIds = rows.Select(p => p.TeamId).Distinct().ToArray();
+        // Batched fact queries for the whole page, independent of the number of projects.
         var milestones = (await db.Milestones.AsNoTracking().Where(m => ids.Contains(m.ProjectId))
             .OrderBy(m => m.SortOrder).ThenBy(m => m.Id)
             .Select(m => new { m.ProjectId, Fact = new MilestoneFact(m.Id, m.Title, m.Status, m.StartDate, m.DueDate, m.SortOrder) })
@@ -150,14 +164,50 @@ public sealed class DashboardRepository(
             .Where(a => ids.Contains(a.ProjectId) && a.EndedAt == null && a.IsPrimary)
             .Select(a => new { a.ProjectId, Fact = new DashboardSupervisorFact(a.SupervisorProfile.UserId, a.SupervisorProfile.User.FullName) })
             .ToArrayAsync(ct)).ToLookup(a => a.ProjectId, a => a.Fact);
-        var calculator = healthPulseCalculator ?? new AIPMS.Infrastructure.Services.Projects.ProjectHealthPulseCalculator(db);
-        var healthPulses = await calculator.CalculateBatchAsync(ids, nowUtc, ct);
-        return rows.Select(p => new DashboardProjectFacts(p.Id, p.Code, p.Title, p.Status, p.TeamId, p.SemesterId,
-            reports[p.Id].Count(r => r.Status == "SUBMITTED"),
-            new(p.Id, p.Status, p.TeamId, p.MemberCount, milestones[p.Id].ToArray(), tasks[p.Id].ToArray(),
-                reports[p.Id].ToArray(), meetings[p.Id].ToArray()), p.Majors,
-                supervisors[p.Id].FirstOrDefault(), p.CreatedAt,
-                healthPulses.GetValueOrDefault(p.Id))).ToArray();
+
+        // E2E-25: Resolve authoritative LeadDepartmentId from latest frozen registration snapshot (fallback TeamAcademicConfiguration).
+        var snapshotLeads = (await db.Set<ProjectRegistrationSnapshot>().AsNoTracking()
+            .Where(s => ids.Contains(s.ProjectId))
+            .Select(s => new { s.ProjectId, s.Id, s.LeadDepartmentId })
+            .ToArrayAsync(ct))
+            .GroupBy(s => s.ProjectId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Id).First().LeadDepartmentId);
+        var configLeads = (await db.Set<TeamAcademicConfiguration>().AsNoTracking()
+            .Where(c => teamIds.Contains(c.TeamId))
+            .Select(c => new { c.TeamId, c.LeadDepartmentId })
+            .ToArrayAsync(ct))
+            .ToDictionary(c => c.TeamId, c => c.LeadDepartmentId);
+        var leadDeptIds = snapshotLeads.Values.Concat(configLeads.Values).Where(id => id > 0).Distinct().ToArray();
+        var deptNames = leadDeptIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Departments.AsNoTracking()
+                .Where(d => leadDeptIds.Contains(d.Id))
+                .ToDictionaryAsync(d => d.Id, d => d.Name, ct);
+
+        IReadOnlyDictionary<long, AIPMS.Application.Features.ProjectHub.ProjectHealthPulseDto> healthPulses;
+        if (includeHealthPulse)
+        {
+            var calculator = healthPulseCalculator ?? new AIPMS.Infrastructure.Services.Projects.ProjectHealthPulseCalculator(db);
+            healthPulses = await calculator.CalculateBatchAsync(ids, nowUtc, ct);
+        }
+        else
+        {
+            healthPulses = new Dictionary<long, AIPMS.Application.Features.ProjectHub.ProjectHealthPulseDto>();
+        }
+        return rows.Select(p =>
+        {
+            long? leadId = snapshotLeads.TryGetValue(p.Id, out var snapLead) && snapLead > 0
+                ? snapLead
+                : (configLeads.TryGetValue(p.TeamId, out var cfgLead) && cfgLead > 0 ? cfgLead : (long?)null);
+            string? leadName = leadId.HasValue ? deptNames.GetValueOrDefault(leadId.Value) : null;
+            return new DashboardProjectFacts(p.Id, p.Code, p.Title, p.Status, p.TeamId, p.SemesterId,
+                reports[p.Id].Count(r => r.Status == "SUBMITTED"),
+                new(p.Id, p.Status, p.TeamId, p.MemberCount, milestones[p.Id].ToArray(), tasks[p.Id].ToArray(),
+                    reports[p.Id].ToArray(), meetings[p.Id].ToArray()), p.Majors,
+                    supervisors[p.Id].FirstOrDefault(), p.CreatedAt,
+                    includeHealthPulse ? healthPulses.GetValueOrDefault(p.Id) : null,
+                    leadId, leadName);
+        }).ToArray();
     }
 
     private IQueryable<long> DepartmentProjectIds(long departmentId)

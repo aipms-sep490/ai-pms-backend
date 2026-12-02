@@ -36,8 +36,27 @@ internal sealed partial class AcademicBlueprintService
         {
             var teamConfig = await db.Set<TeamAcademicConfiguration>().AsNoTracking()
                 .SingleOrDefaultAsync(c => c.TeamId == project.TeamId, ct);
-            trackCode = AcademicTrackCodes.Normalize(teamConfig?.TrackCode)
-                ?? (teamConfig?.ProjectMode == "INTERDISCIPLINARY" ? AcademicTrackCodes.ItMkt : AcademicTrackCodes.ItOnly);
+            trackCode = AcademicTrackCodes.Normalize(teamConfig?.TrackCode);
+            if (trackCode is null)
+            {
+                if (teamConfig?.ProjectMode == "INTERDISCIPLINARY" || scope.MajorIds.Count > 1)
+                {
+                    trackCode = AcademicTrackCodes.ItMkt;
+                }
+                else
+                {
+                    // E2E-12: Deterministically infer MKT_ONLY vs IT_ONLY from major/department metadata instead of defaulting to IT_ONLY.
+                    var majorMeta = await db.ProjectMajors.AsNoTracking()
+                        .Where(pm => pm.ProjectId == projectId)
+                        .Select(pm => new { pm.Major.Code, pm.Major.Name, DeptCode = pm.Major.Department.Code, DeptName = pm.Major.Department.Name })
+                        .FirstOrDefaultAsync(ct);
+                    var text = majorMeta is null ? "" : $"{majorMeta.Code} {majorMeta.Name} {majorMeta.DeptCode} {majorMeta.DeptName}".ToUpperInvariant();
+                    trackCode = (text.Contains("MKT") || text.Contains("MARKETING") || text.Contains("BRAND")
+                        || text.Contains("DIGITAL MEDIA") || text.Contains("COMMUNICATION"))
+                        ? AcademicTrackCodes.MktOnly
+                        : AcademicTrackCodes.ItOnly;
+                }
+            }
         }
 
         AcademicBlueprint? bp;
@@ -454,6 +473,7 @@ internal sealed partial class AcademicBlueprintService
                 .ToDictionaryAsync(g => g.Code, StringComparer.OrdinalIgnoreCase, ct);
             var orderedGates = (config.GateRules ?? []).OrderBy(g => g.Sequence).ToArray();
             var trackedGates = new List<ProjectGateInstance>(existingGates.Values);
+            var previousBlocksNext = true;
             for (var i = 0; i < orderedGates.Length; i++)
             {
                 var gr = orderedGates[i];
@@ -463,6 +483,7 @@ internal sealed partial class AcademicBlueprintService
                 var offsetJson = JsonSerializer.Serialize(new { gr.SubmissionOffsetWorkingDays, gr.ReviewDurationWorkingDays, gr.RevisionDurationWorkingDays }, JsonOpts);
                 var matchedDef = linkedTemplate?.Gates.FirstOrDefault(g =>
                     string.Equals(g.Code, gr.Code, StringComparison.OrdinalIgnoreCase) || g.Sequence == gr.Sequence);
+                var blockNextGate = matchedDef?.BlockNextGate ?? (i < orderedGates.Length - 1);
 
                 if (existingGates.TryGetValue(gr.Code, out var existingGate))
                 {
@@ -474,11 +495,11 @@ internal sealed partial class AcademicBlueprintService
                     existingGate.OffsetRuleJson = offsetJson;
                     if (existingGate.Requirements.Count == 0)
                         PopulateGateRequirements(existingGate, gr, config, matchedDef, activeMembers, scope.MajorIds);
+                    previousBlocksNext = existingGate.BlockNextGate;
                 }
                 else if (gateTemplateId.HasValue)
                 {
-                    var blockNextGate = matchedDef?.BlockNextGate ?? true;
-                    var openImmediately = i == 0 || !blockNextGate;
+                    var openImmediately = i == 0 || !previousBlocksNext;
                     var newGate = new ProjectGateInstance
                     {
                         ProjectId = projectId,
@@ -506,6 +527,11 @@ internal sealed partial class AcademicBlueprintService
                     db.ProjectGateInstances.Add(newGate);
                     trackedGates.Add(newGate);
                     gatesCreated++;
+                    previousBlocksNext = blockNextGate;
+                }
+                else
+                {
+                    previousBlocksNext = blockNextGate;
                 }
             }
 

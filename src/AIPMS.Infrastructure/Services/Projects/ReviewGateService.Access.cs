@@ -74,7 +74,7 @@ internal sealed partial class ReviewGateService
             .Where(x => x.GateInstanceId == requirement.GateInstanceId && x.ReviewerId == Actor
                 && x.Status != "REVOKED"
                 && (x.ValidFrom == null || x.ValidFrom <= now)
-                && (x.ValidUntil == null || now <= x.ValidUntil))
+                && (x.Status == "DECIDED" || x.ValidUntil == null || now <= x.ValidUntil))
             .ToArrayAsync(ct);
         if (activeReviewAssignments.Any(a => CoversRequirement(a, requirement)))
         {

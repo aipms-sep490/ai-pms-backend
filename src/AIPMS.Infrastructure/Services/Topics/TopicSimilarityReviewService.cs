@@ -121,6 +121,27 @@ internal sealed class TopicSimilarityReviewService(AipmsDbContext db, ICurrentUs
         if (actor is null || actor.OrganizationId is not long orgId || actor.DepartmentId is not long actorDepartmentId || (!isEligibleStudent && !isEligibleLecturerOrStaff))
             throw new ForbiddenException("Chỉ sinh viên có hồ sơ học vụ hợp lệ, giảng viên hoặc cán bộ bộ môn được kiểm tra đề tài.");
 
+        // REM-02: Allow LECTURER / DEPARTMENT_STAFF to check topic similarity for catalogue topics without an existing teamId.
+        if (input.TeamId <= 0)
+        {
+            if (!isEligibleLecturerOrStaff)
+                throw new ForbiddenException("Sinh viên cần tạo nhóm đồ án với tư cách trưởng nhóm trước khi kiểm tra trùng lặp đề tài.");
+            var activeSemesterId = await db.AcademicSemesters.AsNoTracking()
+                .Where(s => s.OrganizationId == orgId && s.Status == "ACTIVE")
+                .OrderByDescending(s => s.StartDate)
+                .Select(s => (long?)s.Id)
+                .FirstOrDefaultAsync(ct)
+                ?? await db.AcademicSemesters.AsNoTracking()
+                    .Where(s => s.OrganizationId == orgId)
+                    .OrderByDescending(s => s.StartDate)
+                    .Select(s => (long?)s.Id)
+                    .FirstOrDefaultAsync(ct)
+                ?? throw new ConflictException("Không tìm thấy học kỳ hợp lệ để đối chiếu đề tài.");
+            if (!await repository.IsActiveDepartmentAsync(actorDepartmentId, orgId, ct))
+                throw new ForbiddenException("Phạm vi khoa của tài khoản không còn hợp lệ.");
+            return new(userId, orgId, actorDepartmentId, activeSemesterId, null, null, null);
+        }
+
         var team = await db.Teams.AsNoTracking().Where(t => t.Id == input.TeamId
             && t.AcademicSemester.OrganizationId == orgId
             && (!isEligibleStudent || isEligibleLecturerOrStaff || t.TeamMembers.Any(m => m.UserId == userId && m.IsLeader && m.LeftAt == null)))

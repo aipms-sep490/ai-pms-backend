@@ -55,7 +55,7 @@ public sealed class SchemaParityTests
         {
             await auditConnection.OpenAsync();
             await using var audit = new SqlCommand(await System.IO.File.ReadAllTextAsync(
-                Path.Combine(SqlSchemaBootstrap.Root, "db", "e2e", "v5-integrity-readonly.sql")), auditConnection);
+                Path.Combine(SqlSchemaBootstrap.Root, "db", "e2e", "v5-integrity-readonly.sql")), auditConnection) { CommandTimeout = 180 };
             await using var reader = await audit.ExecuteReaderAsync();
             var signals = new Dictionary<string, long>();
             while (await reader.ReadAsync()) signals.Add(reader.GetString(0), reader.GetInt64(1));
@@ -139,7 +139,7 @@ public sealed class SchemaParityTests
         {
             await conn.OpenAsync();
             var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            await using (var cmd = new SqlCommand("SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo')", conn))
+            await using (var cmd = new SqlCommand("SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('dbo')", conn) { CommandTimeout = 180 })
             await using (var r = await cmd.ExecuteReaderAsync())
                 while (await r.ReadAsync()) tables.Add(r.GetString(0));
 
@@ -175,7 +175,7 @@ public sealed class SchemaParityTests
                 FROM sys.tables t
                 JOIN sys.extended_properties ep ON ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = N'MS_Description'
                 WHERE t.schema_id = SCHEMA_ID('dbo') AND t.name LIKE 'industry_%'
-                """, conn);
+                """, conn) { CommandTimeout = 180 };
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) deprecated[r.GetString(0)] = r.GetString(1);
 
@@ -191,7 +191,7 @@ public sealed class SchemaParityTests
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
-        await using var command = new SqlCommand("SELECT * FROM dbo.contribution_snapshots ORDER BY id FOR JSON PATH", connection);
+        await using var command = new SqlCommand("SELECT * FROM dbo.contribution_snapshots ORDER BY id FOR JSON PATH", connection) { CommandTimeout = 180 };
         var json = (string)(await command.ExecuteScalarAsync())!;
         return Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
     }
@@ -206,7 +206,7 @@ public sealed class SchemaParityTests
             SELECT CONCAT(s.name,'.',t.name,'.',c.name)
             FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id
             JOIN sys.columns c ON c.object_id=t.object_id
-            """, connection);
+            """, connection) { CommandTimeout = 180 };
         await using var reader = await command.ExecuteReaderAsync();
         var columns = new HashSet<string>(StringComparer.Ordinal);
         while (await reader.ReadAsync()) columns.Add(reader.GetString(0));
@@ -221,7 +221,7 @@ public sealed class SchemaParityTests
         var sql = await System.IO.File.ReadAllTextAsync(Path.Combine(SqlSchemaBootstrap.Root, "db", "e2e", "schema-inventory.sql"));
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
-        await using var command = new SqlCommand(sql, connection);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = 180 };
         await using var reader = await command.ExecuteReaderAsync();
         var rows = new List<string>();
         while (await reader.ReadAsync()) rows.Add(reader.GetString(0).Replace("\r\n", "\n").Trim());

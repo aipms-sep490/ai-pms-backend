@@ -36,12 +36,21 @@ internal sealed partial class ReviewGateService
         CancellationToken ct) => transactions.InTransactionAsync(async token =>
     {
         await RequireDepartmentStaff(token);
+        var projectStatus = await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Status).SingleOrDefaultAsync(token)
+            ?? throw new NotFoundException("Project", projectId);
+        if (projectStatus is not ("ACTIVE" or "FINAL_SUBMISSION"))
+            throw new ConflictException("Gate round scope decisions can only be recorded while the project is ACTIVE (D18).", WorkflowErrorCodes.ProjectNotActive);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, token, true);
         await RequireProjectRead(projectId, scope, token);
 
         var gate = await db.ProjectGateInstances
             .SingleOrDefaultAsync(x => x.ProjectId == projectId && x.Code == gateCode, token)
             ?? throw new NotFoundException("ProjectGate", 0);
+
+        if (gate.Status == "FAILED" || (gate.Status == "PASSED" && gate.DecisionSource == "OVERRIDE"))
+            throw new ConflictException("Cổng thẩm định đã kết thúc hoặc đã chốt quyết định bất biến, cần mở lại cổng trước khi thay đổi.", WorkflowErrorCodes.GateImmutableLocked);
+        if (gate.Status is "LOCKED" or "PLANNED")
+            throw new ConflictException("Cổng thẩm định chưa mở hoặc nhóm chưa gửi gói hồ sơ thẩm định.", WorkflowErrorCodes.GateNotInReview);
 
         var latestRound = await db.Set<ReviewGatePackage>().AsNoTracking()
             .Where(p => p.GateInstanceId == gate.Id)
@@ -264,6 +273,8 @@ internal sealed partial class ReviewGateService
         ProjectAcademicScope scope,
         CancellationToken ct)
     {
+        if (row.Scope is "COMMON" or "INDIVIDUAL")
+            return null;
         if (row.MajorId.HasValue && scope.MajorIds.Contains(row.MajorId.Value))
         {
             long? deptId = null;
@@ -333,8 +344,11 @@ internal sealed partial class ReviewGateService
                     var decidedAssignments = await db.GateReviewerAssignments.AsNoTracking()
                         .Where(a => a.GateInstanceId == gate.Id
                             && a.Status != "REVOKED"
+                            && a.Scope != "COMMON"
+                            && a.Scope != "INDIVIDUAL"
                             && (a.LatestDecision == "PASSED" || a.LatestDecision == "REVISION_REQUIRED"))
-                        .OrderBy(a => a.Id)
+                        .OrderByDescending(a => a.LatestDecision == "REVISION_REQUIRED")
+                        .ThenByDescending(a => a.Id)
                         .ToArrayAsync(ct);
 
                     if (decidedAssignments.Length > 0)

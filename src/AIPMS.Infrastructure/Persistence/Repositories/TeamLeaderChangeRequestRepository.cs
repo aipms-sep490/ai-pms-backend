@@ -127,7 +127,14 @@ internal sealed class TeamLeaderChangeRequestRepository(AipmsDbContext context)
         if (search.TeamId.HasValue) query = query.Where(x => x.TeamId == search.TeamId.Value);
         if (search.ProjectId.HasValue) query = query.Where(x => x.ProjectId == search.ProjectId.Value);
         if (search.MentorUserId.HasValue)
-            query = query.Where(x => x.MentorProfile != null && x.MentorProfile.UserId == search.MentorUserId.Value);
+        {
+            var mentorUserId = search.MentorUserId.Value;
+            // E2E-14: For PENDING requests, match the current active primary supervisor dynamically so supervisor replacements never orphan pending requests.
+            query = query.Where(x =>
+                (x.Status == "PENDING" && context.SupervisorAssignments.Any(a =>
+                    a.ProjectId == x.ProjectId && a.IsPrimary && a.EndedAt == null && a.SupervisorProfile.UserId == mentorUserId))
+                || (x.Status != "PENDING" && x.MentorProfile != null && x.MentorProfile.UserId == mentorUserId));
+        }
         if (search.Status is not null) query = query.Where(x => x.Status == search.Status);
         var count = await query.LongCountAsync(ct);
         var page = query.OrderByDescending(x => x.RequestedAt).ThenByDescending(x => x.Id)

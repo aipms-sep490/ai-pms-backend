@@ -24,8 +24,9 @@ namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed partial class AcademicBlueprintService
 {
-    private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
-    private static DateTime? UtcNullable(DateTime? value) => value.HasValue ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc) : null;
+    private static DateTime Utc(DateTime value) =>
+        value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+    private static DateTime? UtcNullable(DateTime? value) => value.HasValue ? Utc(value.Value) : null;
 
     private async Task<IReadOnlyList<GateDeadlineChangeRequestDto>> HydrateDeadlineChangeDtosAsync(
         IReadOnlyList<(GateDeadlineChangeRequest Request, ProjectGateInstance Gate, string ProjectCode, string ProjectTitle)> rows,
@@ -53,7 +54,7 @@ internal sealed partial class AcademicBlueprintService
             foreach (var pid in rows.Select(x => x.Request.ProjectId).Distinct())
             {
                 var scope = await ProjectAcademicScopeReader.ReadAsync(db, pid, ct);
-                projectCanReview[pid] = !scope.LeadDepartmentId.HasValue || scope.LeadDepartmentId.Value == actor.DepartmentId.Value;
+                projectCanReview[pid] = scope.LeadDepartmentId.HasValue && scope.LeadDepartmentId.Value == actor.DepartmentId.Value;
             }
         }
 
@@ -166,15 +167,21 @@ internal sealed partial class AcademicBlueprintService
 
     public async Task<GateDeadlineChangeRequestDto> CreateDeadlineChangeRequestAsync(long projectId, string gateCode, CreateGateDeadlineChangeRequest request, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.Reason))
-            throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["Vui lòng nhập lý do đề nghị dời hạn cổng."] });
-        if (request.RequestedSubmissionDueAt >= request.RequestedReviewEndAt || request.RequestedReviewEndAt >= request.RequestedRevisionDueAt)
+        var trimmedReason = request.Reason?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(trimmedReason) || trimmedReason.Length > 2000)
+            throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["Lý do đề nghị dời hạn phải từ 1 đến 2000 ký tự."] });
+        var reqSubUtc = Utc(request.RequestedSubmissionDueAt);
+        var reqRevUtc = Utc(request.RequestedReviewEndAt);
+        var reqFixUtc = Utc(request.RequestedRevisionDueAt);
+        if (reqSubUtc >= reqRevUtc || reqRevUtc >= reqFixUtc)
             throw new DomainException(
                 "Thứ tự mốc hạn không hợp lệ: bắt buộc Hạn nộp < Hạn chấm < Hạn sửa (INVALID_GATE_DEADLINE_ORDER).",
                 "INVALID_GATE_DEADLINE_ORDER");
 
         var project = await db.Projects.AsNoTracking().Include(p => p.Team).ThenInclude(t => t.TeamMembers)
             .SingleOrDefaultAsync(p => p.Id == projectId, ct) ?? throw new NotFoundException("Project", projectId);
+        if (project.Status != "ACTIVE")
+            throw new ConflictException("Chỉ có thể gửi đề nghị dời hạn cổng khi đồ án đang thực hiện (ACTIVE).", WorkflowErrorCodes.ProjectNotActive);
 
         var isLeader = project.Team.TeamMembers.Any(m => m.UserId == ActorId && m.LeftAt == null && m.IsLeader);
         var isSupervisor = await db.SupervisorAssignments.AsNoTracking()
@@ -204,6 +211,12 @@ internal sealed partial class AcademicBlueprintService
                     : $"Cổng {gate.Code} đã kết thúc ({gate.Status}), không thể gửi đề nghị dời hạn.",
                 WorkflowErrorCodes.GateDeadlineChangeClosed);
         }
+        if (gate.WindowStart.HasValue && reqSubUtc <= Utc(gate.WindowStart.Value))
+        {
+            throw new DomainException(
+                "Hạn nộp mới phải sau thời điểm mở cửa sổ cổng (INVALID_GATE_DEADLINE_ORDER).",
+                "INVALID_GATE_DEADLINE_ORDER");
+        }
 
         var hasPendingForGate = await db.GateDeadlineChangeRequests.AsNoTracking()
             .AnyAsync(r => r.ProjectId == projectId && r.GateInstanceId == gate.Id && r.Status == "PENDING", ct);
@@ -219,10 +232,10 @@ internal sealed partial class AcademicBlueprintService
         {
             ProjectId = projectId,
             GateInstanceId = gate.Id,
-            RequestedSubmissionDueAt = DateTime.SpecifyKind(request.RequestedSubmissionDueAt, DateTimeKind.Utc),
-            RequestedReviewEndAt = DateTime.SpecifyKind(request.RequestedReviewEndAt, DateTimeKind.Utc),
-            RequestedRevisionDueAt = DateTime.SpecifyKind(request.RequestedRevisionDueAt, DateTimeKind.Utc),
-            Reason = request.Reason.Trim(),
+            RequestedSubmissionDueAt = reqSubUtc,
+            RequestedReviewEndAt = reqRevUtc,
+            RequestedRevisionDueAt = reqFixUtc,
+            Reason = trimmedReason,
             Status = "PENDING",
             RequestedBy = ActorId,
             CreatedAt = now,
@@ -261,27 +274,37 @@ internal sealed partial class AcademicBlueprintService
             ProjectCode: project.Code,
             ProjectTitle: project.Title,
             RequestedByName: requesterName,
-            CanReview: actor.IsStaff && (!reqScope.LeadDepartmentId.HasValue || reqScope.LeadDepartmentId == actor.DepartmentId));
+            CanReview: actor.IsStaff && reqScope.LeadDepartmentId.HasValue && reqScope.LeadDepartmentId == actor.DepartmentId);
     }
 
     public async Task<GateDeadlineChangeRequestDto> ReviewDeadlineChangeRequestAsync(long projectId, long requestId, ReviewGateDeadlineChangeRequest request, CancellationToken ct = default)
     {
         var staffDeptId = await RequireDepartmentStaffWriteScopeAsync(ct, "Only lead department staff can approve or reject gate deadline change requests.");
 
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.Code, p.Title, p.Status })
+            .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Project", projectId);
+        if (project.Status != "ACTIVE")
+            throw new ConflictException("Chỉ có thể phê duyệt dời hạn cổng khi đồ án đang thực hiện (ACTIVE).", WorkflowErrorCodes.ProjectNotActive);
+
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct);
-        if (scope.LeadDepartmentId.HasValue && staffDeptId != scope.LeadDepartmentId.Value)
-            throw new ForbiddenException("Only LeadScope department staff can approve gate deadline changes.");
+        if (!scope.LeadDepartmentId.HasValue || staffDeptId != scope.LeadDepartmentId.Value)
+            throw new ForbiddenException("Only LeadScope department staff can approve gate deadline changes.", WorkflowErrorCodes.ScopeAccessDenied);
 
         var decision = (request.Decision ?? "").Trim().ToUpperInvariant();
         if (decision is not ("APPROVED" or "REJECTED"))
             throw new ValidationException(new Dictionary<string, string[]> { ["decision"] = ["Decision must be APPROVED or REJECTED."] });
+        var trimmedReviewNotes = request.ReviewNotes?.Trim();
+        if (trimmedReviewNotes is { Length: > 2000 })
+            throw new ValidationException(new Dictionary<string, string[]> { ["reviewNotes"] = ["Ghi chú phê duyệt không được vượt quá 2000 ký tự."] });
 
         var entity = await db.GateDeadlineChangeRequests
             .SingleOrDefaultAsync(r => r.Id == requestId && r.ProjectId == projectId, ct)
             ?? throw new NotFoundException("GateDeadlineChangeRequest", requestId);
 
         if (entity.Status != "PENDING")
-            throw new ConflictException($"Deadline change request is already {entity.Status}.");
+            throw new ConflictException($"Deadline change request is already {entity.Status}.", WorkflowErrorCodes.ImmutableVersion);
 
         if (!Guid.TryParse(request.ConcurrencyToken, out var token) || token != entity.ConcurrencyToken)
             throw new ConflictException("Deadline change request was modified concurrently.", WorkflowErrorCodes.StaleConcurrencyToken);
@@ -293,6 +316,12 @@ internal sealed partial class AcademicBlueprintService
                 $"Cổng {gate.Code} hiện đã ở trạng thái {gate.Status}, không thể chấp thuận dời hạn.",
                 WorkflowErrorCodes.GateDeadlineChangeClosed);
         }
+        if (decision == "APPROVED" && gate.WindowStart.HasValue && Utc(entity.RequestedSubmissionDueAt) <= Utc(gate.WindowStart.Value))
+        {
+            throw new DomainException(
+                "Hạn nộp đề xuất phải sau thời điểm mở cửa sổ cổng (INVALID_GATE_DEADLINE_ORDER).",
+                "INVALID_GATE_DEADLINE_ORDER");
+        }
 
         var previousSubmissionDue = gate.SubmissionDueAt ?? gate.WindowEnd;
         var previousReviewEnd = gate.ReviewWindowEndAt ?? gate.WindowEnd;
@@ -302,7 +331,7 @@ internal sealed partial class AcademicBlueprintService
         entity.Status = decision;
         entity.ReviewedBy = ActorId;
         entity.ReviewedAt = now;
-        entity.ReviewNotes = request.ReviewNotes?.Trim();
+        entity.ReviewNotes = string.IsNullOrWhiteSpace(trimmedReviewNotes) ? null : trimmedReviewNotes;
         entity.ConcurrencyToken = Guid.NewGuid();
 
         if (decision == "APPROVED")
@@ -318,18 +347,14 @@ internal sealed partial class AcademicBlueprintService
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "GATE_DEADLINE_CHANGE_REVIEWED", "PROJECT_GATE_INSTANCE", gate.Id,
             new Dictionary<string, object?> { ["requestId"] = entity.Id, ["decision"] = decision, ["gateCode"] = gate.Code }), ct);
 
-        var project = await db.Projects.AsNoTracking()
-            .Where(p => p.Id == projectId)
-            .Select(p => new { p.Code, p.Title })
-            .SingleOrDefaultAsync(ct);
-
         var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
         var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+        var recipients = studentIds.Concat(supervisorAndMentorIds).Append(entity.RequestedBy).Distinct();
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "GATE_DEADLINE_CHANGE_DECIDED",
-            $"Khoa đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng {gate.Code}{(project is null ? "" : $" ({project.Code})")}",
+            $"Khoa đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng {gate.Code} ({project.Code})",
             string.IsNullOrWhiteSpace(entity.ReviewNotes) ? $"Kết quả xử lý đề nghị dời hạn cổng {gate.Code}: {(decision == "APPROVED" ? "Đã chấp thuận" : "Đã từ chối")}." : entity.ReviewNotes,
-            "PROJECT_GATE", gate.Id, studentIds.Concat(supervisorAndMentorIds), now, enqueueEmail: true, ct);
+            "PROJECT_GATE", gate.Id, recipients, now, enqueueEmail: true, ct);
 
         var names = await db.Users.AsNoTracking()
             .Where(u => u.Id == entity.RequestedBy || u.Id == ActorId)
@@ -344,8 +369,8 @@ internal sealed partial class AcademicBlueprintService
             CurrentReviewEndAt: UtcNullable(previousReviewEnd),
             CurrentRevisionDueAt: UtcNullable(previousRevisionDue),
             GateStatus: gate.Status,
-            ProjectCode: project?.Code,
-            ProjectTitle: project?.Title,
+            ProjectCode: project.Code,
+            ProjectTitle: project.Title,
             RequestedByName: names.GetValueOrDefault(entity.RequestedBy),
             ReviewedByName: names.GetValueOrDefault(ActorId),
             CanReview: true);
@@ -360,22 +385,27 @@ internal sealed partial class AcademicBlueprintService
         var project = await db.Projects.AsNoTracking().Include(p => p.Team).ThenInclude(t => t.TeamMembers)
             .SingleOrDefaultAsync(p => p.Id == projectId, ct)
             ?? throw new NotFoundException("Project", projectId);
+        if (project.Status != "ACTIVE")
+            throw new ConflictException("Chỉ có thể hủy đề nghị dời hạn cổng khi đồ án đang thực hiện (ACTIVE).", WorkflowErrorCodes.ProjectNotActive);
 
-        var isRequester = entity.RequestedBy == ActorId;
         var isLeader = project.Team.TeamMembers.Any(m => m.UserId == ActorId && m.LeftAt == null && m.IsLeader);
         var isSupervisor = await db.SupervisorAssignments.AsNoTracking()
             .AnyAsync(sa => sa.ProjectId == projectId && sa.SupervisorProfile.UserId == ActorId && sa.EndedAt == null, ct);
         var actor = await GetActorScopeAsync(ct);
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct);
-        var isInScopeStaff = actor.IsStaff && actor.DepartmentId.HasValue && scope.DepartmentIds.Contains(actor.DepartmentId.Value);
+        var isLeadStaff = actor.IsStaff && actor.DepartmentId.HasValue && scope.LeadDepartmentId.HasValue && actor.DepartmentId.Value == scope.LeadDepartmentId.Value;
+        var isActiveMemberRequester = entity.RequestedBy == ActorId && (
+            project.Team.TeamMembers.Any(m => m.UserId == ActorId && m.LeftAt == null)
+            || isSupervisor
+            || isLeadStaff);
 
-        if (!isRequester && !isLeader && !isSupervisor && !isInScopeStaff)
+        if (!isActiveMemberRequester && !isLeader && !isSupervisor && !isLeadStaff)
         {
             throw new ForbiddenException(
                 actor.IsAdmin && !actor.IsStaff
                     ? "Platform administrators without DEPARTMENT_STAFF role cannot cancel gate deadline change requests."
-                    : "Chỉ người gửi đề nghị, trưởng nhóm, giảng viên hướng dẫn hoặc cán bộ khoa phụ trách mới có thể hủy đề nghị dời hạn.",
-                actor.IsAdmin && !actor.IsStaff ? WorkflowErrorCodes.AdminNotAcademicAuthority : null);
+                    : "Chỉ người gửi hiện còn hiệu lực, trưởng nhóm, giảng viên hướng dẫn hoặc Khoa chủ trì mới có thể hủy đề nghị dời hạn.",
+                actor.IsAdmin && !actor.IsStaff ? WorkflowErrorCodes.AdminNotAcademicAuthority : WorkflowErrorCodes.ScopeAccessDenied);
         }
 
         if (!string.Equals(entity.Status, "PENDING", StringComparison.OrdinalIgnoreCase))
@@ -396,6 +426,17 @@ internal sealed partial class AcademicBlueprintService
 
         db.GateDeadlineChangeRequests.Remove(entity);
         await db.SaveChangesAsync(ct);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (scope.LeadDepartmentId.HasValue)
+        {
+            var staffIds = await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, scope.LeadDepartmentId.Value, ct);
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db, ActorId, "GATE_DEADLINE_CHANGE_DECIDED",
+                $"Đề nghị dời hạn cổng {gateCode} ({project.Code}) đã được hủy",
+                $"Đề nghị dời hạn cổng {gateCode} của đồ án {project.Code} đã bị hủy trước khi xét duyệt.",
+                "PROJECT_GATE", gateId, staffIds.Append(requestedBy).Distinct(), now, enqueueEmail: false, ct);
+        }
 
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "GATE_DEADLINE_CHANGE_CANCELLED", "PROJECT_GATE_INSTANCE", gateId,
             new Dictionary<string, object?>

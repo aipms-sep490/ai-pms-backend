@@ -107,38 +107,69 @@ public sealed partial class ProjectRepository
         }
         var teams = new TeamRepository(context);
         var team = await teams.GetAsync(project.TeamId, ct) ?? throw new NotFoundException("Team", project.TeamId);
-        var window = await teams.GetOpenWindowAsync(team.SemesterId, now, ct)
-            ?? throw new ConflictException("Registration window is unavailable.");
-        var period = await context.ProjectPeriods.SingleAsync(p => p.Id == window.PeriodId, ct);
+        var window = await teams.GetOpenWindowAsync(team.SemesterId, now, ct);
+        long resolvedPeriodId;
+        long resolvedOrgId;
+        if (window is not null)
+        {
+            resolvedPeriodId = window.PeriodId;
+            resolvedOrgId = window.OrganizationId;
+        }
+        else if (string.Equals(project.Status, "REVISION_REQUIRED", StringComparison.OrdinalIgnoreCase))
+        {
+            // E2E-13: Allow REVISION_REQUIRED resubmission during active PROJECT_REVIEW using original registration period snapshot.
+            var priorSnap = await context.Set<ProjectRegistrationSnapshot>().AsNoTracking()
+                .Where(s => s.ProjectId == project.Id)
+                .OrderByDescending(s => s.Id)
+                .Select(s => new { s.ProjectPeriodId })
+                .FirstOrDefaultAsync(ct);
+            var reviewOpen = priorSnap is not null && await context.ProjectPeriods.AsNoTracking().AnyAsync(pp =>
+                pp.AcademicSemesterId == team.SemesterId
+                && pp.PeriodType == "PROJECT_REVIEW"
+                && pp.Status == "ACTIVE"
+                && pp.StartAt <= now
+                && pp.EndAt > now, ct);
+            if (!reviewOpen || priorSnap is null)
+                throw new ConflictException("Registration window is unavailable.", WorkflowErrorCodes.RegistrationWindowClosed);
+            resolvedPeriodId = priorSnap.ProjectPeriodId;
+            resolvedOrgId = await context.AcademicSemesters.AsNoTracking()
+                .Where(s => s.Id == team.SemesterId)
+                .Select(s => s.OrganizationId)
+                .SingleAsync(ct);
+        }
+        else
+        {
+            throw new ConflictException("Registration window is unavailable.", WorkflowErrorCodes.RegistrationWindowClosed);
+        }
+        var period = await context.ProjectPeriods.SingleAsync(p => p.Id == resolvedPeriodId, ct);
         if (period.MinTeamSize is null && period.MaxTeamSize is null) throw new ConflictException("Team policy is not configured.");
         var min = period.MinTeamSize ?? 3; var max = period.MaxTeamSize ?? 5; var distinct = period.MinDistinctMajors ?? 1;
         var policy = new TeamFormationPolicy(min, max, 24, $"v-{period.Id}-{min}-{max}-{distinct}-g{period.PolicyVersion}", distinct);
-        var errors = HybridTeamRules.EligibilityErrors(team.Members, policy, window.OrganizationId, scope);
+        var errors = HybridTeamRules.EligibilityErrors(team.Members, policy, resolvedOrgId, scope);
         if (errors.Count != 0) throw new ConflictException(string.Join(", ", errors));
-        await teams.ValidateAcademicScopeAsync(scope, window.OrganizationId, ct);
+        await teams.ValidateAcademicScopeAsync(scope, resolvedOrgId, ct);
         if (scope.TrackCode == AcademicTrackCodes.ItMkt)
         {
+            // E2E-10 (POL-05): Require explicit INT-* declaration (no silent published-blueprint bypass).
             var hasIntOutput = scope.HasIntegrationDeliverable
                 || !string.IsNullOrWhiteSpace(project.IntegrationDeliverableSummary)
                 || (!string.IsNullOrWhiteSpace(project.ExpectedOutput)
                     && project.ExpectedOutput.Contains("INT-", StringComparison.OrdinalIgnoreCase))
                 || await context.ProjectTags.AnyAsync(pt => pt.ProjectId == project.Id
                     && pt.Tag.Name.StartsWith("INT-"), ct);
-            if (!hasIntOutput)
+            if (!hasIntOutput && string.Equals(project.ProposalSource, "PUBLISHED_TOPIC", StringComparison.OrdinalIgnoreCase) && project.TopicId.HasValue)
             {
-                var isPublishedDeptTopic = string.Equals(project.ProposalSource, "PUBLISHED_TOPIC", StringComparison.OrdinalIgnoreCase)
-                    && project.TopicId.HasValue;
-                var hasPublishedBlueprintInt = await context.AcademicBlueprints.AsNoTracking()
-                    .AnyAsync(b => b.AcademicSemesterId == team.SemesterId
-                        && b.TrackCode == AcademicTrackCodes.ItMkt
-                        && b.Status == "PUBLISHED"
-                        && b.ConfigJson.Contains("\"integrationDeliverables\"")
-                        && b.ConfigJson.Contains("INT-"), ct);
-                if (isPublishedDeptTopic || hasPublishedBlueprintInt)
+                var topicOutput = await context.Set<ProjectTopic>().AsNoTracking()
+                    .Where(t => t.Id == project.TopicId.Value)
+                    .Select(t => new { t.ExpectedOutput, t.Description })
+                    .SingleOrDefaultAsync(ct);
+                if (topicOutput is not null && (
+                    (topicOutput.ExpectedOutput?.Contains("INT-", StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (topicOutput.Description?.Contains("INT-", StringComparison.OrdinalIgnoreCase) ?? false)))
                 {
                     hasIntOutput = true;
                     if (string.IsNullOrWhiteSpace(project.IntegrationDeliverableSummary))
-                        project.IntegrationDeliverableSummary = "INT-01: Sản phẩm tích hợp liên ngành IT × MKT (theo Khung học vụ IT_MKT)";
+                        project.IntegrationDeliverableSummary = "INT-01: Sản phẩm tích hợp liên ngành IT × MKT (theo đề tài Bộ môn công bố)";
                 }
             }
             if (!hasIntOutput)
@@ -155,7 +186,7 @@ public sealed partial class ProjectRepository
         var requiredIds = scope.Requirements.Select(r => r.MajorId).ToArray();
         var departments = await context.Majors.Where(m => requiredIds.Contains(m.Id)).Select(m => m.DepartmentId).Distinct().OrderBy(id => id).ToArrayAsync(ct);
         var evidence = new RegistrationEvidence(TeamAcademicScopeDto.FromScope(scope), new(min, max, distinct, policy.Version),
-            window.OrganizationId, period.StartAt, period.EndAt,
+            resolvedOrgId, period.StartAt, period.EndAt,
             team.Members.Select(m => new RegisteredMemberDto(m.UserId, m.FullName, m.MajorId!.Value, m.IsLeader)).ToArray(), departments,
             period.PolicyVersion, period.AllowedProjectModes, period.AllowedProposalSources, project.ProposalSource,
             await context.Majors.Where(m => requiredIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.DepartmentId, ct),

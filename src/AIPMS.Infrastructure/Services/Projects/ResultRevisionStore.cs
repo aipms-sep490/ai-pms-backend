@@ -167,6 +167,14 @@ internal sealed class ResultRevisionStore(AipmsDbContext db, IAuditTrail audit, 
         var edits = amendments.Select(a => a.EvaluationId).Distinct().ToArray();
         var affected = new Dictionary<long, HashSet<long>>();
         var provenance = new Dictionary<long, string>();
+        var targetContributionEvalIds = new Dictionary<long, HashSet<long>>();
+        foreach (var target in targets)
+        {
+            using var doc = JsonDocument.Parse(target.Inputs);
+            if (!doc.RootElement.TryGetProperty("Contributions", out var contrib)) continue;
+            var contribIds = contrib.Deserialize<ResultContributionDto[]>()!.Select(c => c.EvaluationId).ToHashSet();
+            targetContributionEvalIds[target.Key] = contribIds;
+        }
         foreach (var target in targets)
         {
             using var root = JsonDocument.Parse(target.Inputs);
@@ -193,8 +201,19 @@ internal sealed class ResultRevisionStore(AipmsDbContext db, IAuditTrail audit, 
                 if (component.StudentWeightPercent > 0)
                 {
                     var studentId = component.Scope == "INDIVIDUAL" ? assignment.RootElement.GetProperty("StudentId").GetInt64() : (long?)null;
-                    expected.AddRange(scheme.Students.Where(s => component.Scope == "COMMON" || s.MajorId == component.MajorId)
-                        .Where(s => studentId is null || s.StudentId == studentId).Select(s => s.StudentId));
+                    foreach (var s in scheme.Students.Where(s => component.Scope == "COMMON" || s.MajorId == component.MajorId)
+                        .Where(s => studentId is null || s.StudentId == studentId))
+                    {
+                        // E2E-40: Students marked DEFENSE_ABSENT (or carrying a recovered defense score) have no rubric
+                        // evaluation contribution for DEFENSE components — do not push DEFENSE amendments onto them.
+                        if (component.Stage == "DEFENSE"
+                            && targetContributionEvalIds.TryGetValue(s.StudentId, out var studentEvals)
+                            && !studentEvals.Contains(id))
+                        {
+                            continue;
+                        }
+                        expected.Add(s.StudentId);
+                    }
                 }
                 if (expected.Any(key => targets.All(t => t.Key != key)))
                     throw new ConflictException("Publish all affected original results before correction.", "AFFECTED_RESULTS_MISSING");

@@ -48,6 +48,33 @@ public sealed class DeadlineChangeAndPol03Tests
     }
 
     [Fact]
+    public async Task CreateDeadlineChangeRequest_RejectsNonActiveProject_AndOversizedReason_STG09_STG15()
+    {
+        await using var db = SeedDb();
+        var audit = new RecordingAudit();
+        var svc = CreateBlueprintService(db, actorId: 31, audit);
+
+        // STG-15: Reason exceeding 2000 chars rejected
+        await Assert.ThrowsAsync<ValidationException>(() => svc.CreateDeadlineChangeRequestAsync(
+            500,
+            "G2",
+            new CreateGateDeadlineChangeRequest(Now.AddDays(10), Now.AddDays(13), Now.AddDays(16), new string('a', 2001)),
+            Ct));
+
+        // STG-09 / D18: Non-ACTIVE project rejected with PROJECT_NOT_ACTIVE
+        var proj = await db.Projects.SingleAsync(p => p.Id == 500, Ct);
+        proj.Status = "FINAL_SUBMISSION";
+        await db.SaveChangesAsync(Ct);
+
+        var ex = await Assert.ThrowsAsync<ConflictException>(() => svc.CreateDeadlineChangeRequestAsync(
+            500,
+            "G2",
+            new CreateGateDeadlineChangeRequest(Now.AddDays(10), Now.AddDays(13), Now.AddDays(16), "Đề nghị sau khi khóa final"),
+            Ct));
+        Assert.Equal(WorkflowErrorCodes.ProjectNotActive, ex.Code);
+    }
+
+    [Fact]
     public async Task CreateDeadlineChangeRequest_RejectsDuplicatePending_AndEnforcesStrictOrder()
     {
         await using var db = SeedDb();
@@ -109,6 +136,19 @@ public sealed class DeadlineChangeAndPol03Tests
         // Unrelated student cannot cancel
         var outsiderSvc = CreateBlueprintService(db, actorId: 99, audit);
         await Assert.ThrowsAsync<ForbiddenException>(() => outsiderSvc.CancelDeadlineChangeRequestAsync(500, created.Id, Ct));
+
+        // Co-Department staff (not Lead Department) cannot cancel or review (STG-08)
+        db.Departments.Add(new M.Department { Id = 20, OrganizationId = 1, Code = "MKT", Name = "Khoa MKT", IsActive = true, CreatedAt = Now, UpdatedAt = Now });
+        db.Users.Add(new M.User { Id = 12, Email = "staff.mkt@fpt.edu.vn", FullName = "Staff MKT", PasswordHash = "x", Status = "ACTIVE", DepartmentId = 20, RowVersion = [1], CreatedAt = Now, UpdatedAt = Now });
+        db.UserRoles.Add(new M.UserRole { UserId = 12, RoleId = 1, AssignedAt = Now });
+        await db.SaveChangesAsync(Ct);
+        var coDeptStaffSvc = CreateBlueprintService(db, actorId: 12, audit);
+        await Assert.ThrowsAsync<ForbiddenException>(() => coDeptStaffSvc.CancelDeadlineChangeRequestAsync(500, created.Id, Ct));
+        await Assert.ThrowsAsync<ForbiddenException>(() => coDeptStaffSvc.ReviewDeadlineChangeRequestAsync(
+            500,
+            created.Id,
+            new ReviewGateDeadlineChangeRequest("APPROVED", "Thử duyệt trái khoa", created.ConcurrencyToken),
+            Ct));
 
         // Requester can cancel PENDING request
         await studentSvc.CancelDeadlineChangeRequestAsync(500, created.Id, Ct);
