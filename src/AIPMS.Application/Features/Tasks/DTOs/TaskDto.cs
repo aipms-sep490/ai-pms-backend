@@ -28,7 +28,11 @@ public sealed record TaskDto(
     DateTime? BlockedSinceAt = null,
     string? BlockerReason = null,
     long? GateRequirementId = null,
-    bool IsCoreGateTask = false);
+    bool IsCoreGateTask = false,
+    string? TaskCategory = null,
+    string? DisciplineSubStatus = null,
+    string? HandoffFlag = null,
+    DateTime? HandoffFlaggedAt = null);
 
 public sealed record TaskAssigneeDto(
     long Id,

@@ -381,6 +381,8 @@ public static class DependencyInjection
         services.AddOptions<Application.Features.Supervisors.DTOs.SupervisorRecommendationSettings>().BindConfiguration("SupervisorRecommendations");
         services.AddScoped<Application.Features.PeerEvaluations.Abstractions.IPeerEvaluationService, PeerEvaluationService>();
         services.AddOptions<Application.Features.PeerEvaluations.PeerEvaluationSettings>().BindConfiguration("PeerEvaluation");
+        services.AddScoped<AIPMS.Application.Features.Notifications.Abstractions.IUserDeviceTokenService, Services.Notifications.UserDeviceTokenService>();
+        services.AddSingleton<AIPMS.Application.Features.Notifications.Abstractions.IPushNotificationSender, Services.Notifications.NoOpPushNotificationSender>();
         return services;
     }
 }

@@ -30,7 +30,8 @@ internal static class TaskMapper
             task.TaskDependencyTasks.Select(static td => td.ToDto()).ToArray(),
             task.ConcurrencyToken.ToString("N"), task.SprintId, task.StoryPoints, task.TaskCode,
             task.BoardLabels.Select(l => l.Label).Order(StringComparer.Ordinal).ToArray(),
-            task.BlockedSinceAt, task.BlockerReason, task.GateRequirementId, task.IsCoreGateTask);
+            task.BlockedSinceAt, task.BlockerReason, task.GateRequirementId, task.IsCoreGateTask,
+            task.TaskCategory, task.DisciplineSubStatus, task.HandoffFlag, task.HandoffFlaggedAt);
 
     public static TaskAssigneeDto ToDto(this TaskAssigneeEntity assignee) =>
         new(

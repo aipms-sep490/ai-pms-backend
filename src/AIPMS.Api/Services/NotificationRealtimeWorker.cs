@@ -1,3 +1,5 @@
+using AIPMS.Application.Features.Notifications.Abstractions;
+using AIPMS.Application.Features.Notifications.Push;
 using AIPMS.Infrastructure.Persistence.Generated;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +22,8 @@ internal sealed class NotificationRealtimeWorker(
                 var delivered = 0;
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<AipmsDbContext>();
+                var deviceTokenService = scope.ServiceProvider.GetService<IUserDeviceTokenService>();
+                var pushSender = scope.ServiceProvider.GetService<IPushNotificationSender>();
                 var pending = await db.NotificationRecipients.AsNoTracking()
                     .Where(r => r.RealtimeDeliveredAt == null)
                     .OrderBy(r => r.Id)
@@ -52,6 +56,32 @@ internal sealed class NotificationRealtimeWorker(
                             relatedEntityId = item.RelatedEntityId,
                             createdAt = DateTime.SpecifyKind(item.CreatedAt, DateTimeKind.Utc)
                         }, stoppingToken);
+
+                    if (deviceTokenService is not null && pushSender is not null)
+                    {
+                        try
+                        {
+                            var tokens = await deviceTokenService.GetActiveTokensAsync(item.UserId, stoppingToken);
+                            if (tokens.Count > 0)
+                            {
+                                // Strict metadata-only push payload (no private content or draft scores).
+                                await pushSender.SendAsync(
+                                    tokens,
+                                    new PushNotificationMessage(
+                                        item.UserId,
+                                        item.NotificationId,
+                                        item.NotificationType,
+                                        item.Title,
+                                        item.RelatedEntityType,
+                                        item.RelatedEntityId),
+                                    stoppingToken);
+                            }
+                        }
+                        catch (Exception pushEx) when (pushEx is not OperationCanceledException)
+                        {
+                            logger.LogDebug("Best-effort mobile push dispatch skipped: {ErrorType}", pushEx.GetType().Name);
+                        }
+                    }
 
                     await db.NotificationRecipients
                         .Where(r => r.Id == item.Id && r.RealtimeDeliveredAt == null)

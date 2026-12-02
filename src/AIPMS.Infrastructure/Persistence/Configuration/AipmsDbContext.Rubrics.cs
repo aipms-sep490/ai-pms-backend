@@ -23,6 +23,7 @@ public partial class AipmsDbContext
         ConfigureAcademicTracking(modelBuilder);
         ConfigureDepartmentDocumentTemplates(modelBuilder);
         ConfigureUserAvatars(modelBuilder);
+        ConfigureUserDeviceTokens(modelBuilder);
         ConfigureReviewGates(modelBuilder);
         ConfigureGateSessionScripts(modelBuilder);
         ConfigureMeetingCollaboration(modelBuilder);
