@@ -740,7 +740,8 @@ internal sealed class StubProjectRepository : IProjectRepository
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken, long? topicId = null)
+        CancellationToken cancellationToken, long? topicId = null,
+        string? integrationDeliverableSummary = null, string? mktAttributionLimits = null)
     {
         var id = _nextProjectId++;
         var project = new ProjectDto(
@@ -767,7 +768,9 @@ internal sealed class StubProjectRepository : IProjectRepository
             new List<ProjectTagDto> { new(1, domain, "DOMAIN") }
                 .Concat(technologies.Select(t => new ProjectTagDto(2, t, "TECHNOLOGY")))
                 .Concat(keywords.Select(k => new ProjectTagDto(3, k, "KEYWORD")))
-                .ToArray()
+                .ToArray(),
+            IntegrationDeliverableSummary: integrationDeliverableSummary,
+            MktAttributionLimits: mktAttributionLimits
         );
         Projects[id] = project;
         return Task.FromResult(project);
@@ -785,7 +788,9 @@ internal sealed class StubProjectRepository : IProjectRepository
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? integrationDeliverableSummary = null,
+        string? mktAttributionLimits = null)
     {
         var existing = Projects[projectId];
         if (existing.ConcurrencyToken != concurrencyToken)
@@ -804,7 +809,9 @@ internal sealed class StubProjectRepository : IProjectRepository
             Tags = new List<ProjectTagDto> { new(1, domain, "DOMAIN") }
                 .Concat(technologies.Select(t => new ProjectTagDto(2, t, "TECHNOLOGY")))
                 .Concat(keywords.Select(k => new ProjectTagDto(3, k, "KEYWORD")))
-                .ToArray()
+                .ToArray(),
+            IntegrationDeliverableSummary = integrationDeliverableSummary ?? existing.IntegrationDeliverableSummary,
+            MktAttributionLimits = mktAttributionLimits ?? existing.MktAttributionLimits
         };
         Projects[projectId] = updated;
         return Task.FromResult(updated);

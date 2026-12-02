@@ -21,7 +21,10 @@ public sealed record CreateProjectDraftCommand(
     IReadOnlyList<long> RequiredMajorIds,
     string Domain,
     IReadOnlyList<string> Technologies,
-    IReadOnlyList<string> Keywords, long? TopicId = null) : IRequest<ProjectDto>;
+    IReadOnlyList<string> Keywords,
+    long? TopicId = null,
+    string? IntegrationDeliverableSummary = null,
+    string? MktAttributionLimits = null) : IRequest<ProjectDto>;
 
 public sealed class CreateProjectDraftCommandHandler(
     IProjectRepository repository,
@@ -115,7 +118,10 @@ public sealed class CreateProjectDraftCommandHandler(
             request.Domain,
             request.Technologies,
             request.Keywords,
-            cancellationToken, request.TopicId);
+            cancellationToken,
+            request.TopicId,
+            request.IntegrationDeliverableSummary,
+            request.MktAttributionLimits);
 
         if (request.TopicId is long topicId)
             project = await (sender ?? throw new InvalidOperationException("Topic creation requires the command dispatcher."))

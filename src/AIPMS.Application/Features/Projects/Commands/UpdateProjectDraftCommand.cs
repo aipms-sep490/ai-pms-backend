@@ -22,7 +22,9 @@ public sealed record UpdateProjectDraftCommand(
     IReadOnlyList<long> RequiredMajorIds,
     string Domain,
     IReadOnlyList<string> Technologies,
-    IReadOnlyList<string> Keywords) : IRequest<ProjectDto>;
+    IReadOnlyList<string> Keywords,
+    string? IntegrationDeliverableSummary = null,
+    string? MktAttributionLimits = null) : IRequest<ProjectDto>;
 
 public sealed class UpdateProjectDraftCommandHandler(
     IProjectRepository repository,
@@ -107,7 +109,9 @@ public sealed class UpdateProjectDraftCommandHandler(
             request.Domain,
             request.Technologies,
             request.Keywords,
-            cancellationToken);
+            cancellationToken,
+            request.IntegrationDeliverableSummary,
+            request.MktAttributionLimits);
 
         // Audit the draft update
         await auditTrail.RecordAsync(

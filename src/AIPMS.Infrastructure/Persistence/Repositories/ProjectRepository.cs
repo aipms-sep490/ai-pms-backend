@@ -267,7 +267,10 @@ public sealed partial class ProjectRepository(
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken, long? topicId = null)
+        CancellationToken cancellationToken,
+        long? topicId = null,
+        string? integrationDeliverableSummary = null,
+        string? mktAttributionLimits = null)
     {
         await using var transaction = context.Database.CurrentTransaction is null
             ? await context.Database.BeginTransactionAsync(cancellationToken)
@@ -316,7 +319,9 @@ public sealed partial class ProjectRepository(
                 UpdatedAt = utcNow,
                 ProblemStatement = problemStatement?.Trim(),
                 ExpectedOutput = expectedOutput?.Trim(),
-                TrackCode = resolvedTrackCode
+                TrackCode = resolvedTrackCode,
+                IntegrationDeliverableSummary = string.IsNullOrWhiteSpace(integrationDeliverableSummary) ? null : integrationDeliverableSummary.Trim(),
+                MktAttributionLimits = string.IsNullOrWhiteSpace(mktAttributionLimits) ? null : mktAttributionLimits.Trim()
             };
 
             context.Projects.Add(project);
@@ -376,7 +381,9 @@ public sealed partial class ProjectRepository(
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? integrationDeliverableSummary = null,
+        string? mktAttributionLimits = null)
     {
         await using var transaction = context.Database.CurrentTransaction is null
             ? await context.Database.BeginTransactionAsync(cancellationToken) : null;
@@ -407,6 +414,10 @@ public sealed partial class ProjectRepository(
             project.Objectives = objectives?.Trim();
             project.ProblemStatement = problemStatement?.Trim();
             project.ExpectedOutput = expectedOutput?.Trim();
+            if (integrationDeliverableSummary is not null)
+                project.IntegrationDeliverableSummary = string.IsNullOrWhiteSpace(integrationDeliverableSummary) ? null : integrationDeliverableSummary.Trim();
+            if (mktAttributionLimits is not null)
+                project.MktAttributionLimits = string.IsNullOrWhiteSpace(mktAttributionLimits) ? null : mktAttributionLimits.Trim();
             project.UpdatedAt = utcNow;
 
             // Update majors

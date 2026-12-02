@@ -56,7 +56,10 @@ public interface IProjectRepository
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken, long? topicId = null);
+        CancellationToken cancellationToken,
+        long? topicId = null,
+        string? integrationDeliverableSummary = null,
+        string? mktAttributionLimits = null);
 
     Task<ProjectDto> UpdateDraftAsync(
         long projectId,
@@ -70,7 +73,9 @@ public interface IProjectRepository
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? integrationDeliverableSummary = null,
+        string? mktAttributionLimits = null);
 
     Task LockProjectAndTopicAsync(
         long projectId,

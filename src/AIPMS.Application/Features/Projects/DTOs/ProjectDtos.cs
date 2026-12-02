@@ -81,7 +81,10 @@ public sealed record CreateProjectDraftRequest(
     IReadOnlyList<long> RequiredMajorIds,
     string Domain,
     IReadOnlyList<string> Technologies,
-    IReadOnlyList<string> Keywords, long? TopicId = null);
+    IReadOnlyList<string> Keywords,
+    long? TopicId = null,
+    string? IntegrationDeliverableSummary = null,
+    string? MktAttributionLimits = null);
 
 public sealed record UpdateProjectDraftRequest(
     string ConcurrencyToken,
@@ -93,7 +96,9 @@ public sealed record UpdateProjectDraftRequest(
     IReadOnlyList<long> RequiredMajorIds,
     string Domain,
     IReadOnlyList<string> Technologies,
-    IReadOnlyList<string> Keywords);
+    IReadOnlyList<string> Keywords,
+    string? IntegrationDeliverableSummary = null,
+    string? MktAttributionLimits = null);
 
 public sealed record SetProjectMajorsRequest(
     string ConcurrencyToken,

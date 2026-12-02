@@ -79,8 +79,8 @@ if [[ -z "$TARGET_SHA" ]]; then
     TARGET_SHA="$GIT_HEAD_SHA"
 fi
 
-if [[ ! "$TARGET_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
-    fail "Target commit SHA is invalid ($TARGET_SHA)."
+if [[ ! "$TARGET_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    fail "Target commit SHA must be a full 40-char hex SHA ($TARGET_SHA)."
     exit 1
 fi
 

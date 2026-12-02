@@ -46,7 +46,10 @@ public sealed class ProjectsController(ISender sender) : ControllerBase
             request.RequiredMajorIds,
             request.Domain,
             request.Technologies,
-            request.Keywords, request.TopicId);
+            request.Keywords,
+            request.TopicId,
+            request.IntegrationDeliverableSummary,
+            request.MktAttributionLimits);
 
         var result = await sender.Send(command, cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id = result.Id }, result);
@@ -83,7 +86,9 @@ public sealed class ProjectsController(ISender sender) : ControllerBase
             request.RequiredMajorIds,
             request.Domain,
             request.Technologies,
-            request.Keywords);
+            request.Keywords,
+            request.IntegrationDeliverableSummary,
+            request.MktAttributionLimits);
 
         return Ok(await sender.Send(command, cancellationToken));
     }
