@@ -13,7 +13,8 @@ namespace AIPMS.Infrastructure.Services.Projects;
 internal sealed class ProjectActivationService(
     AipmsDbContext db,
     IAcademicBlueprintService? blueprintService = null,
-    IConfiguration? configuration = null) : IProjectActivationService
+    IConfiguration? configuration = null,
+    AIPMS.Application.Features.ProjectLabels.Abstractions.IProjectLabelService? projectLabels = null) : IProjectActivationService
 {
     public async Task ApplyMilestoneTemplateAsync(long projectId, long actorUserId, DateTime activatedAt, CancellationToken cancellationToken = default)
     {
@@ -69,6 +70,12 @@ internal sealed class ProjectActivationService(
                 project.MilestonesInitialized = true;
                 await db.SaveChangesAsync(cancellationToken);
             }
+
+            // CL-03: Universally seed default project labels on ALL activation branches
+            // (blueprint applied, existing snapshot, BlueprintNotPublished, AutoApply disabled, or MilestoneTemplate fallback).
+            if (projectLabels is not null)
+                await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, cancellationToken);
+
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         }
         catch

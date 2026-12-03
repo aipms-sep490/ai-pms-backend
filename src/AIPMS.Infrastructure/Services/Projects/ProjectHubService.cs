@@ -11,6 +11,7 @@ using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using M = AIPMS.Infrastructure.Persistence.Generated.Models;
 
 namespace AIPMS.Infrastructure.Services.Projects;
@@ -21,7 +22,8 @@ internal sealed partial class ProjectHubService(
     IAuditTrail audit,
     TimeProvider clock,
     IProjectAccessService projectAccess,
-    AIPMS.Application.Features.Projects.Abstractions.IProjectHealthPulseCalculator? healthPulseCalculator = null) : IProjectHubService
+    AIPMS.Application.Features.Projects.Abstractions.IProjectHealthPulseCalculator? healthPulseCalculator = null,
+    ILogger<ProjectHubService>? logger = null) : IProjectHubService
 {
     private long Actor => current.IsAuthenticated && current.UserId.HasValue ? current.UserId.Value : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
@@ -70,8 +72,8 @@ internal sealed partial class ProjectHubService(
         var isPrimary = supAssigns.Any(a => a.IsPrimary && a.AssignmentType == "PRIMARY");
         var isMentor = supAssigns.Length > 0 && !isPrimary;
 
-        // BUG-11: Resolve ALL scoped majors cleanly from assignment/department truth (no user.Major fallback for mentors,
-        // no multi-major truncation, and co-dept staff restricted to their own department's majors matching IProjectScopeResolver).
+        // CL-04 / BUG-11: Resolve ALL scoped majors cleanly from assignment/department truth;
+        // for legacy MENTOR assignments where all active rows have MajorId == null, log a warning and fall back to User.Major.
         var scopedMajors = new List<(string? Code, string? Name)>();
         if (isMentor)
         {
@@ -87,6 +89,15 @@ internal sealed partial class ProjectHubService(
                     .Select(m => new { m.Code, m.Name })
                     .ToListAsync(ct);
                 scopedMajors.AddRange(majors.Select(m => ((string?)m.Code, (string?)m.Name)));
+            }
+            else
+            {
+                logger?.LogWarning(
+                    "Legacy MENTOR assignment for user {UserId} on project {ProjectId} has no MajorId; falling back to User.Major.",
+                    actorId,
+                    projectId);
+                if (user.Major is not null)
+                    scopedMajors.Add((user.Major.Code, user.Major.Name));
             }
         }
         else if (isScopedStaff && !isLeadStaff && user.DepartmentId.HasValue)

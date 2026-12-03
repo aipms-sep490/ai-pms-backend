@@ -30,6 +30,7 @@ public sealed class MilestoneTemplateActivationSqlTests(SupervisorDatabaseFixtur
         Assert.Single(await db.Milestones.Where(m => m.ProjectId == s.ProjectId).ToListAsync());
         Assert.Equal(s.VersionId, (await db.ProjectMilestoneTemplateApplications.SingleAsync(a => a.ProjectId == s.ProjectId)).MilestoneTemplateVersionId);
         Assert.True((await db.Projects.FindAsync(s.ProjectId))!.MilestonesInitialized);
+        Assert.Equal(8, await db.ProjectLabels.CountAsync(l => l.ProjectId == s.ProjectId));
     }
 
     [Fact]
@@ -46,6 +47,7 @@ public sealed class MilestoneTemplateActivationSqlTests(SupervisorDatabaseFixtur
         await using var db = database.CreateContext();
         Assert.False(await db.Milestones.AnyAsync(m => m.ProjectId == s.ProjectId));
         Assert.True((await db.Projects.FindAsync(s.ProjectId))!.MilestonesInitialized);
+        Assert.Equal(8, await db.ProjectLabels.CountAsync(l => l.ProjectId == s.ProjectId));
     }
 
     [Fact]

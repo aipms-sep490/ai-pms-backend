@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AIPMS.Domain.Exceptions;
 
 namespace AIPMS.Application.Features.AcademicBlueprints;
 
@@ -218,7 +219,8 @@ public sealed record SemesterReadinessDto(
     IReadOnlyList<string> MissingPeriodTypes,
     IReadOnlyList<string> PublishedTracks,
     IReadOnlyList<string> MissingOrUnpublishedTracks,
-    IReadOnlyList<string> BlockingIssues);
+    IReadOnlyList<string> BlockingIssues,
+    IReadOnlyList<BlockingRequirement>? BlockingRequirements = null);
 
 public sealed record SemesterTrackMajorPresetDto(
     long MajorId,

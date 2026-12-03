@@ -8,6 +8,7 @@ using AIPMS.Application.Features.Cold;
 using AIPMS.Application.Features.Deliverables.DTOs;
 using AIPMS.Application.Features.Deliverables.Models;
 using AIPMS.Application.Features.Deliverables.Services;
+using AIPMS.Application.Features.Files;
 using AIPMS.Infrastructure.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -188,7 +189,42 @@ internal sealed partial class ColdSubmissionService
         var access = await Scope(package.ProjectId, package, ct);
         if (!access.Reads(item)) throw new ForbiddenException();
         var file = row.Files.SingleOrDefault(f => f.FileId == fileId) ?? throw new NotFoundException("ColdFile", fileId);
-        try { return new FileDownload(await storage.OpenReadAsync(file.StorageKey, ct), file.ContentType, file.FileName); }
+        var scanStatus = await db.Files.AsNoTracking()
+            .Where(f => f.Id == file.FileId)
+            .Select(f => f.ScanStatus)
+            .SingleOrDefaultAsync(ct);
+        if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+            throw new ConflictException("File is quarantined or not ready for download.", WorkflowErrorCodes.FileQuarantined);
+        try { return new FileDownload(await storage.OpenReadAsync(file.StorageKey, ct), file.ContentType, file.FileName, file.SizeBytes); }
         catch (IOException) { throw new NotFoundException("ColdFileContent", fileId); }
     }, ct);
+
+    public async Task<OfficePreviewDto> SafePreview(long id, long fileId, CancellationToken ct)
+    {
+        var (storageKey, fileName, sizeBytes, scanStatus) = await evaluations.InTransactionAsync(async () =>
+        {
+            var (row, item, package) = await Submission(id, ct);
+            var access = await Scope(package.ProjectId, package, ct);
+            if (!access.Reads(item)) throw new ForbiddenException();
+            var file = row.Files.SingleOrDefault(f => f.FileId == fileId) ?? throw new NotFoundException("ColdFile", fileId);
+            var status = await db.Files.AsNoTracking()
+                .Where(f => f.Id == file.FileId)
+                .Select(f => f.ScanStatus)
+                .SingleOrDefaultAsync(ct);
+            return (file.StorageKey, file.FileName, file.SizeBytes, status);
+        }, ct);
+
+        if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+            throw new ConflictException("Quarantined or unready files cannot be previewed.", WorkflowErrorCodes.FileQuarantined);
+
+        try
+        {
+            await using var stream = await storage.OpenReadAsync(storageKey, ct);
+            return officePreview.Preview(fileName, stream, sizeBytes > 0 ? sizeBytes : null);
+        }
+        catch (IOException)
+        {
+            throw new NotFoundException("ColdFileContent", fileId);
+        }
+    }
 }

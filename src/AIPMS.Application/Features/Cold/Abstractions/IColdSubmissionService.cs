@@ -1,6 +1,7 @@
 using AIPMS.Application.Common.Models;
 using AIPMS.Application.Features.Deliverables.DTOs;
 using AIPMS.Application.Features.Deliverables.Models;
+using AIPMS.Application.Features.Files;
 
 namespace AIPMS.Application.Features.Cold.Abstractions;
 
@@ -18,4 +19,5 @@ public interface IColdSubmissionService
     Task<ColdChecklistDto> Lock(long projectId, string token, CancellationToken ct);
     Task<PagedResult<ColdSubmissionDto>> History(long itemId, int page, int pageSize, CancellationToken ct);
     Task<FileDownload> Download(long id, long fileId, CancellationToken ct);
+    Task<OfficePreviewDto> SafePreview(long id, long fileId, CancellationToken ct);
 }

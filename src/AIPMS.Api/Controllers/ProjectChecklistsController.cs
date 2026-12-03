@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AIPMS.Application.Common.Security;
 using AIPMS.Application.Features.ProjectChecklists;
 using AIPMS.Application.Features.ProjectChecklists.Abstractions;
 using Microsoft.AspNetCore.Authorization;
@@ -21,12 +22,32 @@ public sealed class ProjectChecklistsController(IProjectChecklistService service
         Ok(await service.ListTemplatesAsync(semesterId, trackCode, ct));
 
     [HttpPost("api/v1/checklist-templates")]
+    [Authorize(Policy = AuthorizationPolicies.AcademicManagement)]
     public async Task<ActionResult<MasterChecklistTemplateDto>> CreateTemplate(
         [FromBody] CreateMasterChecklistTemplateRequest request,
         CancellationToken ct) =>
         Ok(await service.CreateTemplateAsync(request, ct));
 
+    [HttpPut("api/v1/checklist-templates/{templateId:long}")]
+    [Authorize(Policy = AuthorizationPolicies.AcademicManagement)]
+    [ProducesResponseType<MasterChecklistTemplateDto>(200)]
+    public async Task<ActionResult<MasterChecklistTemplateDto>> UpdateTemplate(
+        long templateId,
+        [FromBody] UpdateMasterChecklistTemplateRequest request,
+        CancellationToken ct) =>
+        Ok(await service.UpdateTemplateAsync(templateId, request, ct));
+
+    [HttpDelete("api/v1/checklist-templates/{templateId:long}")]
+    [Authorize(Policy = AuthorizationPolicies.AcademicManagement)]
+    [ProducesResponseType(204)]
+    public async Task<IActionResult> DeleteTemplate(long templateId, CancellationToken ct)
+    {
+        await service.DeleteTemplateAsync(templateId, ct);
+        return NoContent();
+    }
+
     [HttpPost("api/v1/checklist-templates/{templateId:long}/publish")]
+    [Authorize(Policy = AuthorizationPolicies.AcademicManagement)]
     public async Task<ActionResult<MasterChecklistTemplateDto>> PublishTemplate(long templateId, CancellationToken ct) =>
         Ok(await service.PublishTemplateAsync(templateId, ct));
 

@@ -34,6 +34,28 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         return null;
     }
 
+    private static async Task<(string? Code, IReadOnlyList<AIPMS.Domain.Exceptions.BlockingRequirement> Blockers)> ReadProblemWithBlockers(HttpResponseMessage response)
+    {
+        var text = await response.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(text);
+        string? code = null;
+        if (doc.RootElement.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String) code = c.GetString();
+        else if (doc.RootElement.TryGetProperty("errorCode", out var ec) && ec.ValueKind == JsonValueKind.String) code = ec.GetString();
+
+        var blockers = new List<AIPMS.Domain.Exceptions.BlockingRequirement>();
+        if (doc.RootElement.TryGetProperty("blockingRequirements", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                var bCode = item.TryGetProperty("code", out var bc) ? bc.GetString() ?? "" : "";
+                var bMsg = item.TryGetProperty("message", out var bm) ? bm.GetString() ?? "" : "";
+                var bTarget = item.TryGetProperty("target", out var bt) && bt.ValueKind == JsonValueKind.String ? bt.GetString() : null;
+                blockers.Add(new(bCode, bMsg, bTarget));
+            }
+        }
+        return (code, blockers);
+    }
+
     [Fact]
     public async Task Blueprint_dual_approval_readiness_gate_dry_run_idempotent_apply_and_deadline_change_work()
     {
@@ -55,6 +77,14 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
                 UserRoleUsers = [new() { RoleId = staffRoleId }]
             };
             db.Users.Add(partStaff);
+            // Seed an active Marketing major under partDeptId so the organization has both IT (SE) and MKT majors.
+            db.Majors.Add(new M.Major
+            {
+                DepartmentId = partDeptId,
+                Code = "MKT_" + Guid.NewGuid().ToString("N")[..4],
+                Name = "Digital Marketing",
+                IsActive = true
+            });
 
             var project = await db.Projects.SingleAsync(p => p.Id == s.ProjectId);
             project.Status = "ACTIVE";
@@ -78,6 +108,7 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
                 Code = "REG_" + Guid.NewGuid().ToString("N")[..6],
                 Name = "Registration Window",
                 PeriodType = PeriodTypes.Registration,
+                AllowedProjectModes = "INTERDISCIPLINARY",
                 Status = "UPCOMING",
                 StartAt = Now.AddDays(-10),
                 EndAt = Now.AddDays(10)
@@ -174,20 +205,33 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
             ],
             IntegrationDeliverables: []);
 
-        // 0. BUG-08 Negative: Activate REGISTRATION period with 0 blueprints configured => 409 BLUEPRINT_NOT_PUBLISHED
+        // 0. BUG-08 / CL-10 Negative: Activate REGISTRATION period with 0 blueprints & 0 calendars => 409 BLUEPRINT_NOT_PUBLISHED + structured blockingRequirements for BOTH blueprint and calendars!
         var openZeroBp = await admin.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
         Assert.Equal(HttpStatusCode.Conflict, openZeroBp.StatusCode);
-        Assert.Equal(WorkflowErrorCodes.BlueprintNotPublished, await ReadProblemCode(openZeroBp));
+        var (zeroCode, zeroBlockers) = await ReadProblemWithBlockers(openZeroBp);
+        Assert.Equal(WorkflowErrorCodes.BlueprintNotPublished, zeroCode);
+        Assert.Contains(zeroBlockers, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.ItMkt);
+        Assert.Contains(zeroBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Registration);
+        Assert.Contains(zeroBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Execution);
+
+        var readinessBefore = await Body<SemesterReadinessDto>(await leadStaff.GetAsync($"/api/v1/semesters/{s.Scope.SemesterId}/blueprint-readiness"));
+        Assert.False(readinessBefore.IsReadyForRegistration);
+        Assert.NotNull(readinessBefore.BlockingRequirements);
+        Assert.Contains(readinessBefore.BlockingRequirements!, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.ItMkt);
+        Assert.Contains(readinessBefore.BlockingRequirements!, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Registration);
 
         // 1. Create DRAFT IT_MKT blueprint (without INT-* initially)
         var created = await Body<AcademicBlueprintDto>(await leadStaff.PostAsJsonAsync("/api/v1/academic-blueprints",
             new CreateAcademicBlueprintRequest(s.Scope.SemesterId, AcademicTrackCodes.ItMkt, "BP-ITMKT", "Blueprint ITxMKT", leadDeptId, partDeptId, baseConfigNoInt)));
         Assert.Equal("DRAFT", created.Status);
 
-        // 2. Negative: Activate REGISTRATION period while blueprint is still DRAFT => 409 BLUEPRINT_NOT_PUBLISHED
+        // 2. Negative: Activate REGISTRATION period while blueprint is still DRAFT => 409 BLUEPRINT_NOT_PUBLISHED with BOTH blueprint & calendar blockers
         var openRegBlocked = await admin.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
         Assert.Equal(HttpStatusCode.Conflict, openRegBlocked.StatusCode);
-        Assert.Equal(WorkflowErrorCodes.BlueprintNotPublished, await ReadProblemCode(openRegBlocked));
+        var (draftCode, draftBlockers) = await ReadProblemWithBlockers(openRegBlocked);
+        Assert.Equal(WorkflowErrorCodes.BlueprintNotPublished, draftCode);
+        Assert.Contains(draftBlockers, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.ItMkt);
+        Assert.Contains(draftBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Registration);
 
         // 3. Negative: Publish IT_MKT without INT-* deliverable => 422 INTEGRATION_DELIVERABLE_REQUIRED
         var pubNoInt = await leadStaff.PostAsync($"/api/v1/academic-blueprints/{created.Id}/publish", null);
@@ -243,10 +287,14 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         Assert.Equal(HttpStatusCode.Conflict, editPublished.StatusCode);
         Assert.Equal(WorkflowErrorCodes.ImmutableVersion, await ReadProblemCode(editPublished));
 
-        // 8a. BUG-08 Negative: Blueprint PUBLISHED but missing PeriodCalendar => 409 PERIOD_CALENDAR_NOT_CONFIGURED
+        // 8a. BUG-08 / CL-10 Negative: Blueprint PUBLISHED but missing PeriodCalendar => 409 PERIOD_CALENDAR_NOT_CONFIGURED with calendar blockers
         var openRegNoCal = await leadStaff.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
         Assert.Equal(HttpStatusCode.Conflict, openRegNoCal.StatusCode);
-        Assert.Equal(WorkflowErrorCodes.PeriodCalendarNotConfigured, await ReadProblemCode(openRegNoCal));
+        var (noCalCode, noCalBlockers) = await ReadProblemWithBlockers(openRegNoCal);
+        Assert.Equal(WorkflowErrorCodes.PeriodCalendarNotConfigured, noCalCode);
+        Assert.DoesNotContain(noCalBlockers, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished);
+        Assert.Contains(noCalBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Registration);
+        Assert.Contains(noCalBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Execution);
 
         await using (var db = database.CreateContext())
         {
@@ -256,7 +304,10 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
             await db.SaveChangesAsync();
         }
 
-        // 8b. Positive (BUG-15 + BUG-08): Organization-scoped Department Staff opens REGISTRATION cleanly once Blueprint & PeriodCalendar are ready!
+        // 8b. Positive (BUG-15 + BUG-08 + CL-10): Readiness reports ready + Organization-scoped Department Staff opens REGISTRATION cleanly once Blueprint & PeriodCalendar are ready!
+        var readinessAfter = await Body<SemesterReadinessDto>(await leadStaff.GetAsync($"/api/v1/semesters/{s.Scope.SemesterId}/blueprint-readiness"));
+        Assert.True(readinessAfter.IsReadyForRegistration);
+        Assert.Empty(readinessAfter.BlockingRequirements!);
         var openRegOk = await leadStaff.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
         Assert.True(openRegOk.IsSuccessStatusCode, await openRegOk.Content.ReadAsStringAsync());
 
@@ -335,5 +386,77 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
             var g1 = await db.ProjectGateInstances.SingleAsync(g => g.ProjectId == s.ProjectId && g.Code == "G1");
             Assert.Equal(dcr.RequestedRevisionDueAt, g1.RevisionDueAt);
         }
+    }
+
+    [Fact]
+    public async Task Readiness_respects_AllowedProjectModes_and_returns_all_track_and_calendar_blockers()
+    {
+        var s = await database.Seed(false);
+        long partDeptId, regPeriodId;
+
+        await using (var db = database.CreateContext())
+        {
+            partDeptId = (await db.Users.SingleAsync(u => u.Id == s.Scope.Users.OtherLecturer)).DepartmentId!.Value;
+            db.Majors.Add(new M.Major
+            {
+                DepartmentId = partDeptId,
+                Code = "MKT_" + Guid.NewGuid().ToString("N")[..4],
+                Name = "Marketing & Branding",
+                IsActive = true
+            });
+
+            var regPeriod = new M.ProjectPeriod
+            {
+                AcademicSemesterId = s.Scope.SemesterId,
+                Code = "REG_MODES_" + Guid.NewGuid().ToString("N")[..5],
+                Name = "Registration Dual Modes",
+                PeriodType = PeriodTypes.Registration,
+                AllowedProjectModes = "SINGLE_MAJOR,INTERDISCIPLINARY",
+                Status = "UPCOMING",
+                StartAt = Now.AddDays(-5),
+                EndAt = Now.AddDays(10)
+            };
+            var execPeriod = new M.ProjectPeriod
+            {
+                AcademicSemesterId = s.Scope.SemesterId,
+                Code = "EXE_MODES_" + Guid.NewGuid().ToString("N")[..5],
+                Name = "Execution Window",
+                PeriodType = PeriodTypes.Execution,
+                Status = "UPCOMING",
+                StartAt = Now.AddDays(11),
+                EndAt = Now.AddDays(120)
+            };
+            db.ProjectPeriods.AddRange(regPeriod, execPeriod);
+            await db.SaveChangesAsync();
+            regPeriodId = regPeriod.Id;
+        }
+
+        using var app = new EvaluationFactory(database);
+        using var leadStaff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["DEPARTMENT_STAFF"]);
+
+        // 1. Both modes enabled + IT & MKT majors => requires IT_ONLY, MKT_ONLY, IT_MKT + REGISTRATION & EXECUTION calendars
+        var dualModesResp = await leadStaff.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
+        Assert.Equal(HttpStatusCode.Conflict, dualModesResp.StatusCode);
+        var (dualCode, dualBlockers) = await ReadProblemWithBlockers(dualModesResp);
+        Assert.Equal(WorkflowErrorCodes.BlueprintNotPublished, dualCode);
+        Assert.Contains(dualBlockers, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.ItOnly);
+        Assert.Contains(dualBlockers, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.MktOnly);
+        Assert.Contains(dualBlockers, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.ItMkt);
+        Assert.Contains(dualBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Registration);
+        Assert.Contains(dualBlockers, b => b.Code == WorkflowErrorCodes.PeriodCalendarNotConfigured && b.Target == PeriodTypes.Execution);
+
+        // 2. Narrow AllowedProjectModes to SINGLE_MAJOR only => IT_MKT is no longer required!
+        await using (var db = database.CreateContext())
+        {
+            var reg = await db.ProjectPeriods.SingleAsync(p => p.Id == regPeriodId);
+            reg.AllowedProjectModes = "SINGLE_MAJOR";
+            await db.SaveChangesAsync();
+        }
+        var singleModeReadiness = await Body<SemesterReadinessDto>(await leadStaff.GetAsync($"/api/v1/semesters/{s.Scope.SemesterId}/blueprint-readiness"));
+        Assert.False(singleModeReadiness.IsReadyForRegistration);
+        Assert.NotNull(singleModeReadiness.BlockingRequirements);
+        Assert.Contains(singleModeReadiness.BlockingRequirements!, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.ItOnly);
+        Assert.Contains(singleModeReadiness.BlockingRequirements!, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.MktOnly);
+        Assert.DoesNotContain(singleModeReadiness.BlockingRequirements!, b => b.Target == AcademicTrackCodes.ItMkt);
     }
 }

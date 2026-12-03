@@ -107,12 +107,14 @@ public sealed class FilesController(
         var file = await sender.Send(new DownloadProjectFileQuery(id), ct);
         await using (file.Content)
         {
-            var scanStatus = await db.Files.AsNoTracking().Where(f => f.Id == id).Select(f => f.ScanStatus).SingleOrDefaultAsync(ct);
-            if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
-                throw new ConflictException("Quarantined or unready files cannot be previewed.", "FILE_QUARANTINED");
-            using var ms = new MemoryStream();
-            await file.Content.CopyToAsync(ms, ct);
-            return Ok(officePreview.Preview(file.FileName, ms.ToArray()));
+            var fileMeta = await db.Files.AsNoTracking()
+                .Where(f => f.Id == id)
+                .Select(f => new { f.ScanStatus, f.FileSizeBytes })
+                .SingleOrDefaultAsync(ct);
+            if (fileMeta?.ScanStatus is not null && fileMeta.ScanStatus != FileScanStatuses.Ready)
+                throw new ConflictException("Quarantined or unready files cannot be previewed.", WorkflowErrorCodes.FileQuarantined);
+            var knownLength = file.Length ?? (fileMeta?.FileSizeBytes > 0 ? fileMeta.FileSizeBytes : (long?)null);
+            return Ok(officePreview.Preview(file.FileName, file.Content, knownLength));
         }
     }
 

@@ -164,4 +164,138 @@ public sealed partial class InterdisciplinaryWorkflowTests
         var review = await Review(leader, submitted.Id);
         Assert.Equal(s.OtherDepartment, review.LatestSubmission!.Evidence!.MajorDepartmentIds![s.Team.IsMajorId]);
     }
+
+    [Fact]
+    public async Task Pol04_ItMkt_And_MktOnly_Require_MktAttributionLimits_On_Submit()
+    {
+        static async System.Threading.Tasks.Task<string?> ReadCode(HttpResponseMessage response)
+        {
+            var text = await response.Content.ReadAsStringAsync();
+            using var doc = System.Text.Json.JsonDocument.Parse(text);
+            if (doc.RootElement.TryGetProperty("code", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.String) return c.GetString();
+            if (doc.RootElement.TryGetProperty("errorCode", out var ec) && ec.ValueKind == System.Text.Json.JsonValueKind.String) return ec.GetString();
+            return null;
+        }
+
+        // Case 1: IT_MKT interdisciplinary proposal with blank MktAttributionLimits -> 422 ATTRIBUTION_LIMITS_REQUIRED; with limits -> 200 OK
+        var s1 = await SeedAsync();
+        await using (var db = database.CreateContext())
+        {
+            var mktMajor = await db.Majors.SingleAsync(m => m.Id == s1.Team.IsMajorId);
+            mktMajor.Code = "MKT";
+            mktMajor.Name = "Digital Marketing";
+            await db.SaveChangesAsync();
+        }
+        using (var app1 = new TeamTestFactory(database, s1.Team))
+        {
+            using var leader1 = app1.CreateAuthenticatedClient(s1.Team.Students[0]);
+            using var mktMember1 = app1.CreateAuthenticatedClient(s1.Team.Students[4]);
+
+            var itMktScope = new TeamAcademicScopeRequest(
+                "INTERDISCIPLINARY",
+                null,
+                s1.LeadDepartment,
+                [new(s1.Team.SeMajorId, 1, 2, "Software"), new(s1.Team.IsMajorId, 1, 2, "Marketing Pilot")],
+                TrackCode: AIPMS.Domain.Teams.AcademicTrackCodes.ItMkt,
+                HasIntegrationDeliverable: true);
+
+            var team1 = await Body<TeamDto>(await leader1.PostAsJsonAsync("/api/v1/teams", new
+            {
+                academicSemesterId = s1.Team.SemesterId,
+                code = "POL04-ITMKT",
+                name = "POL-04 ITxMKT Team",
+                academicScope = itMktScope
+            }));
+            var inv1 = await Invite(leader1, team1.Id, s1.Team.Students[4]);
+            await Body<TeamDto>(await mktMember1.PostAsync($"/api/v1/teams/invitations/{inv1.Id}/accept", null));
+
+            var draft1 = await Body<ProjectDto>(await leader1.PostAsJsonAsync("/api/v1/projects", new CreateProjectDraftRequest(
+                "ITxMKT Proposal", "Description", "Objectives", "Problem", "INT-01: Analytics Bridge",
+                [s1.Team.SeMajorId, s1.Team.IsMajorId], "MarTech", ["Dotnet"], ["Capstone"],
+                IntegrationDeliverableSummary: "INT-01: Analytics Bridge",
+                MktAttributionLimits: "   ")));
+            await ConfirmSupervisorsAsync(draft1.Id);
+            var elig1 = await Body<TeamEligibilityCheckDto>(await leader1.PostAsync($"/api/v1/teams/{team1.Id}/eligibility/check", null));
+            Assert.Equal("PASS", elig1.Result);
+
+            var blockedItMkt = await leader1.PostAsJsonAsync($"/api/v1/projects/{draft1.Id}/submit",
+                new SubmitProjectRequest(draft1.ConcurrencyToken));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, blockedItMkt.StatusCode);
+            Assert.Equal(AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.AttributionLimitsRequired, await ReadCode(blockedItMkt));
+
+            var updatedDraft1 = await Body<ProjectDto>(await leader1.PutAsJsonAsync($"/api/v1/projects/{draft1.Id}",
+                new UpdateProjectDraftRequest(
+                    draft1.ConcurrencyToken, draft1.Title, draft1.Description, draft1.Objectives,
+                    draft1.ProblemStatement, draft1.ExpectedOutput, [s1.Team.SeMajorId, s1.Team.IsMajorId],
+                    "MarTech", ["Dotnet"], ["Capstone"],
+                    IntegrationDeliverableSummary: "INT-01: Analytics Bridge",
+                    MktAttributionLimits: "Pilot chỉ đo lường CTR/lead nội bộ trong 2 tuần, không quy kết doanh thu dài hạn.")));
+
+            var okItMkt = await leader1.PostAsJsonAsync($"/api/v1/projects/{updatedDraft1.Id}/submit",
+                new SubmitProjectRequest(updatedDraft1.ConcurrencyToken));
+            Assert.Equal(HttpStatusCode.OK, okItMkt.StatusCode);
+            var submitted1 = await Body<ProjectDto>(okItMkt);
+            Assert.Equal("SUBMITTED", submitted1.Status);
+        }
+
+        // Case 2: MKT_ONLY single-major proposal with blank MktAttributionLimits -> 422 ATTRIBUTION_LIMITS_REQUIRED; with limits -> 200 OK
+        var s2 = await SeedAsync();
+        await using (var db = database.CreateContext())
+        {
+            var mktMajor = await db.Majors.SingleAsync(m => m.Id == s2.Team.IsMajorId);
+            mktMajor.Code = "MKT";
+            mktMajor.Name = "Digital Marketing";
+            var period = await db.ProjectPeriods.SingleAsync(p => p.Id == s2.Team.PeriodId);
+            period.MinDistinctMajors = 1;
+            await db.SaveChangesAsync();
+        }
+        using (var app2 = new TeamTestFactory(database, s2.Team))
+        {
+            using var leader2 = app2.CreateAuthenticatedClient(s2.Team.Students[4]);
+            using var member2 = app2.CreateAuthenticatedClient(s2.Team.Students[5]);
+
+            var mktOnlyScope = new TeamAcademicScopeRequest(
+                "SINGLE_MAJOR",
+                s2.Team.IsMajorId,
+                s2.OtherDepartment,
+                [new(s2.Team.IsMajorId, 2, 3, "Marketing Campaign")],
+                TrackCode: AIPMS.Domain.Teams.AcademicTrackCodes.MktOnly);
+
+            var team2 = await Body<TeamDto>(await leader2.PostAsJsonAsync("/api/v1/teams", new
+            {
+                academicSemesterId = s2.Team.SemesterId,
+                code = "POL04-MKT",
+                name = "POL-04 MKT Team",
+                academicScope = mktOnlyScope
+            }));
+            var inv2 = await Invite(leader2, team2.Id, s2.Team.Students[5]);
+            await Body<TeamDto>(await member2.PostAsync($"/api/v1/teams/invitations/{inv2.Id}/accept", null));
+
+            var draft2 = await Body<ProjectDto>(await leader2.PostAsJsonAsync("/api/v1/projects", new CreateProjectDraftRequest(
+                "MKT Only Proposal", "Description", "Objectives", "Problem", "Brand Pilot Report",
+                [s2.Team.IsMajorId], "Marketing", ["GA4"], ["Brand"],
+                MktAttributionLimits: null)));
+            await ConfirmSupervisorsAsync(draft2.Id);
+            var elig2 = await Body<TeamEligibilityCheckDto>(await leader2.PostAsync($"/api/v1/teams/{team2.Id}/eligibility/check", null));
+            Assert.Equal("PASS", elig2.Result);
+
+            var blockedMktOnly = await leader2.PostAsJsonAsync($"/api/v1/projects/{draft2.Id}/submit",
+                new SubmitProjectRequest(draft2.ConcurrencyToken));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, blockedMktOnly.StatusCode);
+            Assert.Equal(AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.AttributionLimitsRequired, await ReadCode(blockedMktOnly));
+
+            var updatedDraft2 = await Body<ProjectDto>(await leader2.PutAsJsonAsync($"/api/v1/projects/{draft2.Id}",
+                new UpdateProjectDraftRequest(
+                    draft2.ConcurrencyToken, draft2.Title, draft2.Description, draft2.Objectives,
+                    draft2.ProblemStatement, draft2.ExpectedOutput, [s2.Team.IsMajorId],
+                    "Marketing", ["GA4"], ["Brand"],
+                    MktAttributionLimits: "Giới hạn quy kết: chỉ đánh giá organic reach và khảo sát nhận diện thương hiệu trong phạm vi pilot.")));
+
+            var okMktOnly = await leader2.PostAsJsonAsync($"/api/v1/projects/{updatedDraft2.Id}/submit",
+                new SubmitProjectRequest(updatedDraft2.ConcurrencyToken));
+            Assert.Equal(HttpStatusCode.OK, okMktOnly.StatusCode);
+            var submitted2 = await Body<ProjectDto>(okMktOnly);
+            Assert.Equal("SUBMITTED", submitted2.Status);
+        }
+    }
 }

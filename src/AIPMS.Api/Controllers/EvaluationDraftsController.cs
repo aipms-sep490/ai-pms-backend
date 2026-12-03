@@ -3,6 +3,7 @@ using AIPMS.Application.Features.Evaluations.Commands;
 using AIPMS.Application.Features.Evaluations.Abstractions;
 using AIPMS.Application.Features.Evaluations.DTOs;
 using AIPMS.Application.Features.Evaluations.Queries;
+using AIPMS.Application.Features.Files;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -72,6 +73,11 @@ public sealed class EvaluationDraftsController(ISender sender, IEvaluationAssign
         Response.Headers.CacheControl = "no-store";
         return File(file.Content, file.ContentType, file.FileName);
     }
+
+    [HttpGet("api/v1/evaluation-assignments/{id:long}/evidence/files/{fileId:long}/safe-preview")]
+    [ProducesResponseType<OfficePreviewDto>(200)]
+    public async Task<ActionResult<OfficePreviewDto>> SafePreviewEvidenceFile(long id, long fileId, CancellationToken ct) =>
+        Ok(await assignmentAccess.SafePreviewEvidenceFileAsync(id, fileId, ct));
 
     [HttpPost("api/v1/evaluation-assignments/{id:long}/evaluation")]
     [ProducesResponseType<EvaluationDraftDto>(201)]

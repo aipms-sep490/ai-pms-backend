@@ -320,6 +320,7 @@ public sealed class PreSemesterRolloverServiceTests
         public Task<ColdChecklistDto> Lock(long projectId, string token, CancellationToken ct) => throw new NotImplementedException();
         public Task<PagedResult<ColdSubmissionDto>> History(long itemId, int page, int pageSize, CancellationToken ct) => throw new NotImplementedException();
         public Task<FileDownload> Download(long id, long fileId, CancellationToken ct) => throw new NotImplementedException();
+        public Task<AIPMS.Application.Features.Files.OfficePreviewDto> SafePreview(long id, long fileId, CancellationToken ct) => throw new NotImplementedException();
     }
 
     private sealed class StubPolicyService : IPeriodPolicyService

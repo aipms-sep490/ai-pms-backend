@@ -138,7 +138,8 @@ public interface ITaskRepository
         CancellationToken cancellationToken,
         string? taskCategory = null,
         string? disciplineSubStatus = null,
-        string? handoffFlag = null) =>
+        string? handoffFlag = null,
+        long? primaryMajorId = null) =>
         GetByIdAsync(taskId, cancellationToken)!;
 
     Task<long?> GetUserMajorIdAsync(long projectId, long userId, CancellationToken cancellationToken) =>

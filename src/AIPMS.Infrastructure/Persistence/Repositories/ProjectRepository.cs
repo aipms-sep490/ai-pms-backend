@@ -296,9 +296,10 @@ public sealed partial class ProjectRepository(
                         .SingleOrDefaultAsync(cancellationToken);
                     if (majorMeta is not null)
                     {
-                        var text = $"{majorMeta.Code} {majorMeta.Name} {majorMeta.DeptCode} {majorMeta.DeptName}".ToUpperInvariant();
-                        resolvedTrackCode = (text.Contains("MKT") || text.Contains("MARKETING") || text.Contains("BRAND")
-                            || text.Contains("DIGITAL MEDIA") || text.Contains("COMMUNICATION"))
+                        var isMkt = AIPMS.Infrastructure.Services.Projects.DisciplineScopeResolver.MatchesDiscipline("MKT", majorMeta.Code, majorMeta.Name)
+                            || (!AIPMS.Infrastructure.Services.Projects.DisciplineScopeResolver.MatchesDiscipline("IT", majorMeta.Code, majorMeta.Name)
+                                && AIPMS.Infrastructure.Services.Projects.DisciplineScopeResolver.MatchesDiscipline("MKT", majorMeta.DeptCode, majorMeta.DeptName));
+                        resolvedTrackCode = isMkt
                             ? AIPMS.Domain.Teams.AcademicTrackCodes.MktOnly
                             : AIPMS.Domain.Teams.AcademicTrackCodes.ItOnly;
                     }

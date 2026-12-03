@@ -244,4 +244,211 @@ public sealed class ProjectChecklistAuthorizationTests(EvaluationDraftDatabaseFi
             Assert.Contains(fullView.Items, i => i.ReviewerNotes == "Secret reviewer note");
         }
     }
+
+    [Fact]
+    public async Task MasterChecklistTemplate_Put_Delete_TrackScope_And_AuthZ_Enforce_Invariants()
+    {
+        var s = await database.Seed(false);
+        long itMajorId, otherDeptStaffId, pureAdminId, gateInstanceId;
+
+        await using (var db = database.CreateContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == s.ProjectId);
+            project.Status = "ACTIVE";
+            project.TrackCode = AcademicTrackCodes.ItOnly;
+            itMajorId = await db.ProjectMajors.Where(pm => pm.ProjectId == s.ProjectId).Select(pm => pm.MajorId).FirstAsync();
+
+            var staffRoleId = await db.Roles.Where(r => r.Code == AppRoles.DepartmentStaff).Select(r => r.Id).SingleAsync();
+            var adminRoleId = await db.Roles.Where(r => r.Code == AppRoles.Admin).Select(r => r.Id).SingleAsync();
+            var otherDeptId = (await db.Users.SingleAsync(u => u.Id == s.Scope.Users.OtherLecturer)).DepartmentId!.Value;
+
+            var otherStaff = new M.User
+            {
+                Email = $"cl07_other_staff_{Guid.NewGuid():N}@e2e.invalid",
+                FullName = "CL07 Other Dept Staff",
+                PasswordHash = "unused",
+                Status = "ACTIVE",
+                DepartmentId = otherDeptId,
+                UserRoleUsers = [new() { RoleId = staffRoleId }]
+            };
+            var pureAdmin = new M.User
+            {
+                Email = $"cl07_pure_admin_{Guid.NewGuid():N}@e2e.invalid",
+                FullName = "CL07 Pure Admin",
+                PasswordHash = "unused",
+                Status = "ACTIVE",
+                DepartmentId = s.Scope.Users.DepartmentId,
+                UserRoleUsers = [new() { RoleId = adminRoleId }]
+            };
+            db.Users.AddRange(otherStaff, pureAdmin);
+
+            var gateTpl = new ReviewGateTemplate
+            {
+                Code = "TPL-CL07-" + Guid.NewGuid().ToString("N")[..6],
+                Name = "CL07 Gate Template",
+                Mode = "SINGLE_MAJOR",
+                Major = "IT_ONLY",
+                Status = "PUBLISHED",
+                Version = 1,
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            db.ReviewGateTemplates.Add(gateTpl);
+            await db.SaveChangesAsync();
+
+            var g1 = new ProjectGateInstance
+            {
+                ProjectId = s.ProjectId,
+                TemplateId = gateTpl.Id,
+                TemplateVersion = 1,
+                Code = "G1",
+                Sequence = 1,
+                Title = "Review 1",
+                Objective = "CL07 reference check",
+                Status = "IN_PROGRESS",
+                ReviewEligibility = "READY",
+                Required = true,
+                WindowStart = Now.AddDays(-5),
+                WindowEnd = Now.AddDays(5),
+                CreatedAt = Now
+            };
+            db.ProjectGateInstances.Add(g1);
+            await db.SaveChangesAsync();
+
+            otherDeptStaffId = otherStaff.Id;
+            pureAdminId = pureAdmin.Id;
+            gateInstanceId = g1.Id;
+        }
+
+        using var app = new EvaluationFactory(database);
+        using var leadStaff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: [AppRoles.DepartmentStaff]);
+        using var otherStaffClient = app.CreateAuthenticatedClient(otherDeptStaffId, roles: [AppRoles.DepartmentStaff]);
+        using var pureAdminClient = app.CreateAuthenticatedClient(pureAdminId, roles: [AppRoles.Admin]);
+        using var studentClient = app.CreateAuthenticatedClient(s.Scope.Users.Student, roles: [AppRoles.Student]);
+        using var lecturerClient = app.CreateAuthenticatedClient(s.Scope.Users.Lecturer, roles: [AppRoles.Lecturer]);
+
+        // 1. Negative: Invalid TrackScope on POST -> 422
+        var invalidCreate = await leadStaff.PostAsJsonAsync("/api/v1/checklist-templates",
+            new CreateMasterChecklistTemplateRequest(s.Scope.SemesterId, AcademicTrackCodes.ItOnly, "CL07-BAD", "Bad Scope", s.Scope.Users.DepartmentId,
+            [new("BAD-01", "Core", "FINANCE", itMajorId, "NONE", "Invalid scope?", "Mandatory", 1.0m)]));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidCreate.StatusCode);
+
+        // 2. Positive: Create DRAFT template with lowercase TrackScope -> normalized uppercase
+        var created = await Body<MasterChecklistTemplateDto>(await leadStaff.PostAsJsonAsync("/api/v1/checklist-templates",
+            new CreateMasterChecklistTemplateRequest(s.Scope.SemesterId, AcademicTrackCodes.ItOnly, "CL07-TPL1", "Initial Draft Name", s.Scope.Users.DepartmentId,
+            [
+                new("IT-01", "Core", "it", itMajorId, "NONE", "Working build?", "Mandatory", 1.0m),
+                new("CM-01", "Common", "common", null, "NONE", "Scope aligned?", "Recommended", 0.5m)
+            ])));
+        Assert.Equal("DRAFT", created.Status);
+        Assert.Equal("IT", created.Items.Single(i => i.ItemCode == "IT-01").TrackScope);
+        Assert.Equal("COMMON", created.Items.Single(i => i.ItemCode == "CM-01").TrackScope);
+
+        // 3. Negative: Invalid TrackScope on PUT -> 422
+        var invalidPut = await leadStaff.PutAsJsonAsync($"/api/v1/checklist-templates/{created.Id}",
+            new UpdateMasterChecklistTemplateRequest("Updated Name", created.ConcurrencyToken,
+            [new("IT-01", "Core", "UNKNOWN_SCOPE", itMajorId, "NONE", "Question?", "Mandatory", 1.0m)]));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidPut.StatusCode);
+
+        // 4. Negative: Stale concurrency token on PUT -> 409 STALE_CONCURRENCY_TOKEN
+        var stalePut = await leadStaff.PutAsJsonAsync($"/api/v1/checklist-templates/{created.Id}",
+            new UpdateMasterChecklistTemplateRequest("Stale Update", Guid.NewGuid().ToString("N"),
+            [new("IT-01", "Core", "IT", itMajorId, "NONE", "Question?", "Mandatory", 1.0m)]));
+        Assert.Equal(HttpStatusCode.Conflict, stalePut.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.StaleConcurrencyToken, await ReadProblemCode(stalePut));
+
+        // 5. Negative: Pure ADMIN -> 403 ADMIN_NOT_ACADEMIC_AUTHORITY; other dept staff -> 403 SCOPE_ACCESS_DENIED; student/lecturer -> 403
+        var adminPut = await pureAdminClient.PutAsJsonAsync($"/api/v1/checklist-templates/{created.Id}",
+            new UpdateMasterChecklistTemplateRequest("Admin Edit", created.ConcurrencyToken,
+            [new("IT-01", "Core", "IT", itMajorId, "NONE", "Question?", "Mandatory", 1.0m)]));
+        Assert.Equal(HttpStatusCode.Forbidden, adminPut.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.AdminNotAcademicAuthority, await ReadProblemCode(adminPut));
+
+        var adminDel = await pureAdminClient.DeleteAsync($"/api/v1/checklist-templates/{created.Id}");
+        Assert.Equal(HttpStatusCode.Forbidden, adminDel.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.AdminNotAcademicAuthority, await ReadProblemCode(adminDel));
+
+        var otherPut = await otherStaffClient.PutAsJsonAsync($"/api/v1/checklist-templates/{created.Id}",
+            new UpdateMasterChecklistTemplateRequest("Other Dept Edit", created.ConcurrencyToken,
+            [new("IT-01", "Core", "IT", itMajorId, "NONE", "Question?", "Mandatory", 1.0m)]));
+        Assert.Equal(HttpStatusCode.Forbidden, otherPut.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.ScopeAccessDenied, await ReadProblemCode(otherPut));
+
+        var otherDel = await otherStaffClient.DeleteAsync($"/api/v1/checklist-templates/{created.Id}");
+        Assert.Equal(HttpStatusCode.Forbidden, otherDel.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.ScopeAccessDenied, await ReadProblemCode(otherDel));
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await studentClient.DeleteAsync($"/api/v1/checklist-templates/{created.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await lecturerClient.DeleteAsync($"/api/v1/checklist-templates/{created.Id}")).StatusCode);
+
+        // 6. Positive: PUT DRAFT template succeeds -> 200 with rotated token and audit trail
+        var updated = await Body<MasterChecklistTemplateDto>(await leadStaff.PutAsJsonAsync($"/api/v1/checklist-templates/{created.Id}",
+            new UpdateMasterChecklistTemplateRequest("Updated Draft Name", created.ConcurrencyToken,
+            [
+                new("IT-01", "Core", "integration", itMajorId, "NONE", "Updated build question?", "Mandatory", 1.5m),
+                new("MKT-01", "Marketing", "mkt", null, "NONE", "Attribution limits documented?", "Conditional", 0.5m)
+            ])));
+        Assert.Equal("Updated Draft Name", updated.Name);
+        Assert.NotEqual(created.ConcurrencyToken, updated.ConcurrencyToken);
+        Assert.Equal("INTEGRATION", updated.Items.Single(i => i.ItemCode == "IT-01").TrackScope);
+        Assert.Equal("MKT", updated.Items.Single(i => i.ItemCode == "MKT-01").TrackScope);
+
+        // 7. Negative: DELETE DRAFT referenced by a project gate checklist -> 409 TEMPLATE_IN_USE
+        long refChecklistId;
+        await using (var db = database.CreateContext())
+        {
+            var refChk = new ProjectGateChecklist
+            {
+                ProjectId = s.ProjectId,
+                GateInstanceId = gateInstanceId,
+                TemplateId = updated.Id,
+                Version = 1,
+                Status = "DRAFT",
+                ConcurrencyToken = Guid.NewGuid(),
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            db.ProjectGateChecklists.Add(refChk);
+            await db.SaveChangesAsync();
+            refChecklistId = refChk.Id;
+        }
+        var delInUse = await leadStaff.DeleteAsync($"/api/v1/checklist-templates/{updated.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, delInUse.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.TemplateInUse, await ReadProblemCode(delInUse));
+
+        // Remove the reference so we can test DELETE DRAFT -> 204 cleanly
+        await using (var db = database.CreateContext())
+        {
+            var row = await db.ProjectGateChecklists.SingleAsync(c => c.Id == refChecklistId);
+            db.ProjectGateChecklists.Remove(row);
+            await db.SaveChangesAsync();
+        }
+
+        // 8. Positive: DELETE unreferenced DRAFT template -> 204 NoContent + row removed + audit logged
+        var delOk = await leadStaff.DeleteAsync($"/api/v1/checklist-templates/{updated.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, delOk.StatusCode);
+        await using (var db = database.CreateContext())
+        {
+            Assert.False(await db.ReviewGateChecklistTemplates.AnyAsync(t => t.Id == updated.Id));
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Action == "MASTER_CHECKLIST_TEMPLATE_UPDATED" && a.EntityId == updated.Id.ToString()));
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Action == "MASTER_CHECKLIST_TEMPLATE_DELETED" && a.EntityId == updated.Id.ToString()));
+        }
+
+        // 9. Negative: PUT and DELETE on PUBLISHED template -> 409 IMMUTABLE_VERSION
+        var pubDraft = await Body<MasterChecklistTemplateDto>(await leadStaff.PostAsJsonAsync("/api/v1/checklist-templates",
+            new CreateMasterChecklistTemplateRequest(s.Scope.SemesterId, AcademicTrackCodes.ItOnly, "CL07-PUB", "Published Template", s.Scope.Users.DepartmentId,
+            [new("IT-01", "Core", "IT", itMajorId, "NONE", "Published check?", "Mandatory", 1.0m)])));
+        var published = await Body<MasterChecklistTemplateDto>(await leadStaff.PostAsync($"/api/v1/checklist-templates/{pubDraft.Id}/publish", null));
+
+        var putPub = await leadStaff.PutAsJsonAsync($"/api/v1/checklist-templates/{published.Id}",
+            new UpdateMasterChecklistTemplateRequest("Mutate Published", published.ConcurrencyToken,
+            [new("IT-01", "Core", "IT", itMajorId, "NONE", "Mutated?", "Mandatory", 1.0m)]));
+        Assert.Equal(HttpStatusCode.Conflict, putPub.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.ImmutableVersion, await ReadProblemCode(putPub));
+
+        var delPub = await leadStaff.DeleteAsync($"/api/v1/checklist-templates/{published.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, delPub.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.ImmutableVersion, await ReadProblemCode(delPub));
+    }
 }

@@ -44,6 +44,11 @@ public sealed class DepartmentDocumentsController(IDepartmentDocumentService ser
         Response.Headers.CacheControl = "no-store";
         return File(file.Content, file.ContentType, file.FileName);
     }
+
+    [HttpGet("{id:long}/safe-preview")]
+    [ProducesResponseType<OfficePreviewDto>(200)]
+    public async Task<ActionResult<OfficePreviewDto>> SafePreview(long id, CancellationToken ct) =>
+        Ok(await service.SafePreview(id, ct));
 }
 
 public sealed class DepartmentDocumentUploadForm

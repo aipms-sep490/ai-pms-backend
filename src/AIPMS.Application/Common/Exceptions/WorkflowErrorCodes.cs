@@ -61,6 +61,7 @@ public static class WorkflowErrorCodes
     public const string BlueprintNotPublished = "BLUEPRINT_NOT_PUBLISHED";
     public const string PeriodCalendarNotConfigured = "PERIOD_CALENDAR_NOT_CONFIGURED";
     public const string ImmutableVersion = "IMMUTABLE_VERSION";
+    public const string TemplateInUse = "TEMPLATE_IN_USE";
     public const string IdempotencyConflict = "IDEMPOTENCY_CONFLICT";
     public const string StaleEvidenceVersion = "STALE_EVIDENCE_VERSION";
     public const string IntegrationDeliverableRequired = "INTEGRATION_DELIVERABLE_REQUIRED";

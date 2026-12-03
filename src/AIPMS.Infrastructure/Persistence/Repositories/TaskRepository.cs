@@ -690,7 +690,8 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         CancellationToken cancellationToken,
         string? taskCategory = null,
         string? disciplineSubStatus = null,
-        string? handoffFlag = null)
+        string? handoffFlag = null,
+        long? primaryMajorId = null)
     {
         var entity = await context.Tasks
             .Include(t => t.BoardLabels)
@@ -748,17 +749,20 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         }
         if (labels is { Count: > 0 })
         {
-            foreach (var lbl in labels.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim().ToLowerInvariant()).Distinct().Take(10))
+            var distinct = AIPMS.Infrastructure.Services.Projects.ProjectLabelService.ValidateAndNormalizeTaskLabels(labels);
+            foreach (var lbl in distinct)
                 if (entity.BoardLabels.All(b => b.Label != lbl))
                     entity.BoardLabels.Add(new AIPMS.Infrastructure.Persistence.Models.TaskBoardLabel { TaskId = taskId, Label = lbl });
         }
         if (!string.IsNullOrWhiteSpace(taskCategory))
         {
-            var discipline = AIPMS.Application.Features.ProjectLabels.TaskTaxonomyCatalog.ResolveCategoryDiscipline(taskCategory);
-            if (discipline == "UNKNOWN")
-                throw new AIPMS.Domain.Exceptions.DomainException(
-                    $"Unknown task category '{taskCategory}'.",
-                    AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.InvalidCategoryForMajor);
+            await AIPMS.Infrastructure.Services.Projects.ProjectLabelService.ValidateCategoryForTargetMajorAsync(
+                context,
+                taskProjectId,
+                taskId,
+                taskCategory,
+                primaryMajorId,
+                cancellationToken);
             entity.TaskCategory = taskCategory.Trim();
         }
         if (!string.IsNullOrWhiteSpace(disciplineSubStatus))

@@ -337,11 +337,26 @@ internal sealed class PreSemesterRolloverService(
             try
             {
                 var targetPeriod = item.TargetPeriod;
+                var resolvedTemplateDocIds = await ResolveRolloverTemplateDocumentsAsync(
+                    item.Source.Gates.SelectMany(g => g.Requirements).Select(r => r.TemplateDocumentId),
+                    ct);
                 var gatesInput = item.Source.Gates.OrderBy(g => g.Sequence).Select(g =>
                 {
                     var (s, e) = ShiftWindow(g.WindowStart, g.WindowEnd, plan.ShiftDays, targetPeriod?.StartAt, targetPeriod?.EndAt);
                     var reqs = g.Requirements.Select(r => new ReviewGateRequirementInput(
-                        r.Code, r.Title, r.Description, r.Type, r.Scope, r.MajorId, r.TargetStudentId, r.Verification, r.Required)).ToArray();
+                        r.Code,
+                        r.Title,
+                        r.Description,
+                        r.Type,
+                        r.Scope,
+                        r.MajorId,
+                        r.TargetStudentId,
+                        r.Verification,
+                        r.Required,
+                        r.TargetCardinality,
+                        r.TemplateDocumentId.HasValue && resolvedTemplateDocIds.TryGetValue(r.TemplateDocumentId.Value, out var resolvedDocId)
+                            ? resolvedDocId
+                            : null)).ToArray();
                     return new ReviewGateDefinitionInput(
                         g.Code, g.Sequence, g.Title, g.Objective, g.Required, g.BlockNextGate, g.BlocksDefense,
                         s, e, g.ReviewerPolicy, g.ReviewScope, reqs, g.Weight);
@@ -829,6 +844,57 @@ internal sealed class PreSemesterRolloverService(
 
     private static DateTime Clamp(DateTime value, DateTime min, DateTime max) =>
         value < min ? min : value > max ? max : value;
+
+    private async Task<Dictionary<long, long?>> ResolveRolloverTemplateDocumentsAsync(
+        IEnumerable<long?> sourceDocIds,
+        CancellationToken ct)
+    {
+        var distinctIds = sourceDocIds
+            .Where(id => id.HasValue && id.Value > 0)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToArray();
+        var result = new Dictionary<long, long?>();
+        if (distinctIds.Length == 0)
+            return result;
+
+        var sourceDocs = await db.Set<DepartmentDocumentTemplate>().AsNoTracking()
+            .Where(d => distinctIds.Contains(d.Id))
+            .Select(d => new { d.Id, d.MajorId, d.Code, d.Status })
+            .ToListAsync(ct);
+
+        var nonPublishedKeys = new List<(long SourceId, long MajorId, string Code)>();
+        foreach (var doc in sourceDocs)
+        {
+            if (string.Equals(doc.Status, "PUBLISHED", StringComparison.OrdinalIgnoreCase))
+                result[doc.Id] = doc.Id;
+            else
+                nonPublishedKeys.Add((doc.Id, doc.MajorId, doc.Code));
+        }
+
+        if (nonPublishedKeys.Count > 0)
+        {
+            var majorIds = nonPublishedKeys.Select(x => x.MajorId).Distinct().ToArray();
+            var codes = nonPublishedKeys.Select(x => x.Code).Distinct().ToArray();
+            var publishedReplacements = await db.Set<DepartmentDocumentTemplate>().AsNoTracking()
+                .Where(d => d.Status == "PUBLISHED" && majorIds.Contains(d.MajorId) && codes.Contains(d.Code))
+                .Select(d => new { d.Id, d.MajorId, d.Code, d.Version })
+                .ToListAsync(ct);
+
+            foreach (var item in nonPublishedKeys)
+            {
+                var replacement = publishedReplacements
+                    .Where(d => d.MajorId == item.MajorId && string.Equals(d.Code, item.Code, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(d => d.Version)
+                    .ThenByDescending(d => d.Id)
+                    .Select(d => (long?)d.Id)
+                    .FirstOrDefault();
+                result[item.SourceId] = replacement;
+            }
+        }
+
+        return result;
+    }
 
     internal static string BuildRolloverCode(string sourceCode, string targetSemesterCode, HashSet<string> usedCodes, int maxLen)
     {

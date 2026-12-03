@@ -17,7 +17,11 @@ public interface IAcademicBlueprintService
     Task<AcademicBlueprintDto> PublishAsync(long id, CancellationToken ct = default);
 
     Task<SemesterReadinessDto> GetSemesterReadinessAsync(long semesterId, CancellationToken ct = default);
-    Task EnsureSemesterBlueprintReadyForRegistrationAsync(long semesterId, CancellationToken ct = default);
+    Task EnsureSemesterBlueprintReadyForRegistrationAsync(
+        long semesterId,
+        long? registrationPeriodId = null,
+        string? allowedProjectModes = null,
+        CancellationToken ct = default);
     Task<IReadOnlyList<SemesterTrackPresetDto>> GetSemesterTrackPresetsAsync(long semesterId, CancellationToken ct = default);
 
     Task<BlueprintDryRunDiffDto> DryRunProjectPlanAsync(long projectId, long? blueprintId = null, CancellationToken ct = default);

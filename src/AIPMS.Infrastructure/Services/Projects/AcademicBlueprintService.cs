@@ -603,6 +603,180 @@ internal sealed partial class AcademicBlueprintService(
         return ToDto(bp);
     }
 
+    private sealed record SemesterRegistrationReadinessEvaluation(
+        IReadOnlyList<M.ProjectPeriod> Periods,
+        string[] PresentPeriodTypes,
+        string[] MissingPeriodTypes,
+        string[] PublishedTracks,
+        string[] ConfiguredTracks,
+        List<string> MissingTracks,
+        string[] MissingCalendarTypes,
+        List<BlockingRequirement> BlockingRequirements,
+        List<string> BlockingIssues);
+
+    private async Task<SemesterRegistrationReadinessEvaluation> EvaluateSemesterRegistrationReadinessAsync(
+        long semesterId,
+        long organizationId,
+        long? registrationPeriodId,
+        string? allowedProjectModes,
+        bool includeCalendarChecks,
+        CancellationToken ct)
+    {
+        var periods = await db.ProjectPeriods.AsNoTracking()
+            .Where(p => p.AcademicSemesterId == semesterId && p.Status != SemesterStatuses.Archived)
+            .ToListAsync(ct);
+
+        var presentTypes = periods
+            .Select(p => p.PeriodType)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var missingTypes = CanonicalPeriodTypes
+            .Where(t => !presentTypes.Contains(t, StringComparer.OrdinalIgnoreCase))
+            .ToArray();
+
+        var regPeriod = (registrationPeriodId.HasValue
+                ? periods.FirstOrDefault(p => p.Id == registrationPeriodId.Value)
+                : null)
+            ?? periods
+                .Where(p => string.Equals(p.PeriodType, PeriodTypes.Registration, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(p => p.Status == SemesterStatuses.Active ? 1 : 0)
+                .ThenByDescending(p => p.StartAt)
+                .FirstOrDefault();
+
+        var effectiveAllowedModes = !string.IsNullOrWhiteSpace(allowedProjectModes)
+            ? allowedProjectModes
+            : !string.IsNullOrWhiteSpace(regPeriod?.AllowedProjectModes)
+                ? regPeriod!.AllowedProjectModes
+                : "SINGLE_MAJOR,INTERDISCIPLINARY";
+
+        var blueprints = await db.AcademicBlueprints.AsNoTracking()
+            .Where(b => b.AcademicSemesterId == semesterId)
+            .Select(b => new { b.TrackCode, b.Status })
+            .ToListAsync(ct);
+
+        var publishedTracks = blueprints
+            .Where(b => b.Status == "PUBLISHED")
+            .Select(b => b.TrackCode)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var publishedSet = publishedTracks.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var configuredTracks = blueprints
+            .Select(b => b.TrackCode)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var orgMajors = await db.Majors.AsNoTracking()
+            .Where(m => m.IsActive && m.Department.IsActive && m.Department.OrganizationId == organizationId)
+            .Select(m => new { m.Code, m.Name })
+            .ToListAsync(ct);
+        var majorInfos = orgMajors.Select(m => ((string?)m.Code, (string?)m.Name)).ToList();
+        var hasIt = DisciplineScopeResolver.MatchesAnyDiscipline("IT", majorInfos);
+        var hasMkt = DisciplineScopeResolver.MatchesAnyDiscipline("MKT", majorInfos);
+
+        var allowsInterdisciplinary = ProjectPeriodGovernancePolicy.Allows(effectiveAllowedModes, "INTERDISCIPLINARY");
+        var allowsSingleMajor = ProjectPeriodGovernancePolicy.Allows(effectiveAllowedModes, "SINGLE_MAJOR");
+
+        var requiredTracks = new List<string>();
+        if (allowsSingleMajor && hasIt) requiredTracks.Add(AcademicTrackCodes.ItOnly);
+        if (allowsSingleMajor && hasMkt) requiredTracks.Add(AcademicTrackCodes.MktOnly);
+        if (allowsInterdisciplinary && hasIt && hasMkt) requiredTracks.Add(AcademicTrackCodes.ItMkt);
+        foreach (var configured in configuredTracks)
+        {
+            if (!requiredTracks.Contains(configured, StringComparer.OrdinalIgnoreCase))
+                requiredTracks.Add(configured);
+        }
+
+        var missingTracks = requiredTracks.Where(t => !publishedSet.Contains(t)).ToList();
+        var blockers = new List<BlockingRequirement>();
+        var issues = new List<string>();
+
+        if (missingTypes.Length > 0)
+            issues.Add($"Missing canonical period types: {string.Join(", ", missingTypes)}.");
+
+        if (requiredTracks.Count == 0 && publishedTracks.Length == 0)
+        {
+            const string msg = "No AcademicBlueprint configured and PUBLISHED for this semester.";
+            issues.Add(msg);
+            blockers.Add(new BlockingRequirement(WorkflowErrorCodes.BlueprintNotPublished, msg, "ACADEMIC_BLUEPRINT"));
+        }
+        else if (missingTracks.Count > 0)
+        {
+            issues.Add($"Tracks without a PUBLISHED AcademicBlueprint: {string.Join(", ", missingTracks)}.");
+            foreach (var track in missingTracks)
+            {
+                var hasConfigured = configuredTracks.Contains(track, StringComparer.OrdinalIgnoreCase);
+                var msg = hasConfigured
+                    ? $"Track '{track}' has an AcademicBlueprint that is not yet PUBLISHED."
+                    : $"Track '{track}' is required by AllowedProjectModes ({effectiveAllowedModes}) and active organization majors, but has no PUBLISHED AcademicBlueprint.";
+                blockers.Add(new BlockingRequirement(WorkflowErrorCodes.BlueprintNotPublished, msg, track));
+            }
+        }
+
+        // Validate chronological sequence across existing periods (REGISTRATION <= EXECUTION <= FINAL_SUBMISSION <= EVALUATION)
+        DateTime? PeriodStart(string type) => periods
+            .Where(p => string.Equals(p.PeriodType, type, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p.StartAt)
+            .Select(p => (DateTime?)p.StartAt)
+            .FirstOrDefault();
+        var regStart = PeriodStart(PeriodTypes.Registration);
+        var execStart = PeriodStart(PeriodTypes.Execution);
+        var finalStart = PeriodStart(PeriodTypes.FinalSubmission);
+        var evalStart = PeriodStart(PeriodTypes.Evaluation);
+        if (regStart.HasValue && execStart.HasValue && execStart < regStart)
+            issues.Add("EXECUTION period starts before REGISTRATION period.");
+        if (execStart.HasValue && finalStart.HasValue && finalStart < execStart)
+            issues.Add("FINAL_SUBMISSION period starts before EXECUTION period.");
+        if (finalStart.HasValue && evalStart.HasValue && evalStart < finalStart)
+            issues.Add("EVALUATION period starts before FINAL_SUBMISSION period.");
+
+        // BUG-08 / CL-10: Verify PeriodCalendar is configured for REGISTRATION / EXECUTION periods so DualDeptSlaWorker & Planner respect holidays.
+        var missingCalendarTypes = Array.Empty<string>();
+        if (includeCalendarChecks)
+        {
+            var calendarCheckedPeriods = periods
+                .Where(p => p.PeriodType is PeriodTypes.Registration or PeriodTypes.Execution)
+                .ToList();
+            if (calendarCheckedPeriods.Count > 0)
+            {
+                var checkIds = calendarCheckedPeriods.Select(p => p.Id).ToArray();
+                var configuredCalendarIds = (await db.Set<ProjectPeriodCalendar>().AsNoTracking()
+                    .Where(c => checkIds.Contains(c.ProjectPeriodId))
+                    .Select(c => c.ProjectPeriodId)
+                    .ToListAsync(ct)).ToHashSet();
+                missingCalendarTypes = calendarCheckedPeriods
+                    .Where(p => !configuredCalendarIds.Contains(p.Id))
+                    .Select(p => p.PeriodType)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(t => string.Equals(t, PeriodTypes.Registration, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ToArray();
+                if (missingCalendarTypes.Length > 0)
+                {
+                    issues.Add($"Missing PeriodCalendar (working days & VN holidays) for period(s): {string.Join(", ", missingCalendarTypes)}.");
+                    foreach (var periodType in missingCalendarTypes)
+                    {
+                        blockers.Add(new BlockingRequirement(
+                            WorkflowErrorCodes.PeriodCalendarNotConfigured,
+                            $"PeriodCalendar (working days & VN holidays) is not configured for {periodType} period.",
+                            periodType));
+                    }
+                }
+            }
+        }
+
+        return new SemesterRegistrationReadinessEvaluation(
+            periods,
+            presentTypes,
+            missingTypes,
+            publishedTracks,
+            configuredTracks,
+            missingTracks,
+            missingCalendarTypes,
+            blockers,
+            issues);
+    }
+
     public async Task<SemesterReadinessDto> GetSemesterReadinessAsync(long semesterId, CancellationToken ct = default)
     {
         var actor = await GetActorScopeAsync(ct);
@@ -617,125 +791,66 @@ internal sealed partial class AcademicBlueprintService(
         if (!actor.IsAdmin && (!actor.OrganizationId.HasValue || actor.OrganizationId.Value != semester.OrganizationId))
             throw new ForbiddenException("You do not belong to the organization of this semester.");
 
-        var periods = await db.ProjectPeriods.AsNoTracking()
-            .Where(p => p.AcademicSemesterId == semesterId && p.Status != SemesterStatuses.Archived)
-            .ToListAsync(ct);
-        var presentTypes = periods.Select(p => p.PeriodType).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var missingTypes = CanonicalPeriodTypes.Where(t => !presentTypes.Contains(t, StringComparer.OrdinalIgnoreCase)).ToArray();
+        var eval = await EvaluateSemesterRegistrationReadinessAsync(
+            semesterId,
+            semester.OrganizationId,
+            registrationPeriodId: null,
+            allowedProjectModes: null,
+            includeCalendarChecks: true,
+            ct);
 
-        var bpQuery = db.AcademicBlueprints.AsNoTracking()
-            .Where(b => b.AcademicSemesterId == semesterId);
-        if (!actor.IsAdmin && actor.DepartmentId.HasValue)
-            bpQuery = bpQuery.Where(b => b.LeadDepartmentId == actor.DepartmentId.Value || b.ParticipatingDepartmentId == actor.DepartmentId.Value);
-        var blueprints = await bpQuery.ToListAsync(ct);
-        var publishedTracks = blueprints.Where(b => b.Status == "PUBLISHED").Select(b => b.TrackCode).Distinct().ToArray();
-        var configuredTracks = blueprints.Select(b => b.TrackCode).Distinct().ToArray();
-        var missingTracks = configuredTracks.Where(t => !publishedTracks.Contains(t)).ToList();
+        var isReady = eval.BlockingRequirements.Count == 0
+            && eval.MissingTracks.Count == 0
+            && eval.PublishedTracks.Length > 0
+            && !eval.BlockingIssues.Any(i => i.Contains("starts before", StringComparison.Ordinal));
 
-        var issues = new List<string>();
-        if (missingTypes.Length > 0)
-            issues.Add($"Missing canonical period types: {string.Join(", ", missingTypes)}.");
-        if (configuredTracks.Length == 0)
-            issues.Add("No AcademicBlueprint configured for this semester.");
-        else if (missingTracks.Count > 0)
-            issues.Add($"Tracks without a PUBLISHED AcademicBlueprint: {string.Join(", ", missingTracks)}.");
-
-        // Validate chronological sequence across existing periods (REGISTRATION <= EXECUTION <= FINAL_SUBMISSION <= EVALUATION)
-        DateTime? PeriodStart(string type) => periods.Where(p => p.PeriodType == type).OrderBy(p => p.StartAt).Select(p => (DateTime?)p.StartAt).FirstOrDefault();
-        var regStart = PeriodStart(PeriodTypes.Registration);
-        var execStart = PeriodStart(PeriodTypes.Execution);
-        var finalStart = PeriodStart(PeriodTypes.FinalSubmission);
-        var evalStart = PeriodStart(PeriodTypes.Evaluation);
-        if (regStart.HasValue && execStart.HasValue && execStart < regStart)
-            issues.Add("EXECUTION period starts before REGISTRATION period.");
-        if (execStart.HasValue && finalStart.HasValue && finalStart < execStart)
-            issues.Add("FINAL_SUBMISSION period starts before EXECUTION period.");
-        if (finalStart.HasValue && evalStart.HasValue && evalStart < finalStart)
-            issues.Add("EVALUATION period starts before FINAL_SUBMISSION period.");
-
-        // BUG-08: Verify PeriodCalendar is configured for REGISTRATION / EXECUTION periods so DualDeptSlaWorker & Planner respect holidays.
-        var calendarCheckedPeriods = periods
-            .Where(p => p.PeriodType is PeriodTypes.Registration or PeriodTypes.Execution)
-            .ToList();
-        if (calendarCheckedPeriods.Count > 0)
-        {
-            var checkIds = calendarCheckedPeriods.Select(p => p.Id).ToArray();
-            var configuredCalendarIds = (await db.Set<ProjectPeriodCalendar>().AsNoTracking()
-                .Where(c => checkIds.Contains(c.ProjectPeriodId))
-                .Select(c => c.ProjectPeriodId)
-                .ToListAsync(ct)).ToHashSet();
-            var missingCalendarTypes = calendarCheckedPeriods
-                .Where(p => !configuredCalendarIds.Contains(p.Id))
-                .Select(p => p.PeriodType)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (missingCalendarTypes.Length > 0)
-                issues.Add($"Missing PeriodCalendar (working days & VN holidays) for period(s): {string.Join(", ", missingCalendarTypes)}.");
-        }
-
-        var isReady = missingTracks.Count == 0 && publishedTracks.Length > 0 &&
-                      !issues.Any(i => i.Contains("starts before", StringComparison.Ordinal)
-                                       || i.Contains("Missing PeriodCalendar", StringComparison.Ordinal));
-        return new SemesterReadinessDto(semesterId, isReady, presentTypes, missingTypes, publishedTracks, missingTracks, issues);
+        return new SemesterReadinessDto(
+            semesterId,
+            isReady,
+            eval.PresentPeriodTypes,
+            eval.MissingPeriodTypes,
+            eval.PublishedTracks,
+            eval.MissingTracks,
+            eval.BlockingIssues,
+            eval.BlockingRequirements);
     }
 
-    public async Task EnsureSemesterBlueprintReadyForRegistrationAsync(long semesterId, CancellationToken ct = default)
+    public async Task EnsureSemesterBlueprintReadyForRegistrationAsync(
+        long semesterId,
+        long? registrationPeriodId = null,
+        string? allowedProjectModes = null,
+        CancellationToken ct = default)
     {
         var allowLegacyWithoutBlueprint = configuration?.GetValue<bool>("AcademicBlueprint:AllowLegacySemestersWithoutBlueprint") == true;
 
-        var blueprints = await db.AcademicBlueprints.AsNoTracking()
-            .Where(b => b.AcademicSemesterId == semesterId)
-            .Select(b => new { b.TrackCode, b.Status })
-            .ToListAsync(ct);
+        var organizationId = await db.AcademicSemesters.AsNoTracking()
+            .Where(s => s.Id == semesterId)
+            .Select(s => (long?)s.OrganizationId)
+            .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("AcademicSemester", semesterId);
 
-        if (blueprints.Count == 0)
-        {
-            if (allowLegacyWithoutBlueprint) return;
-            throw new ConflictException(
-                "Cannot open REGISTRATION period because no AcademicBlueprint has been configured and PUBLISHED for this semester.",
-                WorkflowErrorCodes.BlueprintNotPublished);
-        }
+        var eval = await EvaluateSemesterRegistrationReadinessAsync(
+            semesterId,
+            organizationId,
+            registrationPeriodId,
+            allowedProjectModes,
+            includeCalendarChecks: !allowLegacyWithoutBlueprint,
+            ct);
 
-        var configuredTracks = blueprints.Select(b => b.TrackCode).Distinct().ToArray();
-        var publishedTracks = blueprints.Where(b => b.Status == "PUBLISHED").Select(b => b.TrackCode).Distinct().ToHashSet();
-        var unpublished = configuredTracks.Where(t => !publishedTracks.Contains(t)).ToArray();
+        if (allowLegacyWithoutBlueprint && eval.ConfiguredTracks.Length == 0)
+            return;
 
-        if (unpublished.Length > 0)
-        {
-            throw new ConflictException(
-                $"Cannot open REGISTRATION period because track(s) [{string.Join(", ", unpublished)}] do not have a PUBLISHED AcademicBlueprint.",
-                WorkflowErrorCodes.BlueprintNotPublished);
-        }
+        if (eval.BlockingRequirements.Count == 0)
+            return;
 
-        if (!allowLegacyWithoutBlueprint)
-        {
-            var requiredPeriods = await db.ProjectPeriods.AsNoTracking()
-                .Where(p => p.AcademicSemesterId == semesterId
-                    && p.Status != SemesterStatuses.Archived
-                    && (p.PeriodType == PeriodTypes.Registration || p.PeriodType == PeriodTypes.Execution))
-                .Select(p => new { p.Id, p.PeriodType })
-                .ToListAsync(ct);
+        var primaryCode = eval.BlockingRequirements.Any(b => b.Code == WorkflowErrorCodes.BlueprintNotPublished)
+            ? WorkflowErrorCodes.BlueprintNotPublished
+            : WorkflowErrorCodes.PeriodCalendarNotConfigured;
 
-            if (requiredPeriods.Count > 0)
-            {
-                var periodIds = requiredPeriods.Select(p => p.Id).ToArray();
-                var configuredIds = (await db.Set<ProjectPeriodCalendar>().AsNoTracking()
-                    .Where(c => periodIds.Contains(c.ProjectPeriodId))
-                    .Select(c => c.ProjectPeriodId)
-                    .ToListAsync(ct)).ToHashSet();
-                var missing = requiredPeriods
-                    .Where(p => !configuredIds.Contains(p.Id))
-                    .Select(p => p.PeriodType)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                if (missing.Length > 0)
-                {
-                    throw new ConflictException(
-                        $"Cannot open REGISTRATION period because PeriodCalendar (working days & VN holidays) is not configured for [{string.Join(", ", missing)}].",
-                        WorkflowErrorCodes.PeriodCalendarNotConfigured);
-                }
-            }
-        }
+        var summary = string.Join(" ", eval.BlockingRequirements.Select(b => b.Message));
+        throw new ConflictException(
+            $"Cannot open REGISTRATION period due to {eval.BlockingRequirements.Count} blocking requirement(s): {summary}",
+            primaryCode,
+            new ProblemMetadata(BlockingRequirements: eval.BlockingRequirements));
     }
 
     public async Task<IReadOnlyList<SemesterTrackPresetDto>> GetSemesterTrackPresetsAsync(long semesterId, CancellationToken ct = default)
@@ -805,8 +920,9 @@ internal sealed partial class AcademicBlueprintService(
             {
                 var matchedMajor = (leadDeptId.HasValue ? orgMajors.FirstOrDefault(m => m.DepartmentId == leadDeptId.Value) : null)
                     ?? (track == AcademicTrackCodes.MktOnly
-                        ? orgMajors.FirstOrDefault(m => m.Code.Contains("MKT", StringComparison.OrdinalIgnoreCase) || m.Name.Contains("Marketing", StringComparison.OrdinalIgnoreCase))
-                        : orgMajors.FirstOrDefault(m => !m.Code.Contains("MKT", StringComparison.OrdinalIgnoreCase)))
+                        ? orgMajors.FirstOrDefault(m => DisciplineScopeResolver.MatchesDiscipline("MKT", m.Code, m.Name))
+                        : orgMajors.FirstOrDefault(m => DisciplineScopeResolver.MatchesDiscipline("IT", m.Code, m.Name))
+                          ?? orgMajors.FirstOrDefault(m => !DisciplineScopeResolver.MatchesDiscipline("MKT", m.Code, m.Name)))
                     ?? orgMajors.FirstOrDefault();
                 if (matchedMajor is not null)
                 {

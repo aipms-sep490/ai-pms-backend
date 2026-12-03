@@ -198,6 +198,51 @@ internal sealed partial class ProjectChecklistService(
         return (await q.OrderByDescending(t => t.CreatedAt).ToListAsync(ct)).Select(ToTemplateDto).ToArray();
     }
 
+    private static IReadOnlyList<MasterChecklistItemDefinition> ValidateAndNormalizeTemplateItems(
+        IReadOnlyList<MasterChecklistItemDefinition>? items)
+    {
+        if (items is null || items.Count == 0)
+            throw new DomainException("Master checklist template must contain at least one item.", "CHECKLIST_ITEMS_REQUIRED");
+
+        var normalized = new List<MasterChecklistItemDefinition>(items.Count);
+        var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.ItemCode))
+                throw new DomainException("Every checklist item must have a non-empty ItemCode.", "INVALID_CHECKLIST_ITEM");
+
+            var code = item.ItemCode.Trim();
+            if (!seenCodes.Add(code))
+                throw new DomainException("Checklist item codes must be unique within a template.", "DUPLICATE_ITEM_CODE");
+
+            if (item.Weight <= 0m || item.Priority is not ("Mandatory" or "Recommended" or "Conditional"))
+                throw new DomainException("Every checklist item must have Weight > 0 and valid Priority (Mandatory/Recommended/Conditional).", "INVALID_CHECKLIST_ITEM");
+
+            var trackScope = (item.TrackScope ?? string.Empty).Trim().ToUpperInvariant();
+            if (trackScope is not ("COMMON" or "IT" or "MKT" or "INTEGRATION"))
+                throw new DomainException(
+                    $"Checklist item '{code}' has invalid TrackScope '{item.TrackScope}'. Allowed values: COMMON, IT, MKT, INTEGRATION.",
+                    "INVALID_TRACK_SCOPE");
+
+            var conditionTag = string.IsNullOrWhiteSpace(item.ConditionTag)
+                ? "NONE"
+                : item.ConditionTag.Trim().ToUpperInvariant();
+
+            normalized.Add(new MasterChecklistItemDefinition(
+                code,
+                (item.Section ?? string.Empty).Trim(),
+                trackScope,
+                item.MajorId,
+                conditionTag,
+                (item.CoreQuestion ?? string.Empty).Trim(),
+                item.Priority,
+                item.Weight));
+        }
+
+        return normalized;
+    }
+
     public async Task<MasterChecklistTemplateDto> CreateTemplateAsync(CreateMasterChecklistTemplateRequest request, CancellationToken ct = default)
     {
         var actor = await GetActorAsync(ct);
@@ -212,12 +257,12 @@ internal sealed partial class ProjectChecklistService(
 
         var track = AcademicTrackCodes.Normalize(request.TrackCode)
             ?? throw new DomainException("TrackCode must be IT_ONLY, MKT_ONLY, or IT_MKT.", "INVALID_TRACK_CODE");
-        if (request.Items is null || request.Items.Count == 0)
-            throw new DomainException("Master checklist template must contain at least one item.", "CHECKLIST_ITEMS_REQUIRED");
-        if (request.Items.Select(i => i.ItemCode.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != request.Items.Count)
-            throw new DomainException("Checklist item codes must be unique within a template.", "DUPLICATE_ITEM_CODE");
-        if (request.Items.Any(i => i.Weight <= 0m || i.Priority is not ("Mandatory" or "Recommended" or "Conditional")))
-            throw new DomainException("Every checklist item must have Weight > 0 and valid Priority (Mandatory/Recommended/Conditional).", "INVALID_CHECKLIST_ITEM");
+        if (string.IsNullOrWhiteSpace(request.Code))
+            throw new DomainException("Master checklist template code is required.", "CHECKLIST_CODE_REQUIRED");
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainException("Master checklist template name is required.", "CHECKLIST_NAME_REQUIRED");
+
+        var normalizedItems = ValidateAndNormalizeTemplateItems(request.Items);
 
         var now = Now;
         var entity = new ReviewGateChecklistTemplate
@@ -229,7 +274,7 @@ internal sealed partial class ProjectChecklistService(
             Version = 1,
             Status = "DRAFT",
             LeadDepartmentId = request.LeadDepartmentId,
-            ItemsJson = JsonSerializer.Serialize(request.Items, JsonOpts),
+            ItemsJson = JsonSerializer.Serialize(normalizedItems, JsonOpts),
             ConcurrencyToken = Guid.NewGuid(),
             CreatedBy = ActorId,
             CreatedAt = now,
@@ -238,6 +283,95 @@ internal sealed partial class ProjectChecklistService(
         db.ReviewGateChecklistTemplates.Add(entity);
         await db.SaveChangesAsync(ct);
         return ToTemplateDto(entity);
+    }
+
+    public async Task<MasterChecklistTemplateDto> UpdateTemplateAsync(long templateId, UpdateMasterChecklistTemplateRequest request, CancellationToken ct = default)
+    {
+        var actor = await GetActorAsync(ct);
+        if (!actor.IsStaff)
+            throw new ForbiddenException(
+                actor.IsAdmin
+                    ? "Platform administrators without DEPARTMENT_STAFF role cannot edit master checklist templates."
+                    : "Only lead department staff can edit master checklist templates.",
+                actor.IsAdmin ? WorkflowErrorCodes.AdminNotAcademicAuthority : WorkflowErrorCodes.ScopeAccessDenied);
+
+        var tpl = await db.ReviewGateChecklistTemplates.SingleOrDefaultAsync(t => t.Id == templateId, ct)
+            ?? throw new NotFoundException("ReviewGateChecklistTemplate", templateId);
+        if (actor.DepartmentId != tpl.LeadDepartmentId)
+            throw new ForbiddenException("Only lead department staff can edit master checklist templates.", WorkflowErrorCodes.ScopeAccessDenied);
+        if (!string.Equals(tpl.Status, "DRAFT", StringComparison.Ordinal))
+            throw new ConflictException("Only DRAFT master checklist templates can be edited.", WorkflowErrorCodes.ImmutableVersion);
+        if (!Guid.TryParse(request.ConcurrencyToken, out var token) || token != tpl.ConcurrencyToken)
+            throw new ConflictException("Master checklist template was modified concurrently.", WorkflowErrorCodes.StaleConcurrencyToken);
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainException("Master checklist template name is required.", "CHECKLIST_NAME_REQUIRED");
+
+        var normalizedItems = ValidateAndNormalizeTemplateItems(request.Items);
+
+        var now = Now;
+        tpl.Name = request.Name.Trim();
+        tpl.ItemsJson = JsonSerializer.Serialize(normalizedItems, JsonOpts);
+        tpl.ConcurrencyToken = Guid.NewGuid();
+        tpl.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+
+        await auditTrail.RecordAsync(new AuditEntry(
+            ActorId,
+            "MASTER_CHECKLIST_TEMPLATE_UPDATED",
+            "REVIEW_GATE_CHECKLIST_TEMPLATE",
+            tpl.Id,
+            new Dictionary<string, object?>
+            {
+                ["code"] = tpl.Code,
+                ["name"] = tpl.Name,
+                ["trackCode"] = tpl.TrackCode,
+                ["itemCount"] = normalizedItems.Count
+            }), ct);
+
+        return ToTemplateDto(tpl);
+    }
+
+    public async Task DeleteTemplateAsync(long templateId, CancellationToken ct = default)
+    {
+        var actor = await GetActorAsync(ct);
+        if (!actor.IsStaff)
+            throw new ForbiddenException(
+                actor.IsAdmin
+                    ? "Platform administrators without DEPARTMENT_STAFF role cannot delete master checklist templates."
+                    : "Only lead department staff can delete master checklist templates.",
+                actor.IsAdmin ? WorkflowErrorCodes.AdminNotAcademicAuthority : WorkflowErrorCodes.ScopeAccessDenied);
+
+        var tpl = await db.ReviewGateChecklistTemplates.SingleOrDefaultAsync(t => t.Id == templateId, ct)
+            ?? throw new NotFoundException("ReviewGateChecklistTemplate", templateId);
+        if (actor.DepartmentId != tpl.LeadDepartmentId)
+            throw new ForbiddenException("Only lead department staff can delete master checklist templates.", WorkflowErrorCodes.ScopeAccessDenied);
+        if (!string.Equals(tpl.Status, "DRAFT", StringComparison.Ordinal))
+            throw new ConflictException("Only DRAFT master checklist templates can be deleted.", WorkflowErrorCodes.ImmutableVersion);
+
+        var inUse = await db.Set<ProjectGateChecklist>().AsNoTracking()
+            .AnyAsync(c => c.TemplateId == templateId, ct);
+        if (inUse)
+            throw new ConflictException(
+                "Master checklist template is referenced by one or more project gate checklists and cannot be deleted.",
+                WorkflowErrorCodes.TemplateInUse);
+
+        var auditMeta = new Dictionary<string, object?>
+        {
+            ["code"] = tpl.Code,
+            ["name"] = tpl.Name,
+            ["trackCode"] = tpl.TrackCode,
+            ["academicSemesterId"] = tpl.AcademicSemesterId
+        };
+
+        db.ReviewGateChecklistTemplates.Remove(tpl);
+        await db.SaveChangesAsync(ct);
+
+        await auditTrail.RecordAsync(new AuditEntry(
+            ActorId,
+            "MASTER_CHECKLIST_TEMPLATE_DELETED",
+            "REVIEW_GATE_CHECKLIST_TEMPLATE",
+            templateId,
+            auditMeta), ct);
     }
 
     public async Task<MasterChecklistTemplateDto> PublishTemplateAsync(long templateId, CancellationToken ct = default)

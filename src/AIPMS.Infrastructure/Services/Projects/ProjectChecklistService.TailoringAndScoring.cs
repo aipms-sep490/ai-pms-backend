@@ -84,12 +84,46 @@ internal sealed partial class ProjectChecklistService
         return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
     }
 
-    private static IReadOnlyList<ProjectGateChecklistItem> FilterItemsByMajors(
+    internal static bool HasAllScope(IEnumerable<GateReviewerAssignment> assignments) =>
+        assignments.Any(a => a.MajorId is null
+            && (string.IsNullOrWhiteSpace(a.Scope)
+                || a.Scope.Equals("COMMON", StringComparison.OrdinalIgnoreCase)
+                || a.Scope.Equals("HYBRID", StringComparison.OrdinalIgnoreCase)
+                || a.Scope.Equals("ALL", StringComparison.OrdinalIgnoreCase)));
+
+    internal static bool IsItemAllowedForMajors(
+        ProjectGateChecklistItem item,
+        IReadOnlySet<long> allowedMajorIds,
+        IReadOnlyList<(string? Code, string? Name)> allowedMajorInfos)
+    {
+        var trackScope = (item.TrackScope ?? string.Empty).Trim().ToUpperInvariant();
+        if (trackScope is "COMMON" or "INTEGRATION")
+            return true;
+        if (item.MajorId.HasValue)
+            return allowedMajorIds.Contains(item.MajorId.Value);
+        if (trackScope is "IT" or "MKT")
+            return DisciplineScopeResolver.MatchesAnyDiscipline(trackScope, allowedMajorInfos);
+        return false;
+    }
+
+    internal static IReadOnlyList<ProjectGateChecklistItem> FilterItemsByMajors(
         IEnumerable<ProjectGateChecklistItem> items,
-        IReadOnlySet<long> allowedMajorIds) =>
-        items.Where(i =>
-            i.TrackScope is "COMMON" or "INTEGRATION"
-            || (i.MajorId.HasValue && allowedMajorIds.Contains(i.MajorId.Value))).ToList();
+        IReadOnlySet<long> allowedMajorIds,
+        IReadOnlyList<(string? Code, string? Name)> allowedMajorInfos) =>
+        items.Where(i => IsItemAllowedForMajors(i, allowedMajorIds, allowedMajorInfos)).ToList();
+
+    private async Task<IReadOnlyList<(string? Code, string? Name)>> LoadMajorInfosAsync(
+        IReadOnlyCollection<long> majorIds,
+        CancellationToken ct)
+    {
+        if (majorIds.Count == 0)
+            return [];
+        var rows = await db.Majors.AsNoTracking()
+            .Where(m => majorIds.Contains(m.Id))
+            .Select(m => new { m.Code, m.Name })
+            .ToListAsync(ct);
+        return rows.Select(m => ((string?)m.Code, (string?)m.Name)).ToList();
+    }
 
     public async Task<ProjectGateChecklistDto> GetLatestChecklistAsync(long projectId, string gateCode, CancellationToken ct = default)
     {
@@ -120,11 +154,13 @@ internal sealed partial class ProjectChecklistService
                 if (actor.DepartmentId == scope.LeadDepartmentId)
                     return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
 
-                var deptMajors = (await db.Majors.AsNoTracking()
+                var deptMajorRows = await db.Majors.AsNoTracking()
                     .Where(m => m.DepartmentId == actor.DepartmentId!.Value)
-                    .Select(m => m.Id)
-                    .ToListAsync(ct)).ToHashSet();
-                return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, deptMajors), maskEvaluations: false, ct);
+                    .Select(m => new { m.Id, m.Code, m.Name })
+                    .ToListAsync(ct);
+                var deptMajors = deptMajorRows.Select(m => m.Id).ToHashSet();
+                var deptMajorInfos = deptMajorRows.Select(m => ((string?)m.Code, (string?)m.Name)).ToList();
+                return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, deptMajors, deptMajorInfos), maskEvaluations: false, ct);
             }
         }
 
@@ -138,13 +174,13 @@ internal sealed partial class ProjectChecklistService
         if (supAssignments.Count > 0)
         {
             var mentorMajors = supAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
-            return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, mentorMajors), maskEvaluations: false, ct);
+            var mentorMajorInfos = await LoadMajorInfosAsync(mentorMajors, ct);
+            return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, mentorMajors, mentorMajorInfos), maskEvaluations: false, ct);
         }
 
         // 4. Gate Reviewer on this gate (must be non-REVOKED and within ValidFrom..ValidUntil)
         var reviewerAssignments = await db.GateReviewerAssignments.AsNoTracking()
             .Where(a => a.GateInstanceId == gate.Id && a.ReviewerId == ActorId)
-            .Select(a => new { a.Status, a.Scope, a.MajorId, a.ValidFrom, a.ValidUntil })
             .ToListAsync(ct);
         if (reviewerAssignments.Count > 0)
         {
@@ -157,11 +193,12 @@ internal sealed partial class ProjectChecklistService
             if (activeReviewerAssignments.Count == 0)
                 throw new ForbiddenException("Your gate reviewer assignment has been revoked or expired.", WorkflowErrorCodes.AssignmentRevoked);
 
-            if (activeReviewerAssignments.Any(a => string.IsNullOrWhiteSpace(a.Scope) || string.Equals(a.Scope, "COMMON", StringComparison.OrdinalIgnoreCase)))
+            if (HasAllScope(activeReviewerAssignments))
                 return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
 
             var reviewerMajors = activeReviewerAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
-            return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, reviewerMajors), maskEvaluations: false, ct);
+            var reviewerMajorInfos = await LoadMajorInfosAsync(reviewerMajors, ct);
+            return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, reviewerMajors, reviewerMajorInfos), maskEvaluations: false, ct);
         }
 
         // 5. Active Team Member: PUBLISHED only, always masked (N6)
@@ -248,11 +285,13 @@ internal sealed partial class ProjectChecklistService
         IEnumerable<ProjectGateChecklistItem> visibleItems = checklist.Items;
         if (!actor.IsAdmin && actor.DepartmentId != scope.LeadDepartmentId)
         {
-            var deptMajors = (await db.Majors.AsNoTracking()
+            var deptMajorRows = await db.Majors.AsNoTracking()
                 .Where(m => m.DepartmentId == actor.DepartmentId!.Value)
-                .Select(m => m.Id)
-                .ToListAsync(ct)).ToHashSet();
-            visibleItems = FilterItemsByMajors(checklist.Items, deptMajors);
+                .Select(m => new { m.Id, m.Code, m.Name })
+                .ToListAsync(ct);
+            var deptMajors = deptMajorRows.Select(m => m.Id).ToHashSet();
+            var deptMajorInfos = deptMajorRows.Select(m => ((string?)m.Code, (string?)m.Name)).ToList();
+            visibleItems = FilterItemsByMajors(checklist.Items, deptMajors, deptMajorInfos);
         }
 
         var entries = visibleItems.OrderBy(i => i.Id).Select(i => new ChecklistDiffEntryDto(
@@ -337,6 +376,9 @@ internal sealed partial class ProjectChecklistService
 
         var isPrimary = assignments.Any(a => a.IsPrimary && a.AssignmentType == "PRIMARY");
         var mentorMajors = assignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
+        IReadOnlyList<(string? Code, string? Name)> mentorMajorInfos = isPrimary
+            ? []
+            : await LoadMajorInfosAsync(mentorMajors, ct);
 
         var byCode = checklist.Items.ToDictionary(i => i.ItemCode, StringComparer.OrdinalIgnoreCase);
         foreach (var entry in request.Items ?? [])
@@ -344,13 +386,9 @@ internal sealed partial class ProjectChecklistService
             if (!byCode.TryGetValue(entry.ItemCode.Trim(), out var item))
                 throw new DomainException($"Unknown checklist item '{entry.ItemCode}'.", "UNKNOWN_CHECKLIST_ITEM");
 
-            if (!isPrimary)
-            {
-                var allowed = item.TrackScope is "COMMON" or "INTEGRATION"
-                    || (item.MajorId.HasValue && mentorMajors.Contains(item.MajorId.Value));
-                if (!allowed)
-                    throw new ForbiddenException($"Discipline mentor cannot access or advise checklist item '{item.ItemCode}' outside their assigned majorScope.");
-            }
+            if (!isPrimary && !IsItemAllowedForMajors(item, mentorMajors, mentorMajorInfos))
+                throw new ForbiddenException($"Discipline mentor cannot access or advise checklist item '{item.ItemCode}' outside their assigned majorScope.");
+
             item.AdvisoryStatus = entry.Status.Trim().ToUpperInvariant();
             item.AdvisoryNotes = entry.Notes?.Trim();
             item.AdvisoryBy = ActorId;
@@ -358,19 +396,31 @@ internal sealed partial class ProjectChecklistService
 
         if (!string.IsNullOrWhiteSpace(request.AdvisorRecommendation))
         {
-            if (!isPrimary)
-                throw new ForbiddenException("Only the primary supervisor can record the advisor defense recommendation.");
             var rec = request.AdvisorRecommendation.Trim().ToUpperInvariant();
-            if (rec is not ("PENDING" or "RECOMMEND_DEFENSE" or "NOT_RECOMMENDED"))
-                throw new DomainException("Invalid advisor recommendation.", "INVALID_RECOMMENDATION");
-            checklist.AdvisorRecommendation = rec;
-            checklist.Review3ConsensusStatus = ComputeConsensus(checklist.AdvisorRecommendation, checklist.ReviewerRecommendation);
+            if (!isPrimary)
+            {
+                var currentRec = string.IsNullOrWhiteSpace(checklist.AdvisorRecommendation)
+                    ? "PENDING"
+                    : checklist.AdvisorRecommendation.Trim().ToUpperInvariant();
+                if (rec != "PENDING" || currentRec != "PENDING")
+                    throw new ForbiddenException("Only the primary supervisor can record the advisor defense recommendation.");
+            }
+            else
+            {
+                if (rec is not ("PENDING" or "RECOMMEND_DEFENSE" or "NOT_RECOMMENDED"))
+                    throw new DomainException("Invalid advisor recommendation.", "INVALID_RECOMMENDATION");
+                checklist.AdvisorRecommendation = rec;
+                checklist.Review3ConsensusStatus = ComputeConsensus(checklist.AdvisorRecommendation, checklist.ReviewerRecommendation);
+            }
         }
 
         checklist.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
         var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == checklist.GateInstanceId, ct);
-        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
+        var visibleItems = isPrimary
+            ? (IEnumerable<ProjectGateChecklistItem>)checklist.Items
+            : FilterItemsByMajors(checklist.Items, mentorMajors, mentorMajorInfos);
+        return await ToChecklistDtoAsync(checklist, gate.Code, visibleItems, maskEvaluations: false, ct);
     }
 
     public async Task<ProjectGateChecklistDto> SubmitReviewerEvaluationAsync(long projectId, long checklistId, SubmitReviewerEvaluationRequest request, CancellationToken ct = default)
@@ -393,13 +443,15 @@ internal sealed partial class ProjectChecklistService
                 && a.Status != "REVOKED"
                 && (a.ValidFrom == null || a.ValidFrom <= now)
                 && (a.ValidUntil == null || now <= a.ValidUntil))
-            .Select(a => new { a.Id, a.Scope, a.MajorId })
             .ToArrayAsync(ct);
         if (reviewerAssignments.Length == 0)
             throw new ForbiddenException("An active GATE_REVIEWER assignment on this gate is required to score the independent checklist column.");
 
-        var hasAllScope = reviewerAssignments.Any(a => a.MajorId is null && a.Scope is "COMMON" or "HYBRID" or "ALL" or "");
+        var hasAllScope = HasAllScope(reviewerAssignments);
         var allowedReviewerMajors = reviewerAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
+        IReadOnlyList<(string? Code, string? Name)> allowedReviewerMajorInfos = hasAllScope
+            ? []
+            : await LoadMajorInfosAsync(allowedReviewerMajors, ct);
 
         var allParticipantIds = checklist.Items.SelectMany(i => i.Reviews.Select(r => r.ReviewerUserId))
             .Concat(checklist.Items.Where(i => i.ReviewerBy.HasValue).Select(i => i.ReviewerBy!.Value))
@@ -417,7 +469,7 @@ internal sealed partial class ProjectChecklistService
                 throw new DomainException($"Unknown checklist item '{entry.ItemCode}'.", "UNKNOWN_CHECKLIST_ITEM");
             if (!item.IsApplicable)
                 throw new DomainException($"Item '{item.ItemCode}' is marked N/A and excluded from scoring.", "ITEM_NOT_APPLICABLE");
-            if (!hasAllScope && item.MajorId.HasValue && !allowedReviewerMajors.Contains(item.MajorId.Value))
+            if (!hasAllScope && !IsItemAllowedForMajors(item, allowedReviewerMajors, allowedReviewerMajorInfos))
                 throw new ForbiddenException($"Reviewer cannot score checklist item '{item.ItemCode}' outside their assigned major scope.");
             if (entry.Score is not (0.0m or 0.5m or 1.0m))
                 throw new DomainException("Reviewer score must be 1.0 (Met), 0.5 (Partial), or 0.0 (Not Met).", "INVALID_CHECKLIST_SCORE");
@@ -530,6 +582,9 @@ internal sealed partial class ProjectChecklistService
         checklist.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
         var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == checklist.GateInstanceId, ct);
-        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
+        var visibleItems = hasAllScope
+            ? (IEnumerable<ProjectGateChecklistItem>)checklist.Items
+            : FilterItemsByMajors(checklist.Items, allowedReviewerMajors, allowedReviewerMajorInfos);
+        return await ToChecklistDtoAsync(checklist, gate.Code, visibleItems, maskEvaluations: false, ct);
     }
 }

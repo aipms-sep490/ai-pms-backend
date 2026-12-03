@@ -13,6 +13,8 @@ using AIPMS.Application.Features.Evaluations.Abstractions;
 using AIPMS.Application.Features.Evaluations.DTOs;
 using AIPMS.Application.Features.Evaluations.Models;
 using AIPMS.Application.Features.Evaluations.Services;
+using AIPMS.Application.Features.Files;
+using AIPMS.Application.Features.Files.Abstractions;
 using AIPMS.Application.Features.FinalSubmissions.Models;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
@@ -24,7 +26,10 @@ internal sealed class EvaluationAssignmentAccessService(
     AipmsDbContext db,
     ICurrentUser currentUser,
     IFileStorage storage,
-    IEvaluationDraftRepository evaluations, TimeProvider clock, IEvaluationSchemeService schemes) : IEvaluationAssignmentAccessService
+    IEvaluationDraftRepository evaluations,
+    TimeProvider clock,
+    IEvaluationSchemeService schemes,
+    IOfficePreviewService officePreview) : IEvaluationAssignmentAccessService
 {
     private sealed record InternalEvidenceItem(EvaluationAssignmentEvidenceItemDto Dto, string? StorageKey);
 
@@ -331,7 +336,8 @@ internal sealed class EvaluationAssignmentAccessService(
         return new EvaluationAssignmentEvidenceDto(row.Id, row.ProjectId, row.Scope, row.MajorId, row.StudentId, final?.Id, final?.SubmittedAt, dtos.Count, true, dtos, row.Stage, row.ColdPackageId);
     }, ct);
 
-    public Task<FileDownload> DownloadEvidenceFileAsync(long assignmentId, long fileId, CancellationToken ct = default) => evaluations.InTransactionAsync(async () =>
+    private async Task<(string StorageKey, string ContentType, string FileName, long? FileSizeBytes, string? ScanStatus)> ResolveAuthorizedEvidenceFileAsync(
+        long assignmentId, long fileId, CancellationToken ct)
     {
         var (row, _) = await Load(assignmentId, ct);
         if (row.Scope is not ("COMMON" or "MAJOR_SPECIFIC" or "INDIVIDUAL")
@@ -363,16 +369,53 @@ internal sealed class EvaluationAssignmentAccessService(
             throw new ConflictException("The locked file has no verifiable storage reference.");
         }
 
+        var scanStatus = await db.Files.AsNoTracking()
+            .Where(f => f.Id == fileId)
+            .Select(f => f.ScanStatus)
+            .SingleOrDefaultAsync(ct);
+
+        return (
+            storageKey,
+            scopedMatch.Dto.ContentType ?? "application/octet-stream",
+            scopedMatch.Dto.FileName ?? $"evidence_{fileId}",
+            scopedMatch.Dto.FileSizeBytes,
+            scanStatus);
+    }
+
+    public Task<FileDownload> DownloadEvidenceFileAsync(long assignmentId, long fileId, CancellationToken ct = default) => evaluations.InTransactionAsync(async () =>
+    {
+        var (storageKey, contentType, fileName, fileSizeBytes, scanStatus) = await ResolveAuthorizedEvidenceFileAsync(assignmentId, fileId, ct);
+        if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+            throw new ConflictException("File is quarantined or not ready for download.", WorkflowErrorCodes.FileQuarantined);
+
         try
         {
             var stream = await storage.OpenReadAsync(storageKey, ct);
-            return new FileDownload(stream, scopedMatch.Dto.ContentType ?? "application/octet-stream", scopedMatch.Dto.FileName ?? $"evidence_{fileId}");
+            return new FileDownload(stream, contentType, fileName, fileSizeBytes);
         }
         catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             throw new NotFoundException("File content", fileId);
         }
     }, ct);
+
+    public async Task<OfficePreviewDto> SafePreviewEvidenceFileAsync(long assignmentId, long fileId, CancellationToken ct = default)
+    {
+        var (storageKey, _, fileName, fileSizeBytes, scanStatus) = await evaluations.InTransactionAsync(
+            () => ResolveAuthorizedEvidenceFileAsync(assignmentId, fileId, ct), ct);
+        if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+            throw new ConflictException("Quarantined or unready files cannot be previewed.", WorkflowErrorCodes.FileQuarantined);
+
+        try
+        {
+            await using var stream = await storage.OpenReadAsync(storageKey, ct);
+            return officePreview.Preview(fileName, stream, fileSizeBytes is > 0 ? fileSizeBytes : null);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new NotFoundException("File content", fileId);
+        }
+    }
 
     public async Task<ProjectScoringWorkbenchDto> GetWorkbenchAsync(long projectId, CancellationToken ct = default)
     {

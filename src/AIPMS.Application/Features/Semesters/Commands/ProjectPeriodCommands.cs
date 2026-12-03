@@ -565,6 +565,8 @@ public sealed class SetProjectPeriodStatusCommandHandler(
             {
                 await blueprintService.EnsureSemesterBlueprintReadyForRegistrationAsync(
                     existing.AcademicSemesterId,
+                    existing.Id,
+                    existing.AllowedProjectModes,
                     cancellationToken);
             }
         }

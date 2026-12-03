@@ -81,12 +81,62 @@ internal sealed partial class ProjectHubService
     public async Task<EvidenceRubricLinkDto> LinkEvidenceToRubricAsync(long projectId, LinkEvidenceToRubricRequest input, CancellationToken ct)
     {
         var ctx = await LoadAccessAsync(projectId, ct);
-        RequireGateReviewOrProjectAccess(ctx, ctx.IsGateReviewer);
+        if (!ctx.IsScopedStaff && !ctx.IsPrimarySupervisor && !ctx.IsMentor && !ctx.IsGateReviewer)
+            throw new ForbiddenException(
+                "Only scoped Department Staff, Supervisors, Mentors, or active Gate Reviewers can link evidence to rubric criteria.",
+                WorkflowErrorCodes.ScopeAccessDenied);
         RequireActiveProject(ctx);
         if (!await db.Set<GateEvidence>().AsNoTracking().AnyAsync(e => e.Id == input.EvidenceId && e.ProjectId == projectId, ct))
             throw new NotFoundException("GateEvidence", input.EvidenceId);
-        if (!await db.RubricCriteria.AsNoTracking().AnyAsync(c => c.Id == input.RubricCriterionId, ct))
-            throw new NotFoundException("RubricCriterion", input.RubricCriterionId);
+
+        var projectOrgId = await (from t in db.Teams.AsNoTracking()
+                                  join sem in db.AcademicSemesters.AsNoTracking() on t.AcademicSemesterId equals sem.Id
+                                  where t.Id == ctx.Project.TeamId
+                                  select (long?)sem.OrganizationId)
+            .SingleOrDefaultAsync(ct);
+
+        var criterionInfo = await (from c in db.RubricCriteria.AsNoTracking()
+                                   join r in db.Rubrics.AsNoTracking() on c.RubricId equals r.Id
+                                   where c.Id == input.RubricCriterionId
+                                   select new
+                                   {
+                                       c.Id,
+                                       c.RubricId,
+                                       r.DepartmentId,
+                                       r.AcademicSemesterId
+                                   })
+            .SingleOrDefaultAsync(ct);
+
+        long? rubricOrgId = null;
+        var isPublishedRubric = false;
+        if (criterionInfo is not null)
+        {
+            isPublishedRubric = await db.Set<RubricVersion>().AsNoTracking()
+                .AnyAsync(v => v.RubricId == criterionInfo.RubricId && v.Status == "PUBLISHED", ct);
+
+            if (criterionInfo.DepartmentId.HasValue)
+            {
+                rubricOrgId = await db.Departments.AsNoTracking()
+                    .Where(d => d.Id == criterionInfo.DepartmentId.Value)
+                    .Select(d => (long?)d.OrganizationId)
+                    .SingleOrDefaultAsync(ct);
+            }
+
+            if (!rubricOrgId.HasValue && criterionInfo.AcademicSemesterId.HasValue)
+            {
+                rubricOrgId = await db.AcademicSemesters.AsNoTracking()
+                    .Where(s => s.Id == criterionInfo.AcademicSemesterId.Value)
+                    .Select(s => (long?)s.OrganizationId)
+                    .SingleOrDefaultAsync(ct);
+            }
+        }
+
+        if (criterionInfo is null || !isPublishedRubric || !projectOrgId.HasValue || rubricOrgId != projectOrgId.Value)
+        {
+            throw new DomainException(
+                "Rubric criterion must exist, belong to a PUBLISHED rubric, and match the project's organization.",
+                "INVALID_RUBRIC_CRITERION");
+        }
 
         var existing = await db.Set<EvidenceRubricCriterionLink>().AsNoTracking()
             .SingleOrDefaultAsync(l => l.EvidenceId == input.EvidenceId && l.RubricCriterionId == input.RubricCriterionId, ct);

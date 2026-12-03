@@ -13,26 +13,60 @@ namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed class OfficePreviewService : IOfficePreviewService
 {
-    internal const int MaxBytes = 5 * 1024 * 1024;
+    internal const int MaxOfficeBytes = 5 * 1024 * 1024;
+    internal const int MaxZipBytes = 20 * 1024 * 1024;
+    internal const int MaxBytes = MaxOfficeBytes;
     private const long MaxExpandedBytes = 25L * 1024 * 1024;
 
     private static ValidationException Invalid(string reason) => new(new Dictionary<string, string[]> { ["file"] = [reason] });
 
     public OfficePreviewDto Preview(string fileName, byte[] bytes)
     {
-        if (bytes.Length is 0 or > MaxBytes) throw Invalid("Office preview accepts files up to 5 MiB; download larger originals.");
-        var extension = Path.GetExtension(fileName).ToLowerInvariant();
+        ArgumentNullException.ThrowIfNull(bytes);
+        using var stream = new MemoryStream(bytes, writable: false);
+        return Preview(fileName, stream, bytes.Length);
+    }
+
+    public OfficePreviewDto Preview(string fileName, Stream stream, long? knownLength = null)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        var extension = Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant();
         if (extension is not (".docx" or ".xlsx" or ".pptx" or ".zip"))
             throw Invalid("Only DOCX, XLSX, PPTX, and ZIP can be previewed here.");
+
+        var isZip = extension == ".zip";
+        var maxAllowed = isZip ? MaxZipBytes : MaxOfficeBytes;
+        var sizeError = isZip
+            ? "ZIP preview accepts archives up to 20 MiB; download larger originals."
+            : "Office preview accepts files up to 5 MiB; download larger originals.";
+
+        // Check declared / stream length BEFORE reading a single byte.
+        if (knownLength.HasValue && (knownLength.Value <= 0 || knownLength.Value > maxAllowed))
+            throw Invalid(sizeError);
+        if (stream.CanSeek && (stream.Length <= 0 || stream.Length > maxAllowed))
+            throw Invalid(sizeError);
+
         try
         {
-            using var archive = new ZipArchive(new MemoryStream(bytes, false), ZipArchiveMode.Read);
-            if (extension == ".zip")
-                return ZipTree(archive);
-            if (archive.Entries.Count is < 2 or > 1000 || archive.GetEntry("[Content_Types].xml") is null)
+            if (isZip)
+            {
+                if (stream.CanSeek)
+                {
+                    using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+                    return ZipTree(archive);
+                }
+
+                using var boundedZip = ReadBounded(stream, MaxZipBytes, sizeError);
+                using var bufferedArchive = new ZipArchive(boundedZip, ZipArchiveMode.Read, leaveOpen: false);
+                return ZipTree(bufferedArchive);
+            }
+
+            using var boundedOffice = ReadBounded(stream, MaxOfficeBytes, sizeError);
+            using var officeArchive = new ZipArchive(boundedOffice, ZipArchiveMode.Read, leaveOpen: false);
+            if (officeArchive.Entries.Count is < 2 or > 1000 || officeArchive.GetEntry("[Content_Types].xml") is null)
                 throw Invalid("The Office package is invalid.");
             long expanded = 0;
-            foreach (var entry in archive.Entries)
+            foreach (var entry in officeArchive.Entries)
             {
                 expanded += entry.Length;
                 if (expanded > MaxExpandedBytes || entry.FullName.Contains("vbaProject", StringComparison.OrdinalIgnoreCase)
@@ -41,14 +75,44 @@ internal sealed class OfficePreviewService : IOfficePreviewService
             }
             return extension switch
             {
-                ".docx" => Word(archive),
-                ".pptx" => Slides(archive),
-                _ => Workbook(archive)
+                ".docx" => Word(officeArchive),
+                ".pptx" => Slides(officeArchive),
+                _ => Workbook(officeArchive)
             };
         }
         catch (InvalidDataException) { throw Invalid("The Office package is damaged."); }
         catch (XmlException) { throw Invalid("The Office document XML is invalid."); }
         catch (ArgumentException) { throw Invalid("The Office document structure is invalid."); }
+    }
+
+    private static MemoryStream ReadBounded(Stream stream, int maxBytes, string sizeError)
+    {
+        var buffer = new byte[Math.Min(81920, maxBytes + 1)];
+        var ms = new MemoryStream();
+        try
+        {
+            long total = 0;
+            while (true)
+            {
+                var remaining = (maxBytes + 1L) - total;
+                var toRead = (int)Math.Min(buffer.Length, remaining);
+                var read = stream.Read(buffer, 0, toRead);
+                if (read <= 0) break;
+                total += read;
+                if (total > maxBytes)
+                    throw Invalid(sizeError);
+                ms.Write(buffer, 0, read);
+            }
+            if (total == 0)
+                throw Invalid(sizeError);
+            ms.Position = 0;
+            return ms;
+        }
+        catch
+        {
+            ms.Dispose();
+            throw;
+        }
     }
 
     private static OfficePreviewDto Slides(ZipArchive archive)

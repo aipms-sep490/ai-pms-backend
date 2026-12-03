@@ -25,9 +25,81 @@ internal sealed class ProjectLabelService(
     IProjectAccessService projectAccess) : IProjectLabelService
 {
     private const int MaxLabelsPerProject = 30;
-    private const int MaxLabelsPerTask = 10;
+    internal const int MaxLabelsPerTask = 10;
     private static readonly Regex SlugRegex = new("^[a-z0-9][a-z0-9-]{0,31}$", RegexOptions.Compiled);
     private static readonly Regex HexRegex = new("^#[0-9A-Fa-f]{6}$", RegexOptions.Compiled);
+
+    internal static List<string> ValidateAndNormalizeTaskLabels(IEnumerable<string> labels)
+    {
+        var distinct = labels
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Select(l => l.Trim().ToLowerInvariant())
+            .Distinct()
+            .ToList();
+        if (distinct.Count > MaxLabelsPerTask)
+            throw new DomainException($"A task can have at most {MaxLabelsPerTask} labels.", "MAX_TASK_LABELS_EXCEEDED");
+        if (distinct.Any(l => !SlugRegex.IsMatch(l)))
+            throw new DomainException("Invalid label slug format.", "INVALID_LABEL_SLUG");
+        return distinct;
+    }
+
+    internal static async Task ValidateCategoryForTargetMajorAsync(
+        AipmsDbContext db,
+        long projectId,
+        long taskId,
+        string taskCategory,
+        long? explicitPrimaryMajorId,
+        CancellationToken ct)
+    {
+        var discipline = TaskTaxonomyCatalog.ResolveCategoryDiscipline(taskCategory);
+        if (discipline == "UNKNOWN")
+            throw new DomainException($"Unknown task category '{taskCategory}'.", WorkflowErrorCodes.InvalidCategoryForMajor);
+
+        if (discipline is not ("IT" or "MKT"))
+            return;
+
+        var targetMajorId = explicitPrimaryMajorId
+            ?? await db.TaskDisciplines.AsNoTracking()
+                .Where(d => d.TaskId == taskId && d.Role == "PRIMARY")
+                .Select(d => (long?)d.MajorId)
+                .FirstOrDefaultAsync(ct);
+
+        if (targetMajorId.HasValue)
+        {
+            var major = await db.Majors.AsNoTracking()
+                .SingleOrDefaultAsync(m => m.Id == targetMajorId.Value, ct);
+            if (major is not null)
+            {
+                var isMktMajor = DisciplineScopeResolver.MatchesDiscipline("MKT", major.Code, major.Name);
+                var isItMajor = DisciplineScopeResolver.MatchesDiscipline("IT", major.Code, major.Name);
+                if ((discipline == "MKT" && isItMajor) || (discipline == "IT" && isMktMajor))
+                {
+                    throw new DomainException(
+                        $"Task category '{taskCategory}' ({discipline}) does not match target major '{major.Code}'.",
+                        WorkflowErrorCodes.InvalidCategoryForMajor);
+                }
+            }
+            return;
+        }
+
+        var projectMajors = await db.ProjectMajors.AsNoTracking()
+            .Where(pm => pm.ProjectId == projectId)
+            .Join(db.Majors.AsNoTracking(), pm => pm.MajorId, m => m.Id, (pm, m) => new { m.Code, m.Name })
+            .ToListAsync(ct);
+        if (projectMajors.Count == 0)
+            return;
+
+        var majorInfos = projectMajors.Select(m => ((string?)m.Code, (string?)m.Name)).ToList();
+        var hasMatchingDiscipline = DisciplineScopeResolver.MatchesAnyDiscipline(discipline, majorInfos);
+        var oppositeDiscipline = discipline == "IT" ? "MKT" : "IT";
+        var hasOppositeDiscipline = DisciplineScopeResolver.MatchesAnyDiscipline(oppositeDiscipline, majorInfos);
+        if (!hasMatchingDiscipline && hasOppositeDiscipline)
+        {
+            throw new DomainException(
+                $"Task category '{taskCategory}' ({discipline}) does not match project major(s) '{string.Join(", ", projectMajors.Select(m => m.Code))}'.",
+                WorkflowErrorCodes.InvalidCategoryForMajor);
+        }
+    }
 
     private static readonly (string Slug, string Name, string Hex, string Desc, bool ItMktOnly)[] DefaultLabels =
     [
@@ -255,30 +327,7 @@ internal sealed class ProjectLabelService(
         // Validate TaskCategory against primaryMajorId (9 IT / 8 MKT / 5 Integration)
         if (!string.IsNullOrWhiteSpace(request.TaskCategory))
         {
-            var discipline = TaskTaxonomyCatalog.ResolveCategoryDiscipline(request.TaskCategory);
-            if (discipline == "UNKNOWN")
-                throw new DomainException($"Unknown task category '{request.TaskCategory}'.", WorkflowErrorCodes.InvalidCategoryForMajor);
-
-            var targetMajorId = request.PrimaryMajorId
-                ?? await db.TaskDisciplines.AsNoTracking().Where(d => d.TaskId == taskId && d.Role == "PRIMARY").Select(d => (long?)d.MajorId).FirstOrDefaultAsync(ct)
-                ?? await db.ProjectMajors.AsNoTracking().Where(pm => pm.ProjectId == projectId).Select(pm => (long?)pm.MajorId).FirstOrDefaultAsync(ct);
-
-            if (targetMajorId.HasValue && discipline is "IT" or "MKT")
-            {
-                var major = await db.Majors.AsNoTracking().SingleOrDefaultAsync(m => m.Id == targetMajorId.Value, ct);
-                if (major is not null)
-                {
-                    var text = $"{major.Code} {major.Name}".ToUpperInvariant();
-                    var isMktMajor = text.Contains("MKT") || text.Contains("MARKETING");
-                    var isItMajor = !isMktMajor && (text.Contains("IT") || text.Contains("SE") || text.Contains("SOFTWARE") || text.Contains("COMPUTER") || text.Contains("TECH"));
-                    if ((discipline == "MKT" && isItMajor) || (discipline == "IT" && isMktMajor))
-                    {
-                        throw new DomainException(
-                            $"Task category '{request.TaskCategory}' ({discipline}) does not match target major '{major.Code}'.",
-                            WorkflowErrorCodes.InvalidCategoryForMajor);
-                    }
-                }
-            }
+            await ValidateCategoryForTargetMajorAsync(db, projectId, taskId, request.TaskCategory, request.PrimaryMajorId, ct);
             task.TaskCategory = request.TaskCategory.Trim();
         }
 
@@ -302,11 +351,7 @@ internal sealed class ProjectLabelService(
 
         if (request.Labels is not null)
         {
-            var distinct = request.Labels.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim().ToLowerInvariant()).Distinct().ToList();
-            if (distinct.Count > MaxLabelsPerTask)
-                throw new DomainException($"A task can have at most {MaxLabelsPerTask} labels.", "MAX_TASK_LABELS_EXCEEDED");
-            if (distinct.Any(l => !SlugRegex.IsMatch(l)))
-                throw new DomainException("Invalid label slug format.", "INVALID_LABEL_SLUG");
+            var distinct = ValidateAndNormalizeTaskLabels(request.Labels);
 
             var toRemove = task.BoardLabels.Where(b => !distinct.Contains(b.Label)).ToList();
             db.RemoveRange(toRemove);

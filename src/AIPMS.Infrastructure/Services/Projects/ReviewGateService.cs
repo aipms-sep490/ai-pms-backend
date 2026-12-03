@@ -220,13 +220,14 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await ValidateTemplateScope(user, row.Mode, row.Major, row.ProjectPeriodId, ct);
     }
 
-    private async Task RequireTemplateAuthority(SaveReviewGateTemplateRequest input, CancellationToken ct) =>
-        await RequireTemplateAuthority(input.Mode, input.Major, input.ProjectPeriodId, ct);
+    private Task<UserModel> RequireTemplateAuthority(SaveReviewGateTemplateRequest input, CancellationToken ct) =>
+        RequireTemplateAuthority(input.Mode, input.Major, input.ProjectPeriodId, ct);
 
-    private async Task RequireTemplateAuthority(string mode, string? major, long? projectPeriodId, CancellationToken ct)
+    private async Task<UserModel> RequireTemplateAuthority(string mode, string? major, long? projectPeriodId, CancellationToken ct)
     {
         var user = await RequireTemplateStaffUser(ct);
         await ValidateTemplateScope(user, mode, major, projectPeriodId, ct);
+        return user;
     }
 
     private async Task ValidateTemplateScope(UserModel user, string mode, string? major, long? projectPeriodId, CancellationToken ct)
@@ -341,7 +342,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
     public Task<ReviewGateTemplateDto> SaveTemplate(SaveReviewGateTemplateRequest input, long? id, CancellationToken ct) =>
         transactions.InTransactionAsync(async token =>
         {
-            await RequireTemplateAuthority(input, token);
+            var staffUser = await RequireTemplateAuthority(input, token);
             if (string.IsNullOrWhiteSpace(input.Code) || string.IsNullOrWhiteSpace(input.Name) || input.Gates is null || input.Gates.Count == 0)
                 throw new ValidationException(new Dictionary<string, string[]> { ["template"] = ["Code, name and at least one gate are required."] });
             if (input.Mode is not ("SINGLE_MAJOR" or "INTERDISCIPLINARY")) throw new ValidationException(new Dictionary<string, string[]> { ["mode"] = ["Unsupported project mode."] });
@@ -362,6 +363,43 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     || normalizedScope == "INDIVIDUAL" && ((requirement.MajorId is > 0 && requirement.TargetStudentId is > 0) || isEachStudent);
                 if (normalizedScope is not ("COMMON" or "INTEGRATION" or "MAJOR_SPECIFIC" or "INDIVIDUAL") || !validTarget)
                     throw new ValidationException(new Dictionary<string, string[]> { ["requirements"] = ["Each requirement must have a valid COMMON, INTEGRATION, MAJOR_SPECIFIC, or INDIVIDUAL (or EACH_STUDENT) target."] });
+            }
+
+            // CL-05: Validate every non-null TemplateDocumentId exists, is PUBLISHED, and belongs to the actor's Organization.
+            var requestedTemplateDocIds = input.Gates
+                .SelectMany(g => g.Requirements ?? [])
+                .Where(r => r.TemplateDocumentId.HasValue)
+                .Select(r => r.TemplateDocumentId!.Value)
+                .Distinct()
+                .ToArray();
+            if (requestedTemplateDocIds.Length > 0)
+            {
+                if (requestedTemplateDocIds.Any(docId => docId <= 0))
+                    throw new DomainException(
+                        "Template document reference must point to an active PUBLISHED document in your organization.",
+                        "INVALID_TEMPLATE_DOCUMENT");
+
+                var actorOrgId = staffUser.Department?.OrganizationId
+                    ?? await db.Departments.AsNoTracking()
+                        .Where(d => d.Id == staffUser.DepartmentId!.Value)
+                        .Select(d => (long?)d.OrganizationId)
+                        .SingleOrDefaultAsync(token);
+
+                var validTemplateDocIds = actorOrgId.HasValue
+                    ? (await (from doc in db.Set<DepartmentDocumentTemplate>().AsNoTracking()
+                              join major in db.Majors.AsNoTracking() on doc.MajorId equals major.Id
+                              join dept in db.Departments.AsNoTracking() on major.DepartmentId equals dept.Id
+                              where requestedTemplateDocIds.Contains(doc.Id)
+                                  && doc.Status == "PUBLISHED"
+                                  && dept.OrganizationId == actorOrgId.Value
+                              select doc.Id)
+                        .ToListAsync(token)).ToHashSet()
+                    : new HashSet<long>();
+
+                if (requestedTemplateDocIds.Any(docId => !validTemplateDocIds.Contains(docId)))
+                    throw new DomainException(
+                        "One or more referenced template documents do not exist, are not PUBLISHED, or belong to another organization.",
+                        "INVALID_TEMPLATE_DOCUMENT");
             }
             ReviewGateTemplate row;
             if (id.HasValue)
@@ -760,12 +798,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             throw new ConflictException(cached.ErrorReason ?? "Preview conversion failed for this file.", "PREVIEW_FAILED");
 
         await using var stream = await storage.OpenReadAsync(evidence.StorageKey, ct);
-        using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms, ct);
-        var bytes = ms.ToArray();
         try
         {
-            var result = officePreview.Preview(evidence.ArtifactName, bytes);
+            var knownLength = evidence.SizeBytes > 0 ? (long?)evidence.SizeBytes : null;
+            var result = officePreview.Preview(evidence.ArtifactName, stream, knownLength);
             var derivType = result.Kind switch
             {
                 "PPTX_SLIDES" => "PPTX_SLIDES",

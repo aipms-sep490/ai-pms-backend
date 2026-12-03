@@ -77,14 +77,14 @@ internal sealed class ProjectHealthPulseCalculator(AipmsDbContext db) : IProject
             .ToArrayAsync(ct);
 
         var taskIds = tasks.Select(t => t.Id).ToArray();
-        var primaryMajorByTask = taskIds.Length == 0
-            ? new Dictionary<long, string>()
+        Dictionary<long, (string? Code, string? Name)> primaryMajorByTask = taskIds.Length == 0
+            ? new Dictionary<long, (string? Code, string? Name)>()
             : (await db.Set<M.TaskDiscipline>().AsNoTracking()
                 .Where(td => taskIds.Contains(td.TaskId) && td.Role == "PRIMARY")
-                .Join(db.Majors.AsNoTracking(), td => td.MajorId, m => m.Id, (td, m) => new { td.TaskId, MajorCode = m.Code })
+                .Join(db.Majors.AsNoTracking(), td => td.MajorId, m => m.Id, (td, m) => new { td.TaskId, MajorCode = m.Code, MajorName = m.Name })
                 .ToArrayAsync(ct))
                 .GroupBy(x => x.TaskId)
-                .ToDictionary(g => g.Key, g => g.First().MajorCode ?? string.Empty);
+                .ToDictionary(g => g.Key, g => (Code: (string?)g.First().MajorCode, Name: (string?)g.First().MajorName));
 
         var reportCutoff = nowUtc.AddDays(-14);
         var reports = await db.ProgressReports.AsNoTracking()
@@ -138,12 +138,13 @@ internal sealed class ProjectHealthPulseCalculator(AipmsDbContext db) : IProject
                             disc = "IT";
                         else if (t.TaskCategory != null && t.TaskCategory.StartsWith("MKT_", StringComparison.OrdinalIgnoreCase))
                             disc = "MKT";
-                        else if (primaryMajorByTask.TryGetValue(t.Id, out var code) && !string.IsNullOrWhiteSpace(code))
+                        else if (primaryMajorByTask.TryGetValue(t.Id, out var majorInfo)
+                            && (!string.IsNullOrWhiteSpace(majorInfo.Code) || !string.IsNullOrWhiteSpace(majorInfo.Name)))
                         {
-                            var upper = code.Trim().ToUpperInvariant();
-                            disc = upper.Contains("MKT") || upper.Contains("MARKETING") || upper.Contains("MGT") || upper.Contains("BUS")
-                                ? "MKT"
-                                : "IT";
+                            if (DisciplineScopeResolver.MatchesDiscipline("MKT", majorInfo.Code, majorInfo.Name))
+                                disc = "MKT";
+                            else if (DisciplineScopeResolver.MatchesDiscipline("IT", majorInfo.Code, majorInfo.Name))
+                                disc = "IT";
                         }
                     }
                     if (disc == "IT") itCount++;

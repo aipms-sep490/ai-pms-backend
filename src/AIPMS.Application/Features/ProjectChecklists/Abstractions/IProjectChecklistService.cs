@@ -8,6 +8,8 @@ public interface IProjectChecklistService
 {
     Task<IReadOnlyList<MasterChecklistTemplateDto>> ListTemplatesAsync(long? semesterId, string? trackCode, CancellationToken ct = default);
     Task<MasterChecklistTemplateDto> CreateTemplateAsync(CreateMasterChecklistTemplateRequest request, CancellationToken ct = default);
+    Task<MasterChecklistTemplateDto> UpdateTemplateAsync(long templateId, UpdateMasterChecklistTemplateRequest request, CancellationToken ct = default);
+    Task DeleteTemplateAsync(long templateId, CancellationToken ct = default);
     Task<MasterChecklistTemplateDto> PublishTemplateAsync(long templateId, CancellationToken ct = default);
 
     Task<ProjectGateChecklistDto> CreateProjectChecklistFromTemplateAsync(long projectId, string gateCode, long templateId, CancellationToken ct = default);

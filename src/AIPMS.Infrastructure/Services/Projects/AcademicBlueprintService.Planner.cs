@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using AIPMS.Application.Abstractions.Auditing;
@@ -50,9 +51,11 @@ internal sealed partial class AcademicBlueprintService
                         .Where(pm => pm.ProjectId == projectId)
                         .Select(pm => new { pm.Major.Code, pm.Major.Name, DeptCode = pm.Major.Department.Code, DeptName = pm.Major.Department.Name })
                         .FirstOrDefaultAsync(ct);
-                    var text = majorMeta is null ? "" : $"{majorMeta.Code} {majorMeta.Name} {majorMeta.DeptCode} {majorMeta.DeptName}".ToUpperInvariant();
-                    trackCode = (text.Contains("MKT") || text.Contains("MARKETING") || text.Contains("BRAND")
-                        || text.Contains("DIGITAL MEDIA") || text.Contains("COMMUNICATION"))
+                    var isMkt = majorMeta is not null
+                        && (DisciplineScopeResolver.MatchesDiscipline("MKT", majorMeta.Code, majorMeta.Name)
+                            || (!DisciplineScopeResolver.MatchesDiscipline("IT", majorMeta.Code, majorMeta.Name)
+                                && DisciplineScopeResolver.MatchesDiscipline("MKT", majorMeta.DeptCode, majorMeta.DeptName)));
+                    trackCode = isMkt
                         ? AcademicTrackCodes.MktOnly
                         : AcademicTrackCodes.ItOnly;
                 }
@@ -96,6 +99,20 @@ internal sealed partial class AcademicBlueprintService
         return executionPeriodId.HasValue
             ? workingDays.AddWorkingDays(dto, days, executionPeriodId.Value).UtcDateTime
             : fromUtc.AddDays(days);
+    }
+
+    internal static bool MatchesGateChecklistTemplateCode(string? templateCode, string gateCode)
+    {
+        if (string.IsNullOrWhiteSpace(templateCode) || string.IsNullOrWhiteSpace(gateCode))
+            return false;
+        var normalizedTemplate = templateCode.Trim().ToUpperInvariant();
+        var normalizedGate = gateCode.Trim().ToUpperInvariant();
+        if (string.Equals(normalizedTemplate, normalizedGate, StringComparison.Ordinal))
+            return true;
+        return Regex.IsMatch(
+            normalizedTemplate,
+            $@"(?<![A-Z0-9]){Regex.Escape(normalizedGate)}(?![A-Z0-9])",
+            RegexOptions.CultureInvariant);
     }
 
     private static string TruncateReqCode(string code) => code.Length <= 50 ? code : code[..50];
@@ -390,6 +407,8 @@ internal sealed partial class AcademicBlueprintService
                 .SingleOrDefaultAsync(s => s.ProjectId == projectId, ct);
             if (existingSnap is not null)
             {
+                if (projectLabels is not null)
+                    await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, ct);
                 if (tx is not null) await tx.CommitAsync(ct);
                 return new ProjectBlueprintSnapshotDto(existingSnap.Id, existingSnap.ProjectId, existingSnap.BlueprintId,
                     existingSnap.BlueprintVersion, existingSnap.AppliedBy, existingSnap.AppliedAt, 0, 0, 0, 0, true);
@@ -411,6 +430,8 @@ internal sealed partial class AcademicBlueprintService
             }
             catch (ConflictException ex) when (blueprintId is null && ex.Code == WorkflowErrorCodes.BlueprintNotPublished)
             {
+                if (projectLabels is not null)
+                    await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, ct);
                 if (tx is not null) await tx.CommitAsync(ct);
                 return null;
             }
@@ -734,10 +755,7 @@ internal sealed partial class AcademicBlueprintService
                         var matchedTpl = publishedChecklistTemplates.FirstOrDefault(t =>
                                 string.Equals(t.Code, code, StringComparison.OrdinalIgnoreCase))
                             ?? publishedChecklistTemplates.FirstOrDefault(t =>
-                                t.Code.StartsWith($"{code}_", StringComparison.OrdinalIgnoreCase)
-                                || t.Code.StartsWith($"{code}-", StringComparison.OrdinalIgnoreCase)
-                                || t.Code.EndsWith($"_{code}", StringComparison.OrdinalIgnoreCase)
-                                || t.Code.EndsWith($"-{code}", StringComparison.OrdinalIgnoreCase));
+                                MatchesGateChecklistTemplateCode(t.Code, code));
                         if (matchedTpl is null) continue;
 
                         List<AIPMS.Application.Features.ProjectChecklists.MasterChecklistItemDefinition> itemDefs;

@@ -14,6 +14,8 @@ using AIPMS.Application.Features.Deliverables.Models;
 using AIPMS.Application.Features.Deliverables.Services;
 using AIPMS.Application.Features.DepartmentDocuments;
 using AIPMS.Application.Features.DepartmentDocuments.Abstractions;
+using AIPMS.Application.Features.Files;
+using AIPMS.Application.Features.Files.Abstractions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
@@ -22,7 +24,8 @@ using Microsoft.Extensions.Logging;
 namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser current, IFileStorage storage,
-    IAuditTrail audit, TimeProvider clock, IFileSecurityScanner scanner, ILogger<DepartmentDocumentService> logger) : IDepartmentDocumentService
+    IAuditTrail audit, TimeProvider clock, IFileSecurityScanner scanner, ILogger<DepartmentDocumentService> logger,
+    IOfficePreviewService? officePreview = null) : IDepartmentDocumentService
 {
     private long Actor => current.IsAuthenticated && current.UserId is long id ? id : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
@@ -91,6 +94,26 @@ internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser 
             .AnyAsync(a => a.ReviewerId == Actor && a.Status != "REVOKED"
                 && a.GateInstance.Requirements.Any(req => req.TemplateDocumentId == row.Id), ct);
         if (isAssignedGateReviewerForDoc) return true;
+
+        // CL-05: Active Team Members and active Supervisors/Mentors on ANY project whose gate requirement references
+        // this PUBLISHED template document may download it (even across majors/periods within the same organization).
+        var linkedProjectIds = await db.ProjectGateRequirements.AsNoTracking()
+            .Where(req => req.TemplateDocumentId == row.Id)
+            .Select(req => req.GateInstance.ProjectId)
+            .Distinct()
+            .ToArrayAsync(ct);
+        if (linkedProjectIds.Length > 0)
+        {
+            var isProjectTeamMemberForDoc = await db.TeamMembers.AsNoTracking()
+                .AnyAsync(m => m.UserId == Actor && m.LeftAt == null
+                    && m.Team.Project != null && linkedProjectIds.Contains(m.Team.Project.Id), ct);
+            if (isProjectTeamMemberForDoc) return true;
+
+            var isProjectSupervisorForDoc = await db.SupervisorAssignments.AsNoTracking()
+                .AnyAsync(a => a.EndedAt == null && a.SupervisorProfile.UserId == Actor
+                    && linkedProjectIds.Contains(a.ProjectId), ct);
+            if (isProjectSupervisorForDoc) return true;
+        }
         if (row.ProjectPeriodId is null && user.MajorId == row.MajorId) return true;
         var semesterIds = await ActorProjectSemesterIds(row.MajorId, ct);
         if (semesterIds.Length == 0)
@@ -211,6 +234,23 @@ internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser 
         var row = await db.Set<DepartmentDocumentTemplate>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new NotFoundException("DepartmentDocumentTemplate", id);
         if (!await CanRead(row, ct)) throw new ForbiddenException();
-        return new(await storage.OpenReadAsync(row.StorageKey, ct), row.ContentType, row.FileName);
+        return new(await storage.OpenReadAsync(row.StorageKey, ct), row.ContentType, row.FileName, row.SizeBytes);
+    }
+
+    public async Task<OfficePreviewDto> SafePreview(long id, CancellationToken ct)
+    {
+        var row = await db.Set<DepartmentDocumentTemplate>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct)
+            ?? throw new NotFoundException("DepartmentDocumentTemplate", id);
+        if (!await CanRead(row, ct)) throw new ForbiddenException();
+        try
+        {
+            await using var stream = await storage.OpenReadAsync(row.StorageKey, ct);
+            var previewService = officePreview ?? new OfficePreviewService();
+            return previewService.Preview(row.FileName, stream, row.SizeBytes > 0 ? row.SizeBytes : null);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new NotFoundException("DepartmentDocumentTemplateContent", id);
+        }
     }
 }

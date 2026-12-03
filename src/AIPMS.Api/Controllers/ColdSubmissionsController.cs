@@ -73,6 +73,11 @@ public sealed class ColdSubmissionsController(IColdSubmissionService service) : 
         Response.Headers.CacheControl = "no-store";
         return File(file.Content, file.ContentType, file.FileName);
     }
+
+    [HttpGet("api/v1/cold-submissions/{id:long}/files/{fileId:long}/safe-preview")]
+    [ProducesResponseType<OfficePreviewDto>(200)]
+    public async Task<ActionResult<OfficePreviewDto>> SafePreview(long id, long fileId, CancellationToken ct) =>
+        Ok(await service.SafePreview(id, fileId, ct));
 }
 public sealed class ColdUploadForm
 {

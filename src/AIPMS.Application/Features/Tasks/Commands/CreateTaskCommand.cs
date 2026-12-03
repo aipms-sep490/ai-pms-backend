@@ -154,6 +154,9 @@ public sealed class CreateTaskCommandHandler(
             || !string.IsNullOrWhiteSpace(request.DisciplineSubStatus)
             || !string.IsNullOrWhiteSpace(request.HandoffFlag))
         {
+            var primaryMajorId = request.Disciplines?
+                .FirstOrDefault(d => string.Equals(d.Role, "PRIMARY", StringComparison.OrdinalIgnoreCase))?.MajorId
+                ?? request.Disciplines?.FirstOrDefault()?.MajorId;
             task = await repository.ApplyOneStepCreateExtrasAsync(
                 task.Id,
                 request.InitialStatus,
@@ -166,7 +169,8 @@ public sealed class CreateTaskCommandHandler(
                 cancellationToken,
                 request.TaskCategory,
                 request.DisciplineSubStatus,
-                request.HandoffFlag);
+                request.HandoffFlag,
+                primaryMajorId);
         }
 
         await auditTrail.RecordAsync(

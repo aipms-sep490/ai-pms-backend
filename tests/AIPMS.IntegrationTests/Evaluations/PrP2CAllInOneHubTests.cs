@@ -326,9 +326,68 @@ public sealed class PrP2CAllInOneHubTests(EvaluationDraftDatabaseFixture databas
         Assert.Contains(heatmap.SilentMemberIds, id => id == mktMemberId);
         Assert.DoesNotContain(heatmap.SilentMemberIds, id => id == s.Scope.Users.Student);
 
-        var link = await Body<EvidenceRubricLinkDto>(await leader.PostAsJsonAsync(
+        // CL-02: Student cannot link evidence to rubric -> 403 Forbidden
+        var studentLinkDenied = await leader.PostAsJsonAsync(
             $"/api/v1/projects/{s.ProjectId}/hub/evidence-rubric-links",
-            new LinkEvidenceToRubricRequest(evidenceId, rubricCriterionId)));
+            new LinkEvidenceToRubricRequest(evidenceId, rubricCriterionId));
+        Assert.Equal(HttpStatusCode.Forbidden, studentLinkDenied.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.ScopeAccessDenied, await ReadProblemCode(studentLinkDenied));
+
+        // CL-02: Invalid/nonexistent and DRAFT rubric criteria -> 422 INVALID_RUBRIC_CRITERION
+        long draftRubricCriterionId;
+        await using (var db = database.CreateContext())
+        {
+            var draftRubric = new M.Rubric
+            {
+                DepartmentId = s.Scope.Users.DepartmentId,
+                AcademicSemesterId = s.Scope.SemesterId,
+                Code = "DRAFT_RUB_" + Guid.NewGuid().ToString("N")[..6],
+                Name = "Draft Rubric",
+                IsActive = true,
+                CreatedBy = s.Scope.Users.Staff,
+                RubricCriteria =
+                [
+                    new M.RubricCriterion
+                    {
+                        Criterion = new() { Code = "DRAFT_CRIT_" + Guid.NewGuid().ToString("N")[..6], Name = "Draft Criterion", IsActive = true },
+                        WeightPercent = 100,
+                        MaxScore = 10,
+                        SortOrder = 0,
+                        IsRequired = true
+                    }
+                ]
+            };
+            db.Rubrics.Add(draftRubric);
+            await db.SaveChangesAsync();
+            db.Set<RubricVersion>().Add(new RubricVersion
+            {
+                RubricId = draftRubric.Id,
+                RootRubricId = draftRubric.Id,
+                VersionNumber = 1,
+                Status = "DRAFT",
+                ConcurrencyToken = Guid.NewGuid()
+            });
+            await db.SaveChangesAsync();
+            draftRubricCriterionId = draftRubric.RubricCriteria.Single().Id;
+        }
+
+        var missingCritRes = await staff.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/hub/evidence-rubric-links",
+            new LinkEvidenceToRubricRequest(evidenceId, 999999999));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, missingCritRes.StatusCode);
+        Assert.Equal("INVALID_RUBRIC_CRITERION", await ReadProblemCode(missingCritRes));
+
+        var draftCritRes = await staff.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/hub/evidence-rubric-links",
+            new LinkEvidenceToRubricRequest(evidenceId, draftRubricCriterionId));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, draftCritRes.StatusCode);
+        Assert.Equal("INVALID_RUBRIC_CRITERION", await ReadProblemCode(draftCritRes));
+
+        var staffLinkResp = await staff.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/hub/evidence-rubric-links",
+            new LinkEvidenceToRubricRequest(evidenceId, rubricCriterionId));
+        Assert.Equal(HttpStatusCode.Created, staffLinkResp.StatusCode);
+        var link = await Body<EvidenceRubricLinkDto>(staffLinkResp);
         Assert.Equal(evidenceId, link.EvidenceId);
         Assert.Single(await Body<EvidenceRubricLinkDto[]>(await leader.GetAsync($"/api/v1/projects/{s.ProjectId}/hub/evidence-rubric-links")));
 

@@ -35,6 +35,11 @@ public sealed record CreateMasterChecklistTemplateRequest(
     long LeadDepartmentId,
     IReadOnlyList<MasterChecklistItemDefinition> Items);
 
+public sealed record UpdateMasterChecklistTemplateRequest(
+    string Name,
+    string ConcurrencyToken,
+    IReadOnlyList<MasterChecklistItemDefinition> Items);
+
 public sealed record ChecklistItemReviewerEvaluationDto(
     long ReviewerUserId,
     string? ReviewerName,

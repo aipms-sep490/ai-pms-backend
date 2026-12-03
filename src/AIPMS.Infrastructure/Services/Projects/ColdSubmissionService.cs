@@ -13,6 +13,8 @@ using AIPMS.Application.Features.Deliverables.Models;
 using AIPMS.Application.Features.Deliverables.Services;
 using AIPMS.Application.Features.Evaluations.Abstractions;
 using AIPMS.Application.Features.Evaluations.Models;
+using AIPMS.Application.Features.Files;
+using AIPMS.Application.Features.Files.Abstractions;
 using AIPMS.Application.Features.Projects.DTOs;
 using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
@@ -25,7 +27,8 @@ namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed partial class ColdSubmissionService(AipmsDbContext db, IEvaluationDraftRepository evaluations,
     IDeliverableRepository files, ICurrentUser current, IFileStorage storage, IAuditTrail audit,
-    TimeProvider clock, ILogger<ColdSubmissionService> logger, IFileSecurityScanner scanner) : IColdSubmissionService
+    TimeProvider clock, ILogger<ColdSubmissionService> logger, IFileSecurityScanner scanner,
+    IOfficePreviewService officePreview) : IColdSubmissionService
 {
     private long Actor => current.IsAuthenticated && current.UserId is long id ? id : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
