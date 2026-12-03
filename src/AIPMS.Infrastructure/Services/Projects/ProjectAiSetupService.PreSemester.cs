@@ -435,7 +435,7 @@ internal sealed partial class ProjectAiSetupService
         if (templateName.Length > 200) templateName = templateName[..200];
 
         await using var coldTx = db.Database.IsRelational() && db.Database.CurrentTransaction is null
-            ? await db.Database.BeginTransactionAsync(ct)
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
             : null;
         try
         {

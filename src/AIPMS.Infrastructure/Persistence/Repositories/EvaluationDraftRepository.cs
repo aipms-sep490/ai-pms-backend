@@ -38,6 +38,18 @@ internal sealed class EvaluationDraftRepository(AipmsDbContext db, TimeProvider?
 
     public async Task<T> InTransactionAsync<T>(Func<Task<T>> action, CancellationToken ct)
     {
+        if (db.Database.CurrentTransaction is not null)
+        {
+            try
+            {
+                return await action();
+            }
+            catch (Exception ex) when (Conflict(ex))
+            {
+                throw new ConflictException("The evaluation, assignment or academic configuration changed. Reload and retry.");
+            }
+        }
+
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
