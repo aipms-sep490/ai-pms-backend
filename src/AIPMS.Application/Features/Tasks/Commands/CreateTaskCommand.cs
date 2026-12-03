@@ -31,7 +31,10 @@ public sealed record CreateTaskCommand(
     int? StoryPoints = null,
     IReadOnlyList<string>? Labels = null,
     long? GateRequirementId = null,
-    IReadOnlyList<string>? InitialCriteria = null) : IRequest<TaskDto>;
+    IReadOnlyList<string>? InitialCriteria = null,
+    string? TaskCategory = null,
+    string? DisciplineSubStatus = null,
+    string? HandoffFlag = null) : IRequest<TaskDto>;
 
 public sealed class CreateTaskCommandHandler(
     ITaskRepository repository,
@@ -146,7 +149,10 @@ public sealed class CreateTaskCommandHandler(
             || request.StoryPoints.HasValue
             || request.Labels is { Count: > 0 }
             || request.GateRequirementId.HasValue
-            || request.InitialCriteria is { Count: > 0 })
+            || request.InitialCriteria is { Count: > 0 }
+            || !string.IsNullOrWhiteSpace(request.TaskCategory)
+            || !string.IsNullOrWhiteSpace(request.DisciplineSubStatus)
+            || !string.IsNullOrWhiteSpace(request.HandoffFlag))
         {
             task = await repository.ApplyOneStepCreateExtrasAsync(
                 task.Id,
@@ -157,7 +163,10 @@ public sealed class CreateTaskCommandHandler(
                 request.GateRequirementId,
                 request.InitialCriteria,
                 actorUserId,
-                cancellationToken);
+                cancellationToken,
+                request.TaskCategory,
+                request.DisciplineSubStatus,
+                request.HandoffFlag);
         }
 
         await auditTrail.RecordAsync(

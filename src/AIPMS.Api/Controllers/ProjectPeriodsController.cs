@@ -37,7 +37,7 @@ public sealed class ProjectPeriodsController(ISender sender) : ControllerBase
         CancellationToken cancellationToken) =>
         Ok(await sender.Send(new GetProjectPeriodByIdQuery(periodId), cancellationToken));
 
-    [Authorize(Policy = AuthorizationPolicies.AdminOnly)]
+    [Authorize(Policy = AuthorizationPolicies.AcademicManagement)]
     [HttpPost]
     [ProducesResponseType<ProjectPeriodDto>(StatusCodes.Status201Created)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
@@ -99,7 +99,7 @@ public sealed class ProjectPeriodsController(ISender sender) : ControllerBase
                 request.AllowedProposalSources),
             cancellationToken));
 
-    [Authorize(Policy = AuthorizationPolicies.AdminOnly)]
+    [Authorize(Policy = AuthorizationPolicies.AcademicManagement)]
     [HttpPatch("{periodId:long}/status")]
     [ProducesResponseType<ProjectPeriodDto>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]

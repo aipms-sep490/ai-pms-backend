@@ -31,6 +31,11 @@ public sealed class DefenseSchedulerV4Controller(IDefenseSchedulerV4Service serv
     public async Task<ActionResult<DefenseTechCheckDto>> RecordTechCheck(RecordDefenseTechCheckRequest input, CancellationToken ct) =>
         StatusCode(201, await service.RecordTechCheckAsync(input, ct));
 
+    [HttpGet("api/v1/defense-scheduling/v4/tech-checks")]
+    [ProducesResponseType<IReadOnlyList<DefenseTechCheckDto>>(200)]
+    public Task<IReadOnlyList<DefenseTechCheckDto>> ListTechChecks([FromQuery] long periodId, CancellationToken ct) =>
+        service.ListTechChecksAsync(periodId, ct);
+
     [HttpPost("api/v1/defense-scheduling/v4/sessions")]
     [ProducesResponseType<DefenseSessionV4Dto>(201)]
     public async Task<ActionResult<DefenseSessionV4Dto>> ScheduleSessionV4(ScheduleDefenseV4Request input, CancellationToken ct) =>

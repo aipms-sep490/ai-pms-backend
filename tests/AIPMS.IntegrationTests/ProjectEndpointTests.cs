@@ -1208,7 +1208,8 @@ public sealed class TestProjectRepository : IProjectRepository
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken, long? topicId = null)
+        CancellationToken cancellationToken, long? topicId = null,
+        string? integrationDeliverableSummary = null, string? mktAttributionLimits = null)
     {
         var id = _nextProjectId++;
         var project = new ProjectDto(
@@ -1253,7 +1254,8 @@ public sealed class TestProjectRepository : IProjectRepository
         string domain,
         IReadOnlyList<string> technologies,
         IReadOnlyList<string> keywords,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? integrationDeliverableSummary = null, string? mktAttributionLimits = null)
     {
         var existing = Projects[projectId];
         if (existing.ConcurrencyToken != concurrencyToken)

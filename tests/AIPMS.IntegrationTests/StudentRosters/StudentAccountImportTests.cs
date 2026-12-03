@@ -101,4 +101,18 @@ public sealed class StudentAccountImportTests(TeamDatabaseFixture database) : IC
         var major = await db.Majors.FindAsync(scenario.SeMajorId); major!.IsActive = false; await db.SaveChangesAsync();
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Root + "commit", request)).StatusCode);
     }
+
+    [Fact]
+    public async Task Commit_rejects_mark_profiles_verified_for_pure_admin()
+    {
+        var scenario = await database.SeedAsync(); var admin = await CurriculumImportTests.SeedAdmin(database, scenario);
+        using var app = new TeamTestFactory(database, scenario); using var client = app.CreateAuthenticatedClient(admin, roles: ["ADMIN"]);
+        var input = Row(); var preview = await Preview(client, scenario.SeMajorId, input);
+        Assert.True(preview.CanCommit);
+        var response = await client.PostAsJsonAsync(Root + "commit",
+            new StudentAccountImportCommit(scenario.SeMajorId, preview.Rows.Select(x => x.Account).ToArray(), RequireGoogleSso: true, MarkProfilesVerified: true));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("ADMIN_NOT_ACADEMIC_AUTHORITY", body);
+    }
 }

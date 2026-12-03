@@ -96,6 +96,7 @@
   "20261128_academic_blueprints_and_planner.sql",
   "20261128_document_requirements_final_lock_and_checklists.sql",
   "20261129_execution_blocker_evidence_softdelete.sql",
+  "20261129_ai_hybrid_rag_and_mlops.sql",
   "20261130_decision_supersede_and_task_taxonomy.sql",
   "20261202_optional_defense_room_scheduler_v4.sql",
   "20261203_all_in_one_hub_core.sql",
@@ -111,5 +112,7 @@
   "20261212_allow_force_lock_after_deadline_and_final_reopen.sql",
   "20261215_appeal_scope_qd04_and_withdrawn_sync.sql",
   "20261216_chat_direct_archive_readonly.sql",
-  "20261217_immutable_score_table_triggers.sql"
+  "20261217_immutable_score_table_triggers.sql",
+  "20261218_user_device_tokens.sql",
+  "20261219_project_gate_checklist_item_reviews.sql"
 ]

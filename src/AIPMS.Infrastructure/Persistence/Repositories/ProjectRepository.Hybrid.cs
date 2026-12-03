@@ -181,11 +181,13 @@ public sealed partial class ProjectRepository
             project.TrackCode = scope.TrackCode;
         if (string.IsNullOrWhiteSpace(project.MktAttributionLimits) && !string.IsNullOrWhiteSpace(scope.MktAttributionLimitsNote))
             project.MktAttributionLimits = scope.MktAttributionLimitsNote;
-        if (string.Equals(scope.TrackCode, AcademicTrackCodes.MktOnly, StringComparison.OrdinalIgnoreCase)
+        // BUG-12 (POL-04): Enforce Marketing attribution limits declaration for BOTH MKT_ONLY and IT_MKT tracks.
+        if ((string.Equals(scope.TrackCode, AcademicTrackCodes.MktOnly, StringComparison.OrdinalIgnoreCase)
+             || string.Equals(scope.TrackCode, AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase))
             && string.IsNullOrWhiteSpace(project.MktAttributionLimits))
         {
             throw new AIPMS.Domain.Exceptions.DomainException(
-                "Đề tài chuyên ngành Marketing bắt buộc khai báo giải trình giới hạn quy kết và phạm vi đo lường trước khi gửi duyệt.",
+                "Đề tài có chuyên ngành Marketing (MKT_ONLY hoặc IT_MKT) bắt buộc khai báo giải trình giới hạn quy kết và phạm vi đo lường trước khi gửi duyệt (POL-04).",
                 WorkflowErrorCodes.AttributionLimitsRequired);
         }
         var majors = await context.ProjectMajors.Where(m => m.ProjectId == project.Id).Select(m => m.MajorId).ToArrayAsync(ct);
@@ -256,7 +258,8 @@ public sealed partial class ProjectRepository
     {
         var dto = (await GetByIdAsync(project.Id, ct))!;
         return new(project.Title, project.Description, project.ProblemStatement, project.Objectives, project.ExpectedOutput,
-            project.ProposalSource, project.TopicId, dto.Majors.Select(x => x.MajorId).Order().ToArray(), dto.Tags);
+            project.ProposalSource, project.TopicId, dto.Majors.Select(x => x.MajorId).Order().ToArray(), dto.Tags,
+            project.IntegrationDeliverableSummary, project.MktAttributionLimits);
     }
 
     private async Task<IReadOnlyList<AIPMS.Application.Features.Disciplines.DTOs.ResponsibilityDto>> ReadResponsibilitiesAsync(long teamId, CancellationToken ct) =>

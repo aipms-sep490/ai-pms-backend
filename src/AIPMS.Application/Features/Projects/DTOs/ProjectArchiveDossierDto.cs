@@ -114,4 +114,6 @@ public sealed record ProjectArchiveDossierDto(
     ArchiveDossierDefenseDto? Defense,
     ArchiveDossierFinalSubmissionDto? FinalSubmission,
     ArchiveDossierAppealsSummaryDto Appeals,
-    IReadOnlyList<ProjectStatusHistoryDto> StatusHistory);
+    IReadOnlyList<ProjectStatusHistoryDto> StatusHistory,
+    string? IntegrationDeliverableSummary = null,
+    string? MktAttributionLimits = null);

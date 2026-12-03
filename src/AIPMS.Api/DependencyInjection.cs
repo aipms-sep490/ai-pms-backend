@@ -421,7 +421,8 @@ public static class DependencyInjection
         services.AddHealthChecks()
             .AddCheck<AIPMS.Api.Health.SqlReadinessHealthCheck>("sql", tags: ["ready"])
             .AddCheck<AIPMS.Api.Health.FileStorageReadinessHealthCheck>("storage", tags: ["ready"])
-            .AddCheck<AIPMS.Api.Health.GotenbergReadinessHealthCheck>("gotenberg", tags: ["ready"]);
+            .AddCheck<AIPMS.Api.Health.GotenbergReadinessHealthCheck>("gotenberg", tags: ["ready"])
+            .AddCheck<AIPMS.Api.Health.OnnxRiskReadinessHealthCheck>("onnx_risk", tags: ["ready"]);
 
         return services;
     }

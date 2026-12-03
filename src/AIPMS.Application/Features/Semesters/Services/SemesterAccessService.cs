@@ -27,15 +27,17 @@ public sealed class SemesterAccessService(ICurrentUser currentUser)
         }
     }
 
-    public void EnsureCanManageProjectPeriods()
+    public bool EnsureCanManageProjectPeriods()
     {
         EnsureAuthenticated();
 
-        if (!HasRole(AppRoles.Admin))
-        {
-            throw new ForbiddenException(
-                "Only a system administrator can manage project periods.");
-        }
+        if (HasRole(AppRoles.Admin))
+            return true;
+        if (HasRole(AppRoles.DepartmentStaff))
+            return false;
+
+        throw new ForbiddenException(
+            "Only a system administrator or department staff can manage project periods.");
     }
 
     public bool EnsureCanUpdateProjectPeriod()

@@ -38,13 +38,15 @@ public sealed class UserAvatarServiceTests
             await image.Content.CopyToAsync(copy);
             Assert.Equal(Png, copy.ToArray());
         }
-        await Assert.ThrowsAsync<ConflictException>(() => service.Upload(PngUpload(), null, CancellationToken.None));
+        var staleUpload = await Assert.ThrowsAsync<ConflictException>(() => service.Upload(PngUpload(), null, CancellationToken.None));
+        Assert.Equal(WorkflowErrorCodes.StaleConcurrencyToken, staleUpload.Code);
         Assert.Single(storage.Files);
 
         var next = await service.Upload(PngUpload(), first.ConcurrencyToken, CancellationToken.None);
         Assert.NotEqual(first.ConcurrencyToken, next.ConcurrencyToken);
         Assert.Single(storage.Files);
-        await Assert.ThrowsAsync<ConflictException>(() => service.Remove(first.ConcurrencyToken, CancellationToken.None));
+        var staleRemove = await Assert.ThrowsAsync<ConflictException>(() => service.Remove(first.ConcurrencyToken, CancellationToken.None));
+        Assert.Equal(WorkflowErrorCodes.StaleConcurrencyToken, staleRemove.Code);
         Assert.True((await service.Remove(next.ConcurrencyToken, CancellationToken.None)).HasAvatar is false);
         Assert.Empty(storage.Files);
         await Assert.ThrowsAsync<NotFoundException>(() => service.Download(CancellationToken.None));

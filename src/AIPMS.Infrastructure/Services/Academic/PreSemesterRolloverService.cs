@@ -140,7 +140,7 @@ internal sealed class PreSemesterRolloverService(
         var periodsDraft = periods.Count(p => p.Status is "DRAFT" or "UPCOMING");
         var periodsPub = periods.Count(p => p.Status == "ACTIVE" || p.Status == "CLOSED");
 
-        // 2. Period Policies
+        // 2. Period Policies & PeriodCalendar (BUG-08: require both policy & calendar for REGISTRATION/EXECUTION)
         var policyVersions = periodIds.Length == 0 ? [] : await db.Set<PeriodPolicyVersion>().AsNoTracking()
             .Where(v => periodIds.Contains(v.ProjectPeriodId))
             .Select(v => new { v.ProjectPeriodId, v.Status })
@@ -148,6 +148,16 @@ internal sealed class PreSemesterRolloverService(
         var policyDraft = policyVersions.Count(v => v.Status == "DRAFT");
         var policyPub = policyVersions.Where(v => v.Status is "PUBLISHED" or "LOCKED" or "ACTIVE").Select(v => v.ProjectPeriodId).Distinct().Count();
         var policyTotal = policyVersions.Select(v => v.ProjectPeriodId).Distinct().Count();
+        var calendarTargetIds = periods.Where(p => p.PeriodType is "REGISTRATION" or "EXECUTION").Select(p => p.Id).ToArray();
+        var calendarConfiguredCount = calendarTargetIds.Length == 0 ? 0 : await db.Set<ProjectPeriodCalendar>().AsNoTracking()
+            .Where(c => calendarTargetIds.Contains(c.ProjectPeriodId))
+            .Select(c => c.ProjectPeriodId)
+            .Distinct()
+            .CountAsync(ct);
+        var calendarMissing = calendarTargetIds.Length > 0 && calendarConfiguredCount < calendarTargetIds.Length;
+        var policyAndCalendarStatus = policyPub > 0 && !calendarMissing
+            ? "READY"
+            : (policyTotal > 0 || calendarConfiguredCount > 0 ? "DRAFT" : "MISSING");
 
         // 3. Review Gate Templates
         var deptMajorTokens = actor.DepartmentId.HasValue
@@ -214,8 +224,11 @@ internal sealed class PreSemesterRolloverService(
             new("PERIODS", "Kỳ đồ án trong học kỳ", "Khởi tạo các đợt Đăng ký, Thực hiện, Đánh giá / Bàn giao cuối kỳ.",
                 periods.Count > 0 ? "READY" : "MISSING", periods.Count, periodsDraft, periodsPub,
                 "/academic/governance", false, false, actor.IsAdmin),
-            new("POLICY", "Chính sách kỳ đồ án & Ngày nghỉ lễ", "Số thành viên nhóm, giới hạn GVHD, chế độ liên ngành và lịch nghỉ lễ VN.",
-                CalcStatus(policyTotal, policyPub), policyTotal, policyDraft, policyPub,
+            new("POLICY", "Chính sách kỳ đồ án & Ngày nghỉ lễ",
+                calendarMissing
+                    ? $"Số thành viên nhóm, giới hạn GVHD, chế độ liên ngành — còn thiếu Lịch nghỉ lễ ({calendarConfiguredCount}/{calendarTargetIds.Length} đợt Đăng ký/Thực hiện)."
+                    : "Số thành viên nhóm, giới hạn GVHD, chế độ liên ngành và lịch nghỉ lễ VN.",
+                policyAndCalendarStatus, policyTotal, policyDraft, policyPub,
                 periods.Count > 0 ? $"/academic/project-periods/{periods[0].Id}/policy" : "/academic/governance",
                 true, false, actor.IsStaff),
             new("REVIEW_GATES", "Khung cổng thẩm định (Review Gates)", "Thiết kế các cổng G1–G3, trọng số quá trình và minh chứng theo ngành.",

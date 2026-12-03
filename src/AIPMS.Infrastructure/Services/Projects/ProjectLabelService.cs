@@ -51,7 +51,10 @@ internal sealed class ProjectLabelService(
     private static ProjectLabelDto ToDto(ProjectLabel l) =>
         new(l.Id, l.ProjectId, l.Slug, l.Name, l.ColorHex, l.Description, l.IsSystem);
 
-    private async Task EnsureSeededAsync(long projectId, CancellationToken ct)
+    private Task EnsureSeededAsync(long projectId, CancellationToken ct) =>
+        EnsureDefaultLabelsSeededAsync(projectId, ActorId, ct);
+
+    public async Task EnsureDefaultLabelsSeededAsync(long projectId, long actorUserId, CancellationToken ct = default)
     {
         if (await db.ProjectLabels.AnyAsync(l => l.ProjectId == projectId, ct)) return;
         var project = await db.Projects.AsNoTracking().SingleOrDefaultAsync(p => p.Id == projectId, ct)
@@ -70,7 +73,7 @@ internal sealed class ProjectLabelService(
                 ColorHex = item.Hex,
                 Description = item.Desc,
                 IsSystem = true,
-                CreatedBy = ActorId,
+                CreatedBy = actorUserId,
                 CreatedAt = now
             });
         }
@@ -187,18 +190,24 @@ internal sealed class ProjectLabelService(
     public async Task<ProjectLabelDto> UpdateAsync(long projectId, long labelId, SaveProjectLabelRequest request, CancellationToken ct = default)
     {
         await RequireLeaderOrSupervisorAsync(projectId, ct);
-        var entity = await db.ProjectLabels.SingleOrDefaultAsync(l => l.Id == labelId && l.ProjectId == projectId, ct)
-            ?? throw new NotFoundException("ProjectLabel", labelId);
-
         var slug = (request.Slug ?? "").Trim().ToLowerInvariant();
         if (!SlugRegex.IsMatch(slug))
             throw new DomainException("Label slug must be lowercase ASCII alphanumeric with hyphens.", "INVALID_LABEL_SLUG");
+
+        if (labelId == 0)
+            await EnsureSeededAsync(projectId, ct);
+
+        var entity = (labelId > 0
+            ? await db.ProjectLabels.SingleOrDefaultAsync(l => l.Id == labelId && l.ProjectId == projectId, ct)
+            : await db.ProjectLabels.SingleOrDefaultAsync(l => l.ProjectId == projectId && l.Slug == slug, ct))
+            ?? throw new NotFoundException("ProjectLabel", labelId);
+
         if (entity.IsSystem && !string.Equals(entity.Slug, slug, StringComparison.OrdinalIgnoreCase))
             throw new ConflictException("System labels cannot have their slug renamed.", WorkflowErrorCodes.RestrictedDelete);
         var hex = (request.ColorHex ?? "").Trim().ToUpperInvariant();
         if (!HexRegex.IsMatch(hex))
             throw new DomainException("ColorHex must be #RRGGBB.", "INVALID_LABEL_COLOR");
-        if (await db.ProjectLabels.AnyAsync(l => l.ProjectId == projectId && l.Slug == slug && l.Id != labelId, ct))
+        if (await db.ProjectLabels.AnyAsync(l => l.ProjectId == projectId && l.Slug == slug && l.Id != entity.Id, ct))
             throw new ConflictException($"Label slug '{slug}' already exists in this project.");
 
         entity.Slug = slug;

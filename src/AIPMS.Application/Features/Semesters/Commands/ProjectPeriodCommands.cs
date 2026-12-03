@@ -36,12 +36,19 @@ public sealed class CreateProjectPeriodCommandHandler(
         CreateProjectPeriodCommand request,
         CancellationToken cancellationToken)
     {
-        accessService.EnsureCanManageProjectPeriods();
+        var isAdmin = accessService.EnsureCanManageProjectPeriods();
 
         var semester = await repository.GetSemesterAsync(
             request.AcademicSemesterId,
             cancellationToken)
             ?? throw new NotFoundException("AcademicSemester", request.AcademicSemesterId);
+
+        if (!isAdmin)
+        {
+            var actorOrgId = await repository.GetUserActiveOrganizationIdAsync(accessService.ActorUserId, cancellationToken);
+            if (!actorOrgId.HasValue || actorOrgId.Value != semester.OrganizationId)
+                throw new ForbiddenException("Department staff can only create project periods within their active organization.");
+        }
 
         if (semester.Status is SemesterStatuses.Closed or SemesterStatuses.Archived)
         {
@@ -493,7 +500,7 @@ public sealed class SetProjectPeriodStatusCommandHandler(
         SetProjectPeriodStatusCommand request,
         CancellationToken cancellationToken)
     {
-        accessService.EnsureCanManageProjectPeriods();
+        var isAdmin = accessService.EnsureCanManageProjectPeriods();
 
         var existing = await repository.GetProjectPeriodAsync(
             request.PeriodId,
@@ -511,6 +518,13 @@ public sealed class SetProjectPeriodStatusCommandHandler(
             existing.AcademicSemesterId,
             cancellationToken)
             ?? throw new NotFoundException("AcademicSemester", existing.AcademicSemesterId);
+
+        if (!isAdmin)
+        {
+            var actorOrgId = await repository.GetUserActiveOrganizationIdAsync(accessService.ActorUserId, cancellationToken);
+            if (!actorOrgId.HasValue || actorOrgId.Value != semester.OrganizationId)
+                throw new ForbiddenException("Department staff can only transition project period status within their active organization.");
+        }
 
         if (semester.Status == SemesterStatuses.Archived)
         {

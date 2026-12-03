@@ -38,6 +38,7 @@ public sealed class ProjectGateChecklist
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public ICollection<ProjectGateChecklistItem> Items { get; set; } = [];
+    public ICollection<ProjectGateChecklistReviewerDecision> ReviewerDecisions { get; set; } = [];
 }
 
 public sealed class ProjectGateChecklistItem
@@ -64,4 +65,26 @@ public sealed class ProjectGateChecklistItem
     public decimal? ReviewerScore { get; set; }
     public string? ReviewerNotes { get; set; }
     public long? ReviewerBy { get; set; }
+    public ICollection<ProjectGateChecklistItemReview> Reviews { get; set; } = [];
+}
+
+public sealed class ProjectGateChecklistItemReview
+{
+    public long Id { get; set; }
+    public long ChecklistItemId { get; set; }
+    public long? ReviewerAssignmentId { get; set; }
+    public long ReviewerUserId { get; set; }
+    public decimal Score { get; set; }
+    public string? Notes { get; set; }
+    public DateTime EvaluatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+}
+
+public sealed class ProjectGateChecklistReviewerDecision
+{
+    public long Id { get; set; }
+    public long ChecklistId { get; set; }
+    public long ReviewerUserId { get; set; }
+    public string Recommendation { get; set; } = "PENDING";
+    public DateTime UpdatedAt { get; set; }
 }

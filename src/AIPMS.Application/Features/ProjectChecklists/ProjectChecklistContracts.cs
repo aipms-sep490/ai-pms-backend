@@ -35,6 +35,20 @@ public sealed record CreateMasterChecklistTemplateRequest(
     long LeadDepartmentId,
     IReadOnlyList<MasterChecklistItemDefinition> Items);
 
+public sealed record ChecklistItemReviewerEvaluationDto(
+    long ReviewerUserId,
+    string? ReviewerName,
+    decimal Score,
+    string? Notes,
+    DateTime EvaluatedAt,
+    DateTime UpdatedAt);
+
+public sealed record ChecklistReviewerDecisionDto(
+    long ReviewerUserId,
+    string? ReviewerName,
+    string Recommendation,
+    DateTime UpdatedAt);
+
 public sealed record ProjectChecklistItemDto(
     long Id,
     string ItemCode,
@@ -56,7 +70,8 @@ public sealed record ProjectChecklistItemDto(
     long? AdvisoryBy,
     decimal? ReviewerScore,
     string? ReviewerNotes,
-    long? ReviewerBy);
+    long? ReviewerBy,
+    IReadOnlyList<ChecklistItemReviewerEvaluationDto>? ReviewerEvaluations = null);
 
 public sealed record ChecklistNormalizedScoreDto(
     decimal TotalApplicableWeight,
@@ -82,7 +97,8 @@ public sealed record ProjectGateChecklistDto(
     DateTime? PublishedAt,
     string ConcurrencyToken,
     ChecklistNormalizedScoreDto? ScoreSummary,
-    IReadOnlyList<ProjectChecklistItemDto> Items);
+    IReadOnlyList<ProjectChecklistItemDto> Items,
+    IReadOnlyList<ChecklistReviewerDecisionDto>? ReviewerDecisions = null);
 
 public sealed record TailorChecklistItemPatch(
     string ItemCode,

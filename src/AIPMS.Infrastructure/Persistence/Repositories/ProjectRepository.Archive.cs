@@ -531,7 +531,9 @@ public sealed partial class ProjectRepository
             defenseDto,
             finalDto,
             appealsSummary,
-            statusHistoryDtos);
+            statusHistoryDtos,
+            projectDto.IntegrationDeliverableSummary,
+            projectDto.MktAttributionLimits);
     }
 
     private static IReadOnlyList<ArchiveDossierFinalFileDto> ParseFinalSnapshotFiles(string filesJson)

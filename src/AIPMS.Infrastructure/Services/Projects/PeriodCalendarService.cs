@@ -101,7 +101,7 @@ internal sealed class PeriodCalendarService(AipmsDbContext db, ICurrentUser curr
         var row = await db.Set<ProjectPeriodCalendar>().SingleOrDefaultAsync(c => c.ProjectPeriodId == projectPeriodId, ct);
         var expected = row?.ConcurrencyToken ?? Guid.Empty;
         if (!Guid.TryParse(input.ConcurrencyToken, out var received) || received != expected)
-            throw new ConflictException("The period calendar changed; reload before retrying.", "PERIOD_CALENDAR_STALE");
+            throw new ConflictException("The period calendar changed; reload before retrying.", WorkflowErrorCodes.StaleConcurrencyToken);
         var now = clock.GetUtcNow().UtcDateTime;
         if (row is null)
         {
@@ -125,7 +125,7 @@ internal sealed class PeriodCalendarService(AipmsDbContext db, ICurrentUser curr
         if (input.Year is < 2025 or > 2030) throw new ValidationException(new Dictionary<string, string[]> { ["year"] = ["Supported years: 2025 through 2030."] });
         var currentCalendar = await Get(projectPeriodId, ct);
         if (!Guid.TryParse(input.ConcurrencyToken, out var token) || token.ToString("N") != currentCalendar.ConcurrencyToken)
-            throw new ConflictException("The period calendar changed; reload before retrying.", "PERIOD_CALENDAR_STALE");
+            throw new ConflictException("The period calendar changed; reload before retrying.", WorkflowErrorCodes.StaleConcurrencyToken);
         var existing = currentCalendar.Holidays.ToDictionary(h => h.Date);
         foreach (var holiday in VietnamHolidays.ForYear(input.Year)) existing.TryAdd(holiday.Date, holiday);
         return await Save(projectPeriodId, new(currentCalendar.WorkingDaysOfWeek, existing.Values.ToArray(), input.ConcurrencyToken), ct);

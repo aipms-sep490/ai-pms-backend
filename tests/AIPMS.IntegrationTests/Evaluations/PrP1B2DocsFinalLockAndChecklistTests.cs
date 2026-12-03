@@ -314,6 +314,63 @@ public sealed class PrP1B2DocsFinalLockAndChecklistTests(EvaluationDraftDatabase
         Assert.Equal("Good", revScored.ScoreSummary.RatingBand);
         Assert.Equal("AGREE", revScored.Review3ConsensusStatus);
 
+        // 10b. BUG-16 Multi-Reviewer Exact Averaging (0.75/0.25 without SQL 547 crash!), Idempotent Re-Save & Veto Preservation:
+        long reviewer2Id;
+        await using (var db = database.CreateContext())
+        {
+            var lectRoleId = await db.Roles.Where(r => r.Code == "LECTURER").Select(r => r.Id).SingleAsync();
+            var r2User = new M.User
+            {
+                Email = $"rev2_{Guid.NewGuid():N}@e2e.invalid",
+                FullName = "Second Gate Reviewer",
+                PasswordHash = "unused",
+                Status = "ACTIVE",
+                DepartmentId = await db.Users.Where(u => u.Id == reviewerId).Select(u => u.DepartmentId).SingleAsync(),
+                UserRoleUsers = [new() { RoleId = lectRoleId }]
+            };
+            db.Users.Add(r2User);
+            await db.SaveChangesAsync();
+            reviewer2Id = r2User.Id;
+            db.GateReviewerAssignments.Add(new GateReviewerAssignment
+            {
+                GateInstanceId = g3Id,
+                ReviewerId = reviewer2Id,
+                Scope = "COMMON",
+                Status = "PENDING_REVIEW"
+            });
+            await db.SaveChangesAsync();
+        }
+        using var reviewer2 = app.CreateAuthenticatedClient(reviewer2Id, roles: ["LECTURER"]);
+
+        // Reviewer 2 scores IT-01=0.5 (avg with R1=1.0 => 0.75, previously crashed SQL CHECK 547!) and MKT-01=0.0 (avg => 0.25) + VETO
+        var r2First = await Body<ProjectGateChecklistDto>(await reviewer2.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
+            new SubmitReviewerEvaluationRequest([new("IT-01", 0.5m, "Need clearer diagram"), new("MKT-01", 0.0m, "Missing KPI")], "NOT_RECOMMENDED")));
+        Assert.Equal(0.75m, r2First.Items.Single(i => i.ItemCode == "IT-01").ReviewerScore);
+        Assert.Equal(0.25m, r2First.Items.Single(i => i.ItemCode == "MKT-01").ReviewerScore);
+        Assert.Equal(2, r2First.Items.Single(i => i.ItemCode == "IT-01").ReviewerEvaluations!.Count);
+        Assert.Equal("NOT_RECOMMENDED", r2First.ReviewerRecommendation);
+        Assert.Equal("DISAGREE", r2First.Review3ConsensusStatus);
+
+        // Reviewer 2 corrects their own scores to IT-01=1.0, MKT-01=0.5 -> exact arithmetic mean (1.00 and 0.50), NOT exponential decay!
+        var r2Corrected = await Body<ProjectGateChecklistDto>(await reviewer2.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
+            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Diagram verified"), new("MKT-01", 0.5m, "Partial KPI")], "NOT_RECOMMENDED")));
+        Assert.Equal(1.00m, r2Corrected.Items.Single(i => i.ItemCode == "IT-01").ReviewerScore);
+        Assert.Equal(0.50m, r2Corrected.Items.Single(i => i.ItemCode == "MKT-01").ReviewerScore);
+        Assert.Equal("NOT_RECOMMENDED", r2Corrected.ReviewerRecommendation);
+
+        // Reviewer 1 re-saves RECOMMEND_DEFENSE -> must NOT wipe Reviewer 2's score/notes or overwrite Reviewer 2's NOT_RECOMMENDED veto!
+        var r1Resave = await Body<ProjectGateChecklistDto>(await reviewer.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
+            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "All tests pass"), new("MKT-01", 0.5m, "Needs stronger limits")], "RECOMMEND_DEFENSE")));
+        Assert.Equal(2, r1Resave.Items.Single(i => i.ItemCode == "IT-01").ReviewerEvaluations!.Count);
+        Assert.Equal("NOT_RECOMMENDED", r1Resave.ReviewerRecommendation);
+        Assert.Equal("DISAGREE", r1Resave.Review3ConsensusStatus);
+
+        // Reviewer 2 lifts veto -> consensus restores cleanly to AGREE
+        var r2Agree = await Body<ProjectGateChecklistDto>(await reviewer2.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
+            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Diagram verified"), new("MKT-01", 0.5m, "Partial KPI")], "RECOMMEND_DEFENSE")));
+        Assert.Equal("RECOMMEND_DEFENSE", r2Agree.ReviewerRecommendation);
+        Assert.Equal("AGREE", r2Agree.Review3ConsensusStatus);
+
         // 11. 2-Step Final Lock:
         // - Blocked with 409 GATE_3_NOT_PASSED while G3 is not PASSED
         var lockBeforeG3 = await leader.PostAsync($"/api/v1/projects/{s.ProjectId}/final-submission/request-lock", null);

@@ -69,7 +69,14 @@ internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser 
             .Distinct()
             .ToArrayAsync(ct);
 
-        return studentSemesters.Concat(supervisorSemesters).Distinct().ToArray();
+        var reviewerSemesters = await db.GateReviewerAssignments.AsNoTracking()
+            .Where(a => a.ReviewerId == Actor && a.Status != "REVOKED"
+                && a.GateInstance.Project.ProjectMajors.Any(p => p.MajorId == majorId))
+            .Select(a => a.GateInstance.Project.Team.AcademicSemesterId)
+            .Distinct()
+            .ToArrayAsync(ct);
+
+        return studentSemesters.Concat(supervisorSemesters).Concat(reviewerSemesters).Distinct().ToArray();
     }
 
     private async Task<bool> CanRead(DepartmentDocumentTemplate row, CancellationToken ct)
@@ -79,6 +86,11 @@ internal sealed class DepartmentDocumentService(AipmsDbContext db, ICurrentUser 
         if (user.Staff && user.DepartmentId == row.DepartmentId) return true;
         if (row.Status != "PUBLISHED") return false;
         if (user.Staff) return true;
+        // Active Gate Reviewers whose assigned gate references this department template document may download it.
+        var isAssignedGateReviewerForDoc = await db.GateReviewerAssignments.AsNoTracking()
+            .AnyAsync(a => a.ReviewerId == Actor && a.Status != "REVOKED"
+                && a.GateInstance.Requirements.Any(req => req.TemplateDocumentId == row.Id), ct);
+        if (isAssignedGateReviewerForDoc) return true;
         if (row.ProjectPeriodId is null && user.MajorId == row.MajorId) return true;
         var semesterIds = await ActorProjectSemesterIds(row.MajorId, ct);
         if (semesterIds.Length == 0)

@@ -294,18 +294,32 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
     private static void Page(int page, int size)
     { if (page is < 1 or > 100000 || size is < 1 or > 100) throw new ValidationException(new Dictionary<string, string[]> { ["page"] = ["Invalid bounded pagination."] }); }
 
+    private async Task<IReadOnlyDictionary<long, (string Title, string FileName)>> LoadTemplateDocMetaAsync(
+        IEnumerable<long?> docIds, CancellationToken ct)
+    {
+        var ids = docIds.Where(id => id.HasValue && id.Value > 0).Select(id => id!.Value).Distinct().ToArray();
+        if (ids.Length == 0) return new Dictionary<long, (string, string)>();
+        var rows = await db.Set<DepartmentDocumentTemplate>().AsNoTracking()
+            .Where(d => ids.Contains(d.Id))
+            .Select(d => new { d.Id, d.Title, d.FileName })
+            .ToArrayAsync(ct);
+        return rows.ToDictionary(x => x.Id, x => (x.Title, x.FileName));
+    }
+
     public async Task<IReadOnlyList<ReviewGateTemplateDto>> Templates(CancellationToken ct)
     {
         var user = await RequireTemplateStaffUser(ct);
         var rows = await db.ReviewGateTemplates.AsNoTracking().Include(x => x.Gates).ThenInclude(x => x.Requirements)
             .OrderByDescending(x => x.UpdatedAt).ToArrayAsync(ct);
+        var templateDocs = await LoadTemplateDocMetaAsync(
+            rows.SelectMany(r => r.Gates).SelectMany(g => g.Requirements).Select(req => req.TemplateDocumentId), ct);
         var visible = new List<ReviewGateTemplateDto>();
         foreach (var row in rows)
         {
             try
             {
                 await ValidateTemplateScope(user, row.Mode, row.Major, row.ProjectPeriodId, ct);
-                visible.Add(Map(row));
+                visible.Add(Map(row, templateDocs));
             }
             catch (ForbiddenException) { /* A template outside this department is omitted from the list. */ }
         }
@@ -318,7 +332,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var row = await db.ReviewGateTemplates.AsNoTracking().Include(x => x.Gates).ThenInclude(x => x.Requirements)
             .SingleOrDefaultAsync(x => x.Id == id, ct);
         if (row is not null) await ValidateTemplateScope(user, row.Mode, row.Major, row.ProjectPeriodId, ct);
-        return row is null ? null : Map(row);
+        if (row is null) return null;
+        var templateDocs = await LoadTemplateDocMetaAsync(
+            row.Gates.SelectMany(g => g.Requirements).Select(req => req.TemplateDocumentId), ct);
+        return Map(row, templateDocs);
     }
 
     public Task<ReviewGateTemplateDto> SaveTemplate(SaveReviewGateTemplateRequest input, long? id, CancellationToken ct) =>
@@ -374,6 +391,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     Code = r.Code.Trim(), Title = r.Title.Trim(), Description = r.Description?.Trim(), Type = r.Type.Trim(),
                     Scope = r.Scope.Trim().ToUpperInvariant(), MajorId = r.MajorId, TargetStudentId = r.TargetStudentId,
                     Verification = r.Verification.Trim(), Required = r.Required,
+                    TemplateDocumentId = r.TemplateDocumentId.HasValue && r.TemplateDocumentId.Value > 0 ? r.TemplateDocumentId.Value : null,
                     TargetCardinality = string.IsNullOrWhiteSpace(r.TargetCardinality) ? "PROJECT" : r.TargetCardinality.Trim().ToUpperInvariant()
                 }).ToList()
             }).ToList();
@@ -382,7 +400,9 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             await audit.RecordAsync(new(Actor, "REVIEW_GATE_TEMPLATE_SAVED", "REVIEW_GATE_TEMPLATE", row.Id,
                 new Dictionary<string, object?> { ["code"] = row.Code, ["version"] = row.Version }), token);
             var fresh = await db.ReviewGateTemplates.AsNoTracking().Include(x => x.Gates).ThenInclude(x => x.Requirements).SingleAsync(x => x.Id == row.Id, token);
-            return Map(fresh);
+            var templateDocs = await LoadTemplateDocMetaAsync(
+                fresh.Gates.SelectMany(g => g.Requirements).Select(req => req.TemplateDocumentId), token);
+            return Map(fresh, templateDocs);
         }, ct);
 
     public Task<ReviewGateTemplateDto> PublishTemplate(long id, PublishReviewGateTemplateRequest? input, CancellationToken ct) => transactions.InTransactionAsync(async token =>
@@ -394,10 +414,12 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             throw new ValidationException(new Dictionary<string, string[]> { ["concurrencyToken"] = ["A concurrency token is required to publish a template."] });
         CheckToken(row.ConcurrencyToken, input.ConcurrencyToken);
         if (row.Gates.Count == 0 || row.Gates.Any(g => g.Requirements.Count == 0)) throw new ValidationException(new Dictionary<string, string[]> { ["gates"] = ["Every gate must have at least one requirement."] });
-        if (row.Status == "PUBLISHED") return Map(row);
+        var templateDocs = await LoadTemplateDocMetaAsync(
+            row.Gates.SelectMany(g => g.Requirements).Select(req => req.TemplateDocumentId), token);
+        if (row.Status == "PUBLISHED") return Map(row, templateDocs);
         row.Status = "PUBLISHED"; row.UpdatedAt = Now; row.ConcurrencyToken = Guid.NewGuid(); await db.SaveChangesAsync(token);
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_TEMPLATE_PUBLISHED", "REVIEW_GATE_TEMPLATE", id, new Dictionary<string, object?> { ["version"] = row.Version }), token);
-        return Map(row);
+        return Map(row, templateDocs);
     }, ct);
 
     public Task DeleteTemplate(long id, CancellationToken ct) => transactions.InTransactionAsync(async token =>
@@ -642,11 +664,14 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             p => p.GateInstanceId,
             p => (IReadOnlyDictionary<long, long>)p.Items.GroupBy(i => i.RequirementId).ToDictionary(g => g.Key, g => g.First().EvidenceId));
         var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync(gates, latestPackageByGate, ct);
+        var templateDocs = await LoadTemplateDocMetaAsync(
+            gates.SelectMany(g => g.Requirements).Select(r => r.TemplateDocumentId), ct);
         return new(ids.Where(byId.ContainsKey).Select(id =>
             AssignmentDto(byId[id], projects[byId[id].GateInstance.ProjectId], submitterNames,
                 latestPackageByGate.TryGetValue(byId[id].GateInstanceId, out var pkgId) ? pkgId : null,
                 verificationsByReq, requiredCountByReq,
-                pinnedEvidenceByGate.GetValueOrDefault(byId[id].GateInstanceId))).ToArray(), page, pageSize, total);
+                pinnedEvidenceByGate.GetValueOrDefault(byId[id].GateInstanceId),
+                templateDocs)).ToArray(), page, pageSize, total);
     }
 
     public async Task<FileDownload> DownloadEvidence(long projectId, string gateCode, long requirementId, int version, CancellationToken ct)
@@ -1730,6 +1755,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                             DateTime.SpecifyKind(x.DecidedAt, DateTimeKind.Utc));
                     })
                     .ToArray());
+        var templateDocs = await LoadTemplateDocMetaAsync(
+            gates.SelectMany(g => g.Requirements).Select(r => r.TemplateDocumentId), ct);
         var timelineGatesList = new List<StudentGateInstanceDto>(gates.Length);
         foreach (var g in gates)
         {
@@ -1745,11 +1772,17 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             timelineGatesList.Add(new StudentGateInstanceDto(
                 g.Id.ToString(), g.Code, g.Title, g.Objective, g.Status, g.ReviewEligibility, g.Required,
                 g.WindowStart, g.WindowEnd, blockingReasons,
-                visibleRequirements.Select(r => new StudentGateRequirementDto(
-                    r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
-                    r.VerificationStatus, Artifact(r, g.Code, submitterNames), r.ReviewerFeedback,
-                    r.MajorId, r.TargetStudentId, verificationsByReq.GetValueOrDefault(r.Id),
-                    requiredCountByReq.GetValueOrDefault(r.Id, 1))).ToArray(),
+                visibleRequirements.Select(r =>
+                {
+                    var docMeta = r.TemplateDocumentId.HasValue && templateDocs.TryGetValue(r.TemplateDocumentId.Value, out var d)
+                        ? d : default;
+                    return new StudentGateRequirementDto(
+                        r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
+                        r.VerificationStatus, Artifact(r, g.Code, submitterNames), r.ReviewerFeedback,
+                        r.MajorId, r.TargetStudentId, verificationsByReq.GetValueOrDefault(r.Id),
+                        requiredCountByReq.GetValueOrDefault(r.Id, 1),
+                        r.TemplateDocumentId, docMeta.Title, docMeta.FileName);
+                }).ToArray(),
                 g.ConcurrencyToken.ToString("N"), g.Weight, g.DecisionSource, pkg?.Id, pkg?.RoundNumber,
                 g.SubmissionDueAt, g.ReviewWindowEndAt, g.RevisionDueAt, gateFeedbacks));
         }
@@ -2012,7 +2045,22 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             throw new ForbiddenException("Only the active project leader may upload COMMON or INTEGRATION gate evidence.");
     }
 
-    private static ReviewGateTemplateDto Map(ReviewGateTemplate x) => new(x.Id.ToString(), x.ProjectPeriodId, x.Code, x.Name, x.Mode, x.Major, x.Status, x.Version.ToString("0.##"), x.ConcurrencyToken.ToString("N"), x.Gates.Count, x.Gates.OrderBy(g => g.Sequence).Select(g => new ReviewGateDefinitionDto(g.Id.ToString(), g.Code, g.Sequence, g.Title, g.Objective, g.Required, g.BlockNextGate, g.BlocksDefense, g.WindowStart, g.WindowEnd, g.WindowStart, g.WindowEnd, g.ReviewerPolicy, g.ReviewScope, g.Requirements.OrderBy(r => r.Id).Select(r => new ReviewGateRequirementDto(r.Id.ToString(), r.Code, r.Title, r.Description, r.Type, r.Scope, r.MajorId, r.TargetStudentId, r.Verification, r.Required, string.IsNullOrWhiteSpace(r.TargetCardinality) ? "PROJECT" : r.TargetCardinality)).ToArray(), g.Weight)).ToArray());
+    private static ReviewGateTemplateDto Map(ReviewGateTemplate x, IReadOnlyDictionary<long, (string Title, string FileName)>? templateDocs = null) =>
+        new(x.Id.ToString(), x.ProjectPeriodId, x.Code, x.Name, x.Mode, x.Major, x.Status, x.Version.ToString("0.##"), x.ConcurrencyToken.ToString("N"), x.Gates.Count,
+            x.Gates.OrderBy(g => g.Sequence).Select(g => new ReviewGateDefinitionDto(
+                g.Id.ToString(), g.Code, g.Sequence, g.Title, g.Objective, g.Required, g.BlockNextGate, g.BlocksDefense,
+                g.WindowStart, g.WindowEnd, g.WindowStart, g.WindowEnd, g.ReviewerPolicy, g.ReviewScope,
+                g.Requirements.OrderBy(r => r.Id).Select(r =>
+                {
+                    var docMeta = r.TemplateDocumentId.HasValue && templateDocs is not null && templateDocs.TryGetValue(r.TemplateDocumentId.Value, out var d)
+                        ? d : default;
+                    return new ReviewGateRequirementDto(
+                        r.Id.ToString(), r.Code, r.Title, r.Description, r.Type, r.Scope, r.MajorId, r.TargetStudentId,
+                        r.Verification, r.Required,
+                        string.IsNullOrWhiteSpace(r.TargetCardinality) ? "PROJECT" : r.TargetCardinality,
+                        r.TemplateDocumentId, docMeta.Title, docMeta.FileName);
+                }).ToArray(),
+                g.Weight)).ToArray());
     private async Task<(IReadOnlyDictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>> Verifications, IReadOnlyDictionary<long, int> RequiredCounts)> LoadRequirementVerificationMetaAsync(
         IEnumerable<ProjectGateInstance> gates,
         IReadOnlyDictionary<long, long> latestPackageByGate,
@@ -2106,7 +2154,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         long? latestPackageId = null,
         IReadOnlyDictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>>? verificationsByReq = null,
         IReadOnlyDictionary<long, int>? requiredCountByReq = null,
-        IReadOnlyDictionary<long, long>? pinnedEvidenceByReq = null)
+        IReadOnlyDictionary<long, long>? pinnedEvidenceByReq = null,
+        IReadOnlyDictionary<long, (string Title, string FileName)>? templateDocs = null)
     {
         // TK-W2-07: Never leak unsubmitted draft uploads to reviewers before the team submits the gate package.
         var hideUnsubmittedDrafts = string.Equals(x.GateInstance.Status, "PLANNED", StringComparison.OrdinalIgnoreCase)
@@ -2115,13 +2164,16 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var requirementDtos = x.GateInstance.Requirements.Where(r => CoversRequirement(x, r))
             .Select(r =>
             {
+                var docMeta = r.TemplateDocumentId.HasValue && templateDocs is not null && templateDocs.TryGetValue(r.TemplateDocumentId.Value, out var d)
+                    ? d : default;
                 if (hideUnsubmittedDrafts)
                 {
                     return new StudentGateRequirementDto(
                         r.Id.ToString(), r.Code, r.Title, r.Type, r.Scope, r.Required,
                         "PENDING", null, null,
                         r.MajorId, r.TargetStudentId, null,
-                        requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1);
+                        requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1,
+                        r.TemplateDocumentId, docMeta.Title, docMeta.FileName);
                 }
 
                 ReviewGateArtifactDto? artifact;
@@ -2141,7 +2193,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     artifact is null ? "PENDING" : r.VerificationStatus, artifact, r.ReviewerFeedback,
                     r.MajorId, r.TargetStudentId,
                     verificationsByReq?.GetValueOrDefault(r.Id),
-                    requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1);
+                    requiredCountByReq?.GetValueOrDefault(r.Id, 1) ?? 1,
+                    r.TemplateDocumentId, docMeta.Title, docMeta.FileName);
             }).ToArray();
 
         return new(

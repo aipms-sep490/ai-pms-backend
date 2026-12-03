@@ -88,14 +88,64 @@ internal sealed partial class ProjectChecklistService(
         return string.Equals(advisorRec, reviewerRec, StringComparison.Ordinal) ? "AGREE" : "DISAGREE";
     }
 
-    private static ProjectGateChecklistDto ToChecklistDto(
+    private async Task<ProjectGateChecklistDto> ToChecklistDtoAsync(
         ProjectGateChecklist c,
         string gateCode,
         IEnumerable<ProjectGateChecklistItem> visibleItems,
-        bool maskEvaluations)
+        bool maskEvaluations,
+        CancellationToken ct)
     {
         var itemsList = visibleItems.OrderBy(i => i.Id).ToList();
         var score = maskEvaluations ? null : ComputeNormalizedScore(itemsList);
+
+        Dictionary<long, List<ProjectGateChecklistItemReview>> reviewsByItem = new();
+        List<ProjectGateChecklistReviewerDecision> decisions = [];
+        Dictionary<long, string> reviewerNames = new();
+
+        if (!maskEvaluations && itemsList.Count > 0)
+        {
+            var itemIds = itemsList.Select(i => i.Id).Where(id => id > 0).ToArray();
+            if (itemIds.Length > 0)
+            {
+                var reviewRows = await db.ProjectGateChecklistItemReviews.AsNoTracking()
+                    .Where(r => itemIds.Contains(r.ChecklistItemId))
+                    .OrderBy(r => r.EvaluatedAt)
+                    .ThenBy(r => r.ReviewerUserId)
+                    .ToListAsync(ct);
+                reviewsByItem = reviewRows
+                    .GroupBy(r => r.ChecklistItemId)
+                    .ToDictionary(g => g.Key, g => g.ToList());
+            }
+
+            if (c.Id > 0)
+            {
+                decisions = await db.ProjectGateChecklistReviewerDecisions.AsNoTracking()
+                    .Where(d => d.ChecklistId == c.Id)
+                    .OrderBy(d => d.UpdatedAt)
+                    .ThenBy(d => d.ReviewerUserId)
+                    .ToListAsync(ct);
+            }
+
+            var reviewerIds = reviewsByItem.Values.SelectMany(list => list.Select(r => r.ReviewerUserId))
+                .Concat(decisions.Select(d => d.ReviewerUserId))
+                .Distinct()
+                .ToArray();
+            if (reviewerIds.Length > 0)
+            {
+                reviewerNames = await db.Users.AsNoTracking()
+                    .Where(u => reviewerIds.Contains(u.Id))
+                    .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+            }
+        }
+
+        IReadOnlyList<ChecklistReviewerDecisionDto>? decisionDtos = maskEvaluations
+            ? null
+            : decisions.Select(d => new ChecklistReviewerDecisionDto(
+                d.ReviewerUserId,
+                reviewerNames.GetValueOrDefault(d.ReviewerUserId),
+                d.Recommendation,
+                DateTime.SpecifyKind(d.UpdatedAt, DateTimeKind.Utc))).ToArray();
+
         return new ProjectGateChecklistDto(
             c.Id, c.ProjectId, c.GateInstanceId, gateCode, c.TemplateId, c.Version, c.Status,
             maskEvaluations ? "PENDING" : c.AdvisorRecommendation,
@@ -103,16 +153,34 @@ internal sealed partial class ProjectChecklistService(
             maskEvaluations ? "PENDING_RECOMMENDATIONS" : c.Review3ConsensusStatus,
             c.PublishedBy, c.PublishedAt, c.ConcurrencyToken.ToString("N"),
             score,
-            itemsList.Select(i => new ProjectChecklistItemDto(
-                i.Id, i.ItemCode, i.Section, i.TrackScope, i.MajorId, i.ConditionTag, i.CoreQuestion,
-                i.Priority, i.Weight, i.IsApplicable, i.NaReason,
-                i.TailoredCheckpoints, i.TailoredEvidence, i.ReviewerFocusPrompt, i.SourceRef,
-                maskEvaluations ? null : i.AdvisoryStatus,
-                maskEvaluations ? null : i.AdvisoryNotes,
-                maskEvaluations ? null : i.AdvisoryBy,
-                maskEvaluations ? null : i.ReviewerScore,
-                maskEvaluations ? null : i.ReviewerNotes,
-                maskEvaluations ? null : i.ReviewerBy)).ToArray());
+            itemsList.Select(i =>
+            {
+                IReadOnlyList<ChecklistItemReviewerEvaluationDto>? evals = null;
+                if (!maskEvaluations)
+                {
+                    var itemReviews = reviewsByItem.GetValueOrDefault(i.Id) ?? [];
+                    evals = itemReviews.Select(r => new ChecklistItemReviewerEvaluationDto(
+                        r.ReviewerUserId,
+                        reviewerNames.GetValueOrDefault(r.ReviewerUserId),
+                        r.Score,
+                        r.Notes,
+                        DateTime.SpecifyKind(r.EvaluatedAt, DateTimeKind.Utc),
+                        DateTime.SpecifyKind(r.UpdatedAt, DateTimeKind.Utc))).ToArray();
+                }
+
+                return new ProjectChecklistItemDto(
+                    i.Id, i.ItemCode, i.Section, i.TrackScope, i.MajorId, i.ConditionTag, i.CoreQuestion,
+                    i.Priority, i.Weight, i.IsApplicable, i.NaReason,
+                    i.TailoredCheckpoints, i.TailoredEvidence, i.ReviewerFocusPrompt, i.SourceRef,
+                    maskEvaluations ? null : i.AdvisoryStatus,
+                    maskEvaluations ? null : i.AdvisoryNotes,
+                    maskEvaluations ? null : i.AdvisoryBy,
+                    maskEvaluations ? null : i.ReviewerScore,
+                    maskEvaluations ? null : i.ReviewerNotes,
+                    maskEvaluations ? null : i.ReviewerBy,
+                    evals);
+            }).ToArray(),
+            decisionDtos);
     }
 
     public async Task<IReadOnlyList<MasterChecklistTemplateDto>> ListTemplatesAsync(long? semesterId, string? trackCode, CancellationToken ct = default)

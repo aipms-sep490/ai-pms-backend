@@ -31,25 +31,16 @@ internal sealed partial class ProjectHubService(
         bool HasBaseAccess,
         bool IsAdmin,
         bool IsScopedStaff,
+        bool IsLeadStaff,
         bool IsPrimarySupervisor,
         bool IsMentor,
         bool IsTeamMember,
         bool IsTeamLeader,
         bool IsGateReviewer,
-        string? ActorMajorCode,
-        string? ActorMajorName);
+        IReadOnlyList<(string? Code, string? Name)> ScopedMajors);
 
-    private static bool MatchesChannelDiscipline(string scope, string? majorCode, string? majorName)
-    {
-        var combined = $"{majorCode ?? ""} {majorName ?? ""}".ToUpperInvariant();
-        if (string.IsNullOrWhiteSpace(combined)) return false;
-        var isMkt = combined.Contains("MKT") || combined.Contains("MARKETING") || combined.Contains("BRAND")
-            || combined.Contains("COMMUNICATION") || combined.Contains("DIGITAL MEDIA");
-        if (scope == "MKT") return isMkt;
-        if (scope == "IT") return !isMkt && (combined.Contains("IT") || combined.Contains("SE") || combined.Contains("SOFTWARE")
-            || combined.Contains("CS") || combined.Contains("COMPUTER") || combined.Contains("IS") || combined.Contains("CNTT"));
-        return true;
-    }
+    private static bool MatchesChannelDiscipline(string scope, IReadOnlyList<(string? Code, string? Name)> majors) =>
+        DisciplineScopeResolver.MatchesAnyDiscipline(scope, majors);
 
     private async Task<ProjectAccessContext> LoadAccessAsync(long projectId, CancellationToken ct)
     {
@@ -71,27 +62,44 @@ internal sealed partial class ProjectHubService(
         var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: false);
         var isScopedStaff = current.Roles.Contains(AppRoles.DepartmentStaff)
             && user.DepartmentId.HasValue && scope.DepartmentIds.Contains(user.DepartmentId.Value);
+        var isLeadStaff = isScopedStaff && user.DepartmentId == scope.LeadDepartmentId;
 
         var supAssigns = await db.SupervisorAssignments.AsNoTracking()
             .Where(a => a.ProjectId == projectId && a.SupervisorProfile.UserId == actorId && a.EndedAt == null)
             .Select(a => new { a.IsPrimary, a.AssignmentType, a.MajorId }).ToArrayAsync(ct);
-        var isPrimary = supAssigns.Any(a => a.IsPrimary || a.AssignmentType == "PRIMARY");
+        var isPrimary = supAssigns.Any(a => a.IsPrimary && a.AssignmentType == "PRIMARY");
         var isMentor = supAssigns.Length > 0 && !isPrimary;
-        // E2E-59: Discipline mentors often have User.MajorId == null; resolve channel discipline from SupervisorAssignment.MajorId.
-        string? mentorMajorCode = null;
-        string? mentorMajorName = null;
+
+        // BUG-11: Resolve ALL scoped majors cleanly from assignment/department truth (no user.Major fallback for mentors,
+        // no multi-major truncation, and co-dept staff restricted to their own department's majors matching IProjectScopeResolver).
+        var scopedMajors = new List<(string? Code, string? Name)>();
         if (isMentor)
         {
-            var mentorMajorId = supAssigns.Select(a => a.MajorId).FirstOrDefault(id => id.HasValue);
-            if (mentorMajorId.HasValue)
+            var mentorMajorIds = supAssigns
+                .Where(a => a.MajorId.HasValue)
+                .Select(a => a.MajorId!.Value)
+                .Distinct()
+                .ToArray();
+            if (mentorMajorIds.Length > 0)
             {
-                var mentorMajor = await db.Majors.AsNoTracking()
-                    .Where(m => m.Id == mentorMajorId.Value)
+                var majors = await db.Majors.AsNoTracking()
+                    .Where(m => mentorMajorIds.Contains(m.Id))
                     .Select(m => new { m.Code, m.Name })
-                    .SingleOrDefaultAsync(ct);
-                mentorMajorCode = mentorMajor?.Code;
-                mentorMajorName = mentorMajor?.Name;
+                    .ToListAsync(ct);
+                scopedMajors.AddRange(majors.Select(m => ((string?)m.Code, (string?)m.Name)));
             }
+        }
+        else if (isScopedStaff && !isLeadStaff && user.DepartmentId.HasValue)
+        {
+            var deptMajors = await db.Majors.AsNoTracking()
+                .Where(m => scope.MajorIds.Contains(m.Id) && m.DepartmentId == user.DepartmentId.Value)
+                .Select(m => new { m.Code, m.Name })
+                .ToListAsync(ct);
+            scopedMajors.AddRange(deptMajors.Select(m => ((string?)m.Code, (string?)m.Name)));
+        }
+        else if (user.Major is not null)
+        {
+            scopedMajors.Add((user.Major.Code, user.Major.Name));
         }
 
         var isGateReviewer = await db.GateReviewerAssignments.AsNoTracking()
@@ -101,8 +109,8 @@ internal sealed partial class ProjectHubService(
                 && (a.ValidUntil == null || now <= a.ValidUntil), ct);
 
         var member = project.Team.TeamMembers.FirstOrDefault(m => m.UserId == actorId && m.LeftAt == null);
-        return new(project, hasBaseAccess, isAdmin, isScopedStaff, isPrimary, isMentor, member is not null, member?.IsLeader == true,
-            isGateReviewer, mentorMajorCode ?? user.Major?.Code, mentorMajorName ?? user.Major?.Name);
+        return new(project, hasBaseAccess, isAdmin, isScopedStaff, isLeadStaff, isPrimary, isMentor, member is not null, member?.IsLeader == true,
+            isGateReviewer, scopedMajors);
     }
 
     private static void RequireProjectMemberOrStaff(ProjectAccessContext ctx)
@@ -149,8 +157,8 @@ internal sealed partial class ProjectHubService(
     {
         RequireProjectMemberOrStaff(ctx);
         if (channelScope == "GENERAL") return;
-        if (ctx.IsPrimarySupervisor || ctx.IsTeamLeader || ctx.IsScopedStaff) return;
-        if (MatchesChannelDiscipline(channelScope, ctx.ActorMajorCode, ctx.ActorMajorName)) return;
+        if (ctx.IsPrimarySupervisor || ctx.IsTeamLeader || ctx.IsLeadStaff) return;
+        if (MatchesChannelDiscipline(channelScope, ctx.ScopedMajors)) return;
         throw new ForbiddenException($"You do not have access to the '{channelScope}' discipline channel.", WorkflowErrorCodes.ScopeAccessDenied);
     }
 

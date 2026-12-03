@@ -5748,3 +5748,122 @@ BEGIN
 END;
 COMMIT;
 GO
+
+-- Bootstrap source: 20261218_user_device_tokens.sql
+SET XACT_ABORT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+IF OBJECT_ID(N'dbo.user_device_tokens', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.user_device_tokens (
+        id BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT pk_user_device_tokens PRIMARY KEY,
+        user_id BIGINT NOT NULL,
+        device_id VARCHAR(128) NOT NULL,
+        platform VARCHAR(16) NOT NULL,
+        token NVARCHAR(512) NOT NULL,
+        app_version VARCHAR(32) NULL,
+        created_at DATETIME2(0) NOT NULL CONSTRAINT df_user_device_tokens_created_at DEFAULT SYSUTCDATETIME(),
+        updated_at DATETIME2(0) NOT NULL CONSTRAINT df_user_device_tokens_updated_at DEFAULT SYSUTCDATETIME(),
+        revoked_at DATETIME2(0) NULL,
+        CONSTRAINT fk_user_device_tokens_user FOREIGN KEY (user_id) REFERENCES dbo.users(id) ON DELETE CASCADE,
+        CONSTRAINT ck_user_device_tokens_platform CHECK (platform IN ('ANDROID', 'IOS', 'WEB'))
+    );
+
+    CREATE UNIQUE INDEX uq_user_device_tokens_user_device
+        ON dbo.user_device_tokens (user_id, device_id);
+
+    CREATE INDEX ix_user_device_tokens_token
+        ON dbo.user_device_tokens (token)
+        WHERE revoked_at IS NULL;
+
+    CREATE INDEX ix_user_device_tokens_user_active
+        ON dbo.user_device_tokens (user_id, revoked_at);
+END
+GO
+
+-- Bootstrap source: 20261219_project_gate_checklist_item_reviews.sql
+SET XACT_ABORT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+BEGIN TRANSACTION;
+
+IF EXISTS (
+    SELECT 1
+    FROM sys.check_constraints
+    WHERE name = N'ck_pgci_rev_score'
+      AND parent_object_id = OBJECT_ID(N'dbo.project_gate_checklist_items')
+)
+BEGIN
+    ALTER TABLE dbo.project_gate_checklist_items DROP CONSTRAINT ck_pgci_rev_score;
+END;
+
+IF EXISTS (
+    SELECT 1
+    FROM sys.columns
+    WHERE object_id = OBJECT_ID(N'dbo.project_gate_checklist_items')
+      AND name = N'reviewer_score'
+      AND (precision <> 4 OR scale <> 2)
+)
+BEGIN
+    ALTER TABLE dbo.project_gate_checklist_items ALTER COLUMN reviewer_score DECIMAL(4,2) NULL;
+END;
+
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.check_constraints
+    WHERE name = N'ck_pgci_rev_score_range'
+      AND parent_object_id = OBJECT_ID(N'dbo.project_gate_checklist_items')
+)
+BEGIN
+    ALTER TABLE dbo.project_gate_checklist_items
+        ADD CONSTRAINT ck_pgci_rev_score_range
+        CHECK (reviewer_score IS NULL OR (reviewer_score >= 0.00 AND reviewer_score <= 1.00));
+END;
+
+IF OBJECT_ID(N'dbo.project_gate_checklist_item_reviews', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.project_gate_checklist_item_reviews (
+        id BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT pk_project_gate_checklist_item_reviews PRIMARY KEY,
+        checklist_item_id BIGINT NOT NULL,
+        reviewer_assignment_id BIGINT NULL,
+        reviewer_user_id BIGINT NOT NULL,
+        score DECIMAL(3,2) NOT NULL,
+        notes NVARCHAR(2000) NULL,
+        evaluated_at DATETIME2(0) NOT NULL CONSTRAINT df_pgcir_evaluated_at DEFAULT SYSUTCDATETIME(),
+        updated_at DATETIME2(0) NOT NULL CONSTRAINT df_pgcir_updated_at DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT fk_pgcir_item FOREIGN KEY (checklist_item_id) REFERENCES dbo.project_gate_checklist_items(id) ON DELETE CASCADE,
+        CONSTRAINT fk_pgcir_assignment FOREIGN KEY (reviewer_assignment_id) REFERENCES dbo.review_gate_assignments(id),
+        CONSTRAINT fk_pgcir_reviewer FOREIGN KEY (reviewer_user_id) REFERENCES dbo.users(id),
+        CONSTRAINT ck_pgcir_score CHECK (score IN (0.00, 0.50, 1.00))
+    );
+
+    CREATE UNIQUE INDEX ux_pgcir_item_reviewer
+        ON dbo.project_gate_checklist_item_reviews (checklist_item_id, reviewer_user_id);
+
+    CREATE INDEX ix_pgcir_item
+        ON dbo.project_gate_checklist_item_reviews (checklist_item_id);
+END;
+
+IF OBJECT_ID(N'dbo.project_gate_checklist_reviewer_decisions', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.project_gate_checklist_reviewer_decisions (
+        id BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT pk_project_gate_checklist_reviewer_decisions PRIMARY KEY,
+        checklist_id BIGINT NOT NULL,
+        reviewer_user_id BIGINT NOT NULL,
+        recommendation VARCHAR(30) NOT NULL CONSTRAINT df_pgcrd_rec DEFAULT 'PENDING',
+        updated_at DATETIME2(0) NOT NULL CONSTRAINT df_pgcrd_updated_at DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT fk_pgcrd_checklist FOREIGN KEY (checklist_id) REFERENCES dbo.project_gate_checklists(id) ON DELETE CASCADE,
+        CONSTRAINT fk_pgcrd_reviewer FOREIGN KEY (reviewer_user_id) REFERENCES dbo.users(id),
+        CONSTRAINT ck_pgcrd_rec CHECK (recommendation IN ('PENDING','RECOMMEND_DEFENSE','NOT_RECOMMENDED'))
+    );
+
+    CREATE UNIQUE INDEX ux_pgcrd_checklist_reviewer
+        ON dbo.project_gate_checklist_reviewer_decisions (checklist_id, reviewer_user_id);
+END;
+
+COMMIT TRANSACTION;
+GO

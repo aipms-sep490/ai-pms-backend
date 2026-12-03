@@ -61,7 +61,7 @@ internal sealed class UserAvatarService(AipmsDbContext db, ICurrentUser current,
     {
         var actual = row?.ConcurrencyToken.ToString("N");
         if (!string.Equals(actual, string.IsNullOrWhiteSpace(expected) ? null : expected.Trim(), StringComparison.OrdinalIgnoreCase))
-            throw new ConflictException("Profile image changed. Reload before trying again.", "AVATAR_VERSION_CONFLICT");
+            throw new ConflictException("Profile image changed. Reload before trying again.", WorkflowErrorCodes.StaleConcurrencyToken);
     }
 
     public async Task<UserAvatarDto> Upload(UploadContent file, string? expectedToken, CancellationToken ct)
@@ -100,7 +100,7 @@ internal sealed class UserAvatarService(AipmsDbContext db, ICurrentUser current,
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
             {
-                throw new ConflictException("Profile image changed. Reload before trying again.", "AVATAR_VERSION_CONFLICT");
+                throw new ConflictException("Profile image changed. Reload before trying again.", WorkflowErrorCodes.StaleConcurrencyToken);
             }
             await audit.RecordAsync(new(Actor, "USER_AVATAR_UPDATED", "USER_AVATAR", Actor,
                 new Dictionary<string, object?> { ["sha256"] = row.Sha256, ["sizeBytes"] = row.SizeBytes }), ct);

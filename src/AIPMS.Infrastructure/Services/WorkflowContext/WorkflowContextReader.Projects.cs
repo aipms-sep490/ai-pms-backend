@@ -52,6 +52,26 @@ internal sealed partial class WorkflowContextReader
         if (team.Team.AcademicScope is not null && !project.Majors.Select(m => m.MajorId).Order()
             .SequenceEqual(team.Team.AcademicScope.Requirements.Select(r => r.MajorId).Order()))
             proposalIssues.Add("PROJECT_MAJOR_SCOPE_MISMATCH");
+        var effectiveTrack = team.Team.AcademicScope?.TrackCode ?? project.TrackCode;
+        if (string.Equals(effectiveTrack, AIPMS.Domain.Teams.AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase))
+        {
+            var hasIntOutput = team.Team.AcademicScope?.HasIntegrationDeliverable == true
+                || !string.IsNullOrWhiteSpace(project.IntegrationDeliverableSummary)
+                || (!string.IsNullOrWhiteSpace(project.ExpectedOutput)
+                    && project.ExpectedOutput.Contains("INT-", StringComparison.OrdinalIgnoreCase))
+                || project.Tags.Any(t => t.Name.StartsWith("INT-", StringComparison.OrdinalIgnoreCase))
+                || (string.Equals(project.ProposalSource, "PUBLISHED_TOPIC", StringComparison.OrdinalIgnoreCase) && project.TopicId.HasValue);
+            if (!hasIntOutput)
+                proposalIssues.Add(WorkflowErrorCodes.IntegrationDeliverableRequired);
+        }
+        if (string.Equals(effectiveTrack, AIPMS.Domain.Teams.AcademicTrackCodes.MktOnly, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(effectiveTrack, AIPMS.Domain.Teams.AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase))
+        {
+            var hasAttributionLimits = !string.IsNullOrWhiteSpace(project.MktAttributionLimits)
+                || !string.IsNullOrWhiteSpace(team.Team.AcademicScope?.MktAttributionLimitsNote);
+            if (!hasAttributionLimits)
+                proposalIssues.Add(WorkflowErrorCodes.AttributionLimitsRequired);
+        }
         var confirmation = await projects.GetSupervisorConfirmationAsync(projectId, ct);
         if (!confirmation.HasConfirmedPrimarySupervisor)
             proposalIssues.Add("SUPERVISOR_NOT_CONFIRMED");

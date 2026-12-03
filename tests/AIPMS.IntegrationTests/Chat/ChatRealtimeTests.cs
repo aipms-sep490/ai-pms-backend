@@ -63,9 +63,28 @@ public sealed class ChatRealtimeTests(FinalSubmissionDraftDatabaseFixture fixtur
         var s=await fixture.Seed();await using var app=new Factory(fixture.ConnectionString);using var client=app.CreateAuthenticatedClient(s.Users.Student);
         client.DefaultRequestHeaders.Add("Origin","https://evil.example");
         Assert.Equal(HttpStatusCode.Forbidden,(await client.PostAsync("/hubs/chat/negotiate?negotiateVersion=1",null)).StatusCode);
+        using var nullOriginClient=app.CreateAuthenticatedClient(s.Users.Student);
+        nullOriginClient.DefaultRequestHeaders.TryAddWithoutValidation("Origin","null");
+        Assert.Equal(HttpStatusCode.Forbidden,(await nullOriginClient.PostAsync("/hubs/chat/negotiate?negotiateVersion=1",null)).StatusCode);
         using var anonymous=app.CreateClient();
         var token=client.DefaultRequestHeaders.Authorization!.Parameter;
         Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync("/api/v1/chat/conversations?access_token="+token)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Hub_allows_mobile_client_without_origin_when_authenticated_and_rejects_unauthenticated()
+    {
+        var s = await fixture.Seed();
+        await using var app = new Factory(fixture.ConnectionString);
+        using var mobileClient = app.CreateAuthenticatedClient(s.Users.Student);
+        // No Origin header (native Flutter/Android/iOS client) + valid Bearer JWT => 200 OK negotiate.
+        var negotiate = await mobileClient.PostAsync("/hubs/chat/negotiate?negotiateVersion=1", null);
+        Assert.Equal(HttpStatusCode.OK, negotiate.StatusCode);
+
+        using var anonymousMobile = app.CreateClient();
+        // No Origin header + no JWT => 401 Unauthorized (never anonymous).
+        var unauth = await anonymousMobile.PostAsync("/hubs/chat/negotiate?negotiateVersion=1", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
     }
 
     [Fact]

@@ -38,7 +38,7 @@ internal sealed class DualDeptSlaService(AipmsDbContext db, TimeProvider clock) 
                 .SingleOrDefaultAsync(c => c.ProjectPeriodId == periodId.Value, ct);
             var resolved = cal is null
                 ? (DefaultWorkingDaysMask, Array.Empty<PeriodHoliday>())
-                : (cal.WorkingDaysOfWeek, JsonSerializer.Deserialize<PeriodHoliday[]>(cal.HolidaysJson) ?? []);
+                : (cal.WorkingDaysOfWeek, PeriodCalendarService.ParseHolidaysJson(cal.HolidaysJson).ToArray());
             calendarCache[periodId.Value] = resolved;
             return resolved;
         }

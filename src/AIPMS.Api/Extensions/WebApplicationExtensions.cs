@@ -19,8 +19,7 @@ public static class WebApplicationExtensions
                 var chat = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<AIPMS.Application.Features.Chat.ChatSettings>>().Value;
                 if (!chat.Enabled || !chat.RealtimeEnabled) { context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable; return; }
                 var cors = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<CorsSettings>>().Value;
-                var origin = context.Request.Headers.Origin.ToString();
-                if (string.IsNullOrEmpty(origin) || !cors.AllowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase))
+                if (!IsAllowedSignalROrigin(context, cors))
                 { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
             }
             else if (context.Request.Path.StartsWithSegments("/hubs/notifications"))
@@ -28,13 +27,9 @@ public static class WebApplicationExtensions
                 var config = context.RequestServices.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
                 if (config.GetValue<bool?>("NotificationRealtime:Enabled") == false)
                 { context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable; return; }
-                var origin = context.Request.Headers.Origin.ToString();
-                if (!string.IsNullOrEmpty(origin))
-                {
-                    var cors = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<CorsSettings>>().Value;
-                    if (!cors.AllowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase))
-                    { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
-                }
+                var cors = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<CorsSettings>>().Value;
+                if (!IsAllowedSignalROrigin(context, cors))
+                { context.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
             }
             await next();
         });
@@ -71,6 +66,18 @@ public static class WebApplicationExtensions
         app.MapControllers();
 
         return app;
+    }
+
+    private static bool IsAllowedSignalROrigin(HttpContext context, CorsSettings cors)
+    {
+        // Native mobile clients (Android/iOS/Desktop) do not send a browser Origin header and
+        // authenticate strictly via Bearer JWT at [Authorize]. If an Origin header IS present
+        // (including an empty or "null" Origin), it must exactly match CorsSettings.AllowedOrigins.
+        if (!context.Request.Headers.ContainsKey("Origin"))
+            return true;
+        var origin = context.Request.Headers.Origin.ToString();
+        return !string.IsNullOrWhiteSpace(origin)
+            && cors.AllowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase);
     }
 
     private static Task WriteReadinessResponseAsync(HttpContext context, HealthReport report)

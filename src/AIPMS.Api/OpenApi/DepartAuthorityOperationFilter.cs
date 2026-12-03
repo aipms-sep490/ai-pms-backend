@@ -11,10 +11,13 @@ public sealed class DepartAuthorityOperationFilter : IOperationFilter
         var mutation = context.ApiDescription.HttpMethod is "POST" or "PUT" or "PATCH" or "DELETE";
         if (mutation && (path.StartsWith("api/v1/academic/semesters", StringComparison.Ordinal)
             || (path.StartsWith("api/v1/academic/project-periods", StringComparison.Ordinal)
-                && !path.EndsWith("/policy", StringComparison.Ordinal)
-                && !path.EndsWith("/qualification-policy", StringComparison.Ordinal)
-                && !(context.ApiDescription.HttpMethod == "PUT" && path.EndsWith("/{periodId}", StringComparison.Ordinal)))))
-            operation.Description = "ADMIN_ONLY. Platform administrators manage semester skeletons, period creation/status and defense room scheduling toggle; department staff manage period date extensions, policies and calendars.";
+                && path.EndsWith("/defense-room-scheduling", StringComparison.Ordinal))))
+            operation.Description = "ADMIN_ONLY. Platform administrators manage academic semester skeletons and defense room scheduling toggle (POL-06).";
+        if (mutation && path.StartsWith("api/v1/academic/project-periods", StringComparison.Ordinal)
+            && !path.EndsWith("/policy", StringComparison.Ordinal)
+            && !path.EndsWith("/qualification-policy", StringComparison.Ordinal)
+            && !path.EndsWith("/defense-room-scheduling", StringComparison.Ordinal))
+            operation.Description = "ADMIN_OR_DEPARTMENT_STAFF (organization-scoped). Platform administrators and organization-scoped department staff manage project periods (create, date updates, and status transitions with readiness gate enforcement).";
         if (path.StartsWith("api/v1/projects/", StringComparison.Ordinal)
             && (path.EndsWith("/result", StringComparison.Ordinal) || path.EndsWith("/result/preview", StringComparison.Ordinal)))
             operation.Description = "Lead department staff only (platform ADMIN is forbidden with ADMIN_NOT_ACADEMIC_AUTHORITY). "

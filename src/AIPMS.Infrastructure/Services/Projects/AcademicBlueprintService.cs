@@ -18,6 +18,7 @@ using AIPMS.Domain.Teams;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using M = AIPMS.Infrastructure.Persistence.Generated.Models;
 
 namespace AIPMS.Infrastructure.Services.Projects;
@@ -28,7 +29,9 @@ internal sealed partial class AcademicBlueprintService(
     IAuditTrail auditTrail,
     TimeProvider clock,
     IWorkingDayCalculator workingDays,
-    IProjectAccessService? projectAccess = null) : IAcademicBlueprintService
+    IProjectAccessService? projectAccess = null,
+    IConfiguration? configuration = null,
+    AIPMS.Application.Features.ProjectLabels.Abstractions.IProjectLabelService? projectLabels = null) : IAcademicBlueprintService
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
     private static readonly string[] CanonicalPeriodTypes =
@@ -650,20 +653,48 @@ internal sealed partial class AcademicBlueprintService(
         if (finalStart.HasValue && evalStart.HasValue && evalStart < finalStart)
             issues.Add("EVALUATION period starts before FINAL_SUBMISSION period.");
 
+        // BUG-08: Verify PeriodCalendar is configured for REGISTRATION / EXECUTION periods so DualDeptSlaWorker & Planner respect holidays.
+        var calendarCheckedPeriods = periods
+            .Where(p => p.PeriodType is PeriodTypes.Registration or PeriodTypes.Execution)
+            .ToList();
+        if (calendarCheckedPeriods.Count > 0)
+        {
+            var checkIds = calendarCheckedPeriods.Select(p => p.Id).ToArray();
+            var configuredCalendarIds = (await db.Set<ProjectPeriodCalendar>().AsNoTracking()
+                .Where(c => checkIds.Contains(c.ProjectPeriodId))
+                .Select(c => c.ProjectPeriodId)
+                .ToListAsync(ct)).ToHashSet();
+            var missingCalendarTypes = calendarCheckedPeriods
+                .Where(p => !configuredCalendarIds.Contains(p.Id))
+                .Select(p => p.PeriodType)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (missingCalendarTypes.Length > 0)
+                issues.Add($"Missing PeriodCalendar (working days & VN holidays) for period(s): {string.Join(", ", missingCalendarTypes)}.");
+        }
+
         var isReady = missingTracks.Count == 0 && publishedTracks.Length > 0 &&
-                      !issues.Any(i => i.Contains("starts before", StringComparison.Ordinal));
+                      !issues.Any(i => i.Contains("starts before", StringComparison.Ordinal)
+                                       || i.Contains("Missing PeriodCalendar", StringComparison.Ordinal));
         return new SemesterReadinessDto(semesterId, isReady, presentTypes, missingTypes, publishedTracks, missingTracks, issues);
     }
 
     public async Task EnsureSemesterBlueprintReadyForRegistrationAsync(long semesterId, CancellationToken ct = default)
     {
+        var allowLegacyWithoutBlueprint = configuration?.GetValue<bool>("AcademicBlueprint:AllowLegacySemestersWithoutBlueprint") == true;
+
         var blueprints = await db.AcademicBlueprints.AsNoTracking()
             .Where(b => b.AcademicSemesterId == semesterId)
             .Select(b => new { b.TrackCode, b.Status })
             .ToListAsync(ct);
 
-        // Backward compatibility: legacy semesters that have not opted into AcademicBlueprints are not blocked.
-        if (blueprints.Count == 0) return;
+        if (blueprints.Count == 0)
+        {
+            if (allowLegacyWithoutBlueprint) return;
+            throw new ConflictException(
+                "Cannot open REGISTRATION period because no AcademicBlueprint has been configured and PUBLISHED for this semester.",
+                WorkflowErrorCodes.BlueprintNotPublished);
+        }
 
         var configuredTracks = blueprints.Select(b => b.TrackCode).Distinct().ToArray();
         var publishedTracks = blueprints.Where(b => b.Status == "PUBLISHED").Select(b => b.TrackCode).Distinct().ToHashSet();
@@ -674,6 +705,36 @@ internal sealed partial class AcademicBlueprintService(
             throw new ConflictException(
                 $"Cannot open REGISTRATION period because track(s) [{string.Join(", ", unpublished)}] do not have a PUBLISHED AcademicBlueprint.",
                 WorkflowErrorCodes.BlueprintNotPublished);
+        }
+
+        if (!allowLegacyWithoutBlueprint)
+        {
+            var requiredPeriods = await db.ProjectPeriods.AsNoTracking()
+                .Where(p => p.AcademicSemesterId == semesterId
+                    && p.Status != SemesterStatuses.Archived
+                    && (p.PeriodType == PeriodTypes.Registration || p.PeriodType == PeriodTypes.Execution))
+                .Select(p => new { p.Id, p.PeriodType })
+                .ToListAsync(ct);
+
+            if (requiredPeriods.Count > 0)
+            {
+                var periodIds = requiredPeriods.Select(p => p.Id).ToArray();
+                var configuredIds = (await db.Set<ProjectPeriodCalendar>().AsNoTracking()
+                    .Where(c => periodIds.Contains(c.ProjectPeriodId))
+                    .Select(c => c.ProjectPeriodId)
+                    .ToListAsync(ct)).ToHashSet();
+                var missing = requiredPeriods
+                    .Where(p => !configuredIds.Contains(p.Id))
+                    .Select(p => p.PeriodType)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (missing.Length > 0)
+                {
+                    throw new ConflictException(
+                        $"Cannot open REGISTRATION period because PeriodCalendar (working days & VN holidays) is not configured for [{string.Join(", ", missing)}].",
+                        WorkflowErrorCodes.PeriodCalendarNotConfigured);
+                }
+            }
         }
     }
 

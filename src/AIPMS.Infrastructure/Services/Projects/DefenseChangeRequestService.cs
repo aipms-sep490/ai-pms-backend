@@ -275,7 +275,7 @@ internal sealed class DefenseChangeRequestService(AipmsDbContext db, ICurrentUse
         return await db.Set<Room>().AsNoTracking().Where(r => r.Status == "ACTIVE" && r.Capacity >= requiredSeats)
             .OrderBy(r => r.Building).ThenBy(r => r.Floor).ThenBy(r => r.Code)
             .Select(r => new RoomDto(r.Id, r.Code, r.Building, r.Floor, r.Capacity,
-                r.Status, r.ConcurrencyToken.ToString("N"))).ToArrayAsync(ct);
+                r.Status, r.ConcurrencyToken.ToString("N"), r.RoomClusterType, r.EquipmentTagsJson)).ToArrayAsync(ct);
     }
 
     public async Task<IReadOnlyList<DefenseChangeRequestDto>> List(long periodId, string? status, CancellationToken ct)

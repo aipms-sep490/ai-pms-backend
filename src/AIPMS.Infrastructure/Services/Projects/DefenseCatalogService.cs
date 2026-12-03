@@ -16,8 +16,9 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
     private long Actor => current.IsAuthenticated && current.UserId.HasValue ? current.UserId.Value : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
+    private static readonly HashSet<string> ValidClusterTypes = new(StringComparer.OrdinalIgnoreCase) { "IT", "MKT", "INTERDISCIPLINARY" };
     private static RoomDto Dto(Room room) => new(room.Id, room.Code, room.Building, room.Floor, room.Capacity,
-        room.Status, room.ConcurrencyToken.ToString("N"));
+        room.Status, room.ConcurrencyToken.ToString("N"), room.RoomClusterType, room.EquipmentTagsJson);
     private static DateTimeOffset Local(DateTime value) => new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc)).ToOffset(VietnamOffset);
 
     private async Task<(bool Admin, bool Staff, long? OrganizationId, long? DepartmentId)> User(CancellationToken ct)
@@ -62,7 +63,32 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
             || input.Floor is < 0 or > 100 || input.Capacity is < 1 or > 10000
             || input.Status is not ("ACTIVE" or "MAINTENANCE" or "INACTIVE"))
             throw new ValidationException(new Dictionary<string, string[]> { ["room"] = ["A valid code, building, floor, capacity and status are required."] });
+        if (!string.IsNullOrWhiteSpace(input.RoomClusterType) && !ValidClusterTypes.Contains(input.RoomClusterType.Trim()))
+            throw new ValidationException(new Dictionary<string, string[]> { ["roomClusterType"] = ["RoomClusterType must be IT, MKT, or INTERDISCIPLINARY."] });
+        if (!string.IsNullOrWhiteSpace(input.EquipmentTagsJson))
+        {
+            var raw = input.EquipmentTagsJson.Trim();
+            if (raw.Length > 1000)
+                throw new ValidationException(new Dictionary<string, string[]> { ["equipmentTagsJson"] = ["EquipmentTagsJson must not exceed 1000 characters."] });
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array
+                    || doc.RootElement.EnumerateArray().Any(e => e.ValueKind != System.Text.Json.JsonValueKind.String))
+                    throw new ValidationException(new Dictionary<string, string[]> { ["equipmentTagsJson"] = ["EquipmentTagsJson must be a JSON array of strings."] });
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                throw new ValidationException(new Dictionary<string, string[]> { ["equipmentTagsJson"] = ["EquipmentTagsJson must be valid JSON."] });
+            }
+        }
     }
+
+    private static string? NormalizeClusterType(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? null : raw.Trim().ToUpperInvariant();
+
+    private static string? NormalizeEquipmentTagsJson(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
     private static void Token(Guid actual, string? input)
     {
         if (!Guid.TryParse(input, out var value) || value != actual)
@@ -90,8 +116,18 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
         await using var tx = await db.Database.BeginTransactionAsync(ct); await ScheduleLock(ct);
         var code = input.Code.Trim().ToUpperInvariant();
         if (await db.Set<Room>().AnyAsync(r => r.Code == code, ct)) throw new ConflictException("Room code already exists.", "ROOM_CODE_EXISTS");
-        var row = new Room { Code = code, Building = input.Building.Trim(), Floor = input.Floor,
-            Capacity = input.Capacity, Status = input.Status, CreatedAt = Now, UpdatedAt = Now };
+        var row = new Room
+        {
+            Code = code,
+            Building = input.Building.Trim(),
+            Floor = input.Floor,
+            Capacity = input.Capacity,
+            Status = input.Status,
+            RoomClusterType = NormalizeClusterType(input.RoomClusterType),
+            EquipmentTagsJson = NormalizeEquipmentTagsJson(input.EquipmentTagsJson),
+            CreatedAt = Now,
+            UpdatedAt = Now
+        };
         db.Add(row); await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(Actor, "ROOM_CREATED", "ROOM", row.Id,
             new Dictionary<string, object?> { ["code"] = code }), ct);
@@ -111,7 +147,10 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
         if (input.Status != "ACTIVE" && await db.Set<DefenseSession>().AnyAsync(s => s.RoomId == id && s.Status == "SCHEDULED" && s.EndAt > Now, ct))
             throw new ConflictException("Future defenses must be moved before deactivating this room.", "ROOM_HAS_FUTURE_SESSIONS");
         row.Code = code; row.Building = input.Building.Trim(); row.Floor = input.Floor;
-        row.Capacity = input.Capacity; row.Status = input.Status; row.UpdatedAt = Now; row.ConcurrencyToken = Guid.NewGuid();
+        row.Capacity = input.Capacity; row.Status = input.Status;
+        row.RoomClusterType = NormalizeClusterType(input.RoomClusterType);
+        row.EquipmentTagsJson = NormalizeEquipmentTagsJson(input.EquipmentTagsJson);
+        row.UpdatedAt = Now; row.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(Actor, "ROOM_UPDATED", "ROOM", id,
             new Dictionary<string, object?> { ["status"] = row.Status, ["code"] = code }), ct);
@@ -122,7 +161,7 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
     {
         await Staff(ct);
         var row = await db.Set<Room>().AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct) ?? throw new NotFoundException("Room", id);
-        return await UpdateRoom(id, new(row.Code, row.Building, row.Floor, row.Capacity, "INACTIVE", concurrencyToken), ct);
+        return await UpdateRoom(id, new(row.Code, row.Building, row.Floor, row.Capacity, "INACTIVE", concurrencyToken, row.RoomClusterType, row.EquipmentTagsJson), ct);
     }
     public async Task<IReadOnlyList<PeriodDefenseSessionDto>> PeriodSessions(long periodId, DateOnly? date, CancellationToken ct)
     {

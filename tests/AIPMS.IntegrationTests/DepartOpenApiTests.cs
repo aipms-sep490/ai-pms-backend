@@ -45,7 +45,8 @@ public sealed class DepartOpenApiTests
             Assert.Contains("compatibility", schemas.GetProperty(type).GetProperty("properties")
                 .GetProperty("expectedConcurrencyToken").GetProperty("description").GetString());
         Assert.True(schemas.GetProperty("StudentQualificationDto").GetProperty("properties").TryGetProperty("concurrencyToken", out _));
-        Assert.Contains("ADMIN_ONLY", paths.GetProperty("/api/v1/academic/project-periods").GetProperty("post").GetProperty("description").GetString());
+        Assert.Contains("ADMIN_ONLY", paths.GetProperty("/api/v1/academic/semesters").GetProperty("post").GetProperty("description").GetString());
+        Assert.Contains("ADMIN_OR_DEPARTMENT_STAFF", paths.GetProperty("/api/v1/academic/project-periods").GetProperty("post").GetProperty("description").GetString());
     }
 
     [Theory]
@@ -55,13 +56,19 @@ public sealed class DepartOpenApiTests
     {
         using var app = new AipmsWebApplicationFactory();
         using var staff = app.CreateAuthenticatedClient(10, roles: ["DEPARTMENT_STAFF"]);
-        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(route, new { })).StatusCode);
-        // TK-W1-06: DEPARTMENT_STAFF is explicitly authorized to update/extend project-period dates (PUT),
-        // while semester creation/edit and period create/status remain ADMIN_ONLY.
+        // BUG-15 (Phương án A): Semester skeletons remain ADMIN_ONLY (403 for DEPARTMENT_STAFF),
+        // while ProjectPeriods (POST / PUT / PATCH status) are authorized for AcademicManagement (org-scoped).
         if (route == "/api/v1/academic/semesters")
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(route, new { })).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await staff.PutAsJsonAsync(route + "/1", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await staff.PatchAsJsonAsync(route + "/1/status", new { status = "CLOSED" })).StatusCode);
+        }
         else
+        {
+            Assert.NotEqual(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(route, new { })).StatusCode);
             Assert.NotEqual(HttpStatusCode.Forbidden, (await staff.PutAsJsonAsync(route + "/1", new { })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await staff.PatchAsJsonAsync(route + "/1/status", new { status = "CLOSED" })).StatusCode);
+            Assert.NotEqual(HttpStatusCode.Forbidden, (await staff.PatchAsJsonAsync(route + "/1/status", new { status = "CLOSED" })).StatusCode);
+        }
     }
 }

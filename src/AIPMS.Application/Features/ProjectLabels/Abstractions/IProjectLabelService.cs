@@ -11,4 +11,5 @@ public interface IProjectLabelService
     Task<ProjectLabelDto> UpdateAsync(long projectId, long labelId, SaveProjectLabelRequest request, CancellationToken ct = default);
     Task DeleteAsync(long projectId, long labelId, CancellationToken ct = default);
     Task<TaskTaxonomyStateDto> UpdateTaskTaxonomyAsync(long taskId, UpdateTaskTaxonomyRequest request, CancellationToken ct = default);
+    Task EnsureDefaultLabelsSeededAsync(long projectId, long actorUserId, CancellationToken ct = default);
 }

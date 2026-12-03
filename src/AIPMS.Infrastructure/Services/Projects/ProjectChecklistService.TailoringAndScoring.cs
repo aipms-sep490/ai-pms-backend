@@ -81,7 +81,7 @@ internal sealed partial class ProjectChecklistService
         }
         db.ProjectGateChecklists.Add(checklist);
         await db.SaveChangesAsync(ct);
-        return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
     }
 
     private static IReadOnlyList<ProjectGateChecklistItem> FilterItemsByMajors(
@@ -108,7 +108,7 @@ internal sealed partial class ProjectChecklistService
 
         // 1. Admin: full read access (audit/system oversight)
         if (actor.IsAdmin)
-            return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+            return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
 
         // 2. Scoped Department Staff (LeadScope = all items; ParticipatingScope = COMMON/INTEGRATION + own department majors)
         if (actor.IsStaff)
@@ -118,13 +118,13 @@ internal sealed partial class ProjectChecklistService
             if (inScope)
             {
                 if (actor.DepartmentId == scope.LeadDepartmentId)
-                    return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+                    return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
 
                 var deptMajors = (await db.Majors.AsNoTracking()
                     .Where(m => m.DepartmentId == actor.DepartmentId!.Value)
                     .Select(m => m.Id)
                     .ToListAsync(ct)).ToHashSet();
-                return ToChecklistDto(checklist, gate.Code, FilterItemsByMajors(checklist.Items, deptMajors), maskEvaluations: false);
+                return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, deptMajors), maskEvaluations: false, ct);
             }
         }
 
@@ -134,11 +134,11 @@ internal sealed partial class ProjectChecklistService
             .Select(a => new { a.IsPrimary, a.AssignmentType, a.MajorId })
             .ToListAsync(ct);
         if (supAssignments.Any(a => a.IsPrimary && a.AssignmentType == "PRIMARY"))
-            return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+            return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
         if (supAssignments.Count > 0)
         {
             var mentorMajors = supAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
-            return ToChecklistDto(checklist, gate.Code, FilterItemsByMajors(checklist.Items, mentorMajors), maskEvaluations: false);
+            return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, mentorMajors), maskEvaluations: false, ct);
         }
 
         // 4. Gate Reviewer on this gate (must be non-REVOKED and within ValidFrom..ValidUntil)
@@ -158,10 +158,10 @@ internal sealed partial class ProjectChecklistService
                 throw new ForbiddenException("Your gate reviewer assignment has been revoked or expired.", WorkflowErrorCodes.AssignmentRevoked);
 
             if (activeReviewerAssignments.Any(a => string.IsNullOrWhiteSpace(a.Scope) || string.Equals(a.Scope, "COMMON", StringComparison.OrdinalIgnoreCase)))
-                return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+                return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
 
             var reviewerMajors = activeReviewerAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
-            return ToChecklistDto(checklist, gate.Code, FilterItemsByMajors(checklist.Items, reviewerMajors), maskEvaluations: false);
+            return await ToChecklistDtoAsync(checklist, gate.Code, FilterItemsByMajors(checklist.Items, reviewerMajors), maskEvaluations: false, ct);
         }
 
         // 5. Active Team Member: PUBLISHED only, always masked (N6)
@@ -171,7 +171,7 @@ internal sealed partial class ProjectChecklistService
         {
             if (checklist.Status != "PUBLISHED")
                 throw new ForbiddenException("Students can only view PUBLISHED project checklists.", WorkflowErrorCodes.ScopeAccessDenied);
-            return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: true);
+            return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: true, ct);
         }
 
         // 6. Fail-closed for all unrelated users (prevents IDOR & N6 leakage)
@@ -229,7 +229,7 @@ internal sealed partial class ProjectChecklistService
         await db.SaveChangesAsync(ct);
 
         var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == checklist.GateInstanceId, ct);
-        return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
     }
 
     public async Task<ChecklistDiffPreviewDto> GetDiffPreviewAsync(long projectId, long checklistId, CancellationToken ct = default)
@@ -288,7 +288,7 @@ internal sealed partial class ProjectChecklistService
         if (checklist.Status == "PUBLISHED")
         {
             var g = await db.ProjectGateInstances.AsNoTracking().SingleAsync(x => x.Id == checklist.GateInstanceId, ct);
-            return ToChecklistDto(checklist, g.Code, checklist.Items, maskEvaluations: false);
+            return await ToChecklistDtoAsync(checklist, g.Code, checklist.Items, maskEvaluations: false, ct);
         }
 
         var now = Now;
@@ -317,7 +317,7 @@ internal sealed partial class ProjectChecklistService
             new Dictionary<string, object?> { ["projectId"] = projectId, ["gateInstanceId"] = checklist.GateInstanceId, ["version"] = checklist.Version }), ct);
 
         var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == checklist.GateInstanceId, ct);
-        return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
     }
 
     public async Task<ProjectGateChecklistDto> SubmitAdvisoryEvaluationAsync(long projectId, long checklistId, SubmitAdvisoryEvaluationRequest request, CancellationToken ct = default)
@@ -370,12 +370,14 @@ internal sealed partial class ProjectChecklistService
         checklist.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
         var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == checklist.GateInstanceId, ct);
-        return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
     }
 
     public async Task<ProjectGateChecklistDto> SubmitReviewerEvaluationAsync(long projectId, long checklistId, SubmitReviewerEvaluationRequest request, CancellationToken ct = default)
     {
-        var checklist = await db.ProjectGateChecklists.Include(c => c.Items)
+        var checklist = await db.ProjectGateChecklists
+            .Include(c => c.Items).ThenInclude(i => i.Reviews)
+            .Include(c => c.ReviewerDecisions)
             .SingleOrDefaultAsync(c => c.Id == checklistId && c.ProjectId == projectId, ct)
             ?? throw new NotFoundException("ProjectGateChecklist", checklistId);
         if (checklist.Status != "PUBLISHED")
@@ -391,13 +393,22 @@ internal sealed partial class ProjectChecklistService
                 && a.Status != "REVOKED"
                 && (a.ValidFrom == null || a.ValidFrom <= now)
                 && (a.ValidUntil == null || now <= a.ValidUntil))
-            .Select(a => new { a.Scope, a.MajorId })
+            .Select(a => new { a.Id, a.Scope, a.MajorId })
             .ToArrayAsync(ct);
         if (reviewerAssignments.Length == 0)
             throw new ForbiddenException("An active GATE_REVIEWER assignment on this gate is required to score the independent checklist column.");
 
         var hasAllScope = reviewerAssignments.Any(a => a.MajorId is null && a.Scope is "COMMON" or "HYBRID" or "ALL" or "");
         var allowedReviewerMajors = reviewerAssignments.Where(a => a.MajorId.HasValue).Select(a => a.MajorId!.Value).ToHashSet();
+
+        var allParticipantIds = checklist.Items.SelectMany(i => i.Reviews.Select(r => r.ReviewerUserId))
+            .Concat(checklist.Items.Where(i => i.ReviewerBy.HasValue).Select(i => i.ReviewerBy!.Value))
+            .Append(ActorId)
+            .Distinct()
+            .ToArray();
+        var participantNames = await db.Users.AsNoTracking()
+            .Where(u => allParticipantIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
 
         var byCode = checklist.Items.ToDictionary(i => i.ItemCode, StringComparer.OrdinalIgnoreCase);
         foreach (var entry in request.Items ?? [])
@@ -411,26 +422,75 @@ internal sealed partial class ProjectChecklistService
             if (entry.Score is not (0.0m or 0.5m or 1.0m))
                 throw new DomainException("Reviewer score must be 1.0 (Met), 0.5 (Partial), or 0.0 (Not Met).", "INVALID_CHECKLIST_SCORE");
 
-            var incomingNote = entry.Notes?.Trim();
-            if (item.ReviewerBy.HasValue && item.ReviewerBy.Value != ActorId && item.ReviewerScore.HasValue)
+            var incomingNote = string.IsNullOrWhiteSpace(entry.Notes) ? null : entry.Notes.Trim();
+            var matchingAssignment = reviewerAssignments.FirstOrDefault(a => item.MajorId.HasValue && a.MajorId == item.MajorId)
+                ?? reviewerAssignments[0];
+
+            // Backfill legacy scalar review on the fly if child table wasn't populated yet
+            if (item.Reviews.Count == 0 && item.ReviewerBy.HasValue && item.ReviewerScore.HasValue)
             {
-                // Preserve prior reviewer's evaluation without silent overwrite by averaging scores & appending attributed notes.
-                item.ReviewerScore = Math.Round((item.ReviewerScore.Value + entry.Score) / 2m, 2, MidpointRounding.AwayFromZero);
-                if (!string.IsNullOrWhiteSpace(incomingNote))
+                var legacyScore = item.ReviewerScore.Value >= 0.75m ? 1.00m
+                    : item.ReviewerScore.Value >= 0.25m ? 0.50m : 0.00m;
+                item.Reviews.Add(new ProjectGateChecklistItemReview
                 {
-                    var tagged = $"[Phản biện #{ActorId}]: {incomingNote}";
-                    item.ReviewerNotes = string.IsNullOrWhiteSpace(item.ReviewerNotes)
-                        ? tagged
-                        : item.ReviewerNotes.Contains(tagged, StringComparison.Ordinal)
-                            ? item.ReviewerNotes
-                            : $"{item.ReviewerNotes}\n{tagged}";
-                }
+                    ChecklistItemId = item.Id,
+                    ReviewerUserId = item.ReviewerBy.Value,
+                    Score = legacyScore,
+                    Notes = item.ReviewerNotes,
+                    EvaluatedAt = checklist.UpdatedAt,
+                    UpdatedAt = checklist.UpdatedAt
+                });
+            }
+
+            var existingReview = item.Reviews.SingleOrDefault(r => r.ReviewerUserId == ActorId);
+            if (existingReview is null)
+            {
+                item.Reviews.Add(new ProjectGateChecklistItemReview
+                {
+                    ChecklistItemId = item.Id,
+                    ReviewerAssignmentId = matchingAssignment.Id,
+                    ReviewerUserId = ActorId,
+                    Score = entry.Score,
+                    Notes = incomingNote,
+                    EvaluatedAt = now,
+                    UpdatedAt = now
+                });
             }
             else
             {
-                item.ReviewerScore = entry.Score;
-                item.ReviewerNotes = incomingNote;
-                item.ReviewerBy = ActorId;
+                existingReview.ReviewerAssignmentId = matchingAssignment.Id;
+                existingReview.Score = entry.Score;
+                existingReview.Notes = incomingNote;
+                existingReview.UpdatedAt = now;
+            }
+
+            // Recompute exact arithmetic mean across all distinct reviewers (idempotent on re-save!)
+            var orderedReviews = item.Reviews
+                .OrderBy(r => r.EvaluatedAt)
+                .ThenBy(r => r.ReviewerUserId)
+                .ToList();
+            item.ReviewerScore = Math.Round(orderedReviews.Average(r => r.Score), 2, MidpointRounding.AwayFromZero);
+            item.ReviewerBy = orderedReviews[0].ReviewerUserId;
+
+            var notedReviews = orderedReviews.Where(r => !string.IsNullOrWhiteSpace(r.Notes)).ToList();
+            if (notedReviews.Count == 0)
+            {
+                item.ReviewerNotes = null;
+            }
+            else if (notedReviews.Count == 1 && orderedReviews.Count == 1)
+            {
+                item.ReviewerNotes = notedReviews[0].Notes;
+            }
+            else
+            {
+                var combined = string.Join("\n", notedReviews.Select(r =>
+                {
+                    var label = participantNames.TryGetValue(r.ReviewerUserId, out var name) && !string.IsNullOrWhiteSpace(name)
+                        ? name
+                        : $"#{r.ReviewerUserId}";
+                    return $"[Phản biện {label}]: {r.Notes}";
+                }));
+                item.ReviewerNotes = combined.Length > 2000 ? combined[..2000] : combined;
             }
         }
 
@@ -439,18 +499,37 @@ internal sealed partial class ProjectChecklistService
             var rec = request.ReviewerRecommendation.Trim().ToUpperInvariant();
             if (rec is not ("PENDING" or "RECOMMEND_DEFENSE" or "NOT_RECOMMENDED"))
                 throw new DomainException("Invalid reviewer recommendation.", "INVALID_RECOMMENDATION");
-            // Preserve veto: if another reviewer already recorded NOT_RECOMMENDED, do not silently overwrite it with RECOMMEND_DEFENSE.
-            if (!(checklist.ReviewerRecommendation == "NOT_RECOMMENDED" && rec == "RECOMMEND_DEFENSE"
-                  && checklist.Items.Any(i => i.ReviewerBy.HasValue && i.ReviewerBy.Value != ActorId)))
+
+            var existingDecision = checklist.ReviewerDecisions.SingleOrDefault(d => d.ReviewerUserId == ActorId);
+            if (existingDecision is null)
             {
-                checklist.ReviewerRecommendation = rec;
+                checklist.ReviewerDecisions.Add(new ProjectGateChecklistReviewerDecision
+                {
+                    ChecklistId = checklist.Id,
+                    ReviewerUserId = ActorId,
+                    Recommendation = rec,
+                    UpdatedAt = now
+                });
             }
+            else
+            {
+                existingDecision.Recommendation = rec;
+                existingDecision.UpdatedAt = now;
+            }
+
+            // Aggregate across all reviewers: ANY NOT_RECOMMENDED veto wins regardless of save order.
+            var allRecs = checklist.ReviewerDecisions.Select(d => d.Recommendation).ToArray();
+            checklist.ReviewerRecommendation = allRecs.Any(r => r == "NOT_RECOMMENDED")
+                ? "NOT_RECOMMENDED"
+                : allRecs.Any(r => r == "RECOMMEND_DEFENSE")
+                    ? "RECOMMEND_DEFENSE"
+                    : "PENDING";
             checklist.Review3ConsensusStatus = ComputeConsensus(checklist.AdvisorRecommendation, checklist.ReviewerRecommendation);
         }
 
         checklist.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
         var gate = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == checklist.GateInstanceId, ct);
-        return ToChecklistDto(checklist, gate.Code, checklist.Items, maskEvaluations: false);
+        return await ToChecklistDtoAsync(checklist, gate.Code, checklist.Items, maskEvaluations: false, ct);
     }
 }

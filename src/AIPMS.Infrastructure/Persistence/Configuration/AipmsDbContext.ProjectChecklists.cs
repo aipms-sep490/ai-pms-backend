@@ -8,6 +8,8 @@ public partial class AipmsDbContext
     public virtual DbSet<ReviewGateChecklistTemplate> ReviewGateChecklistTemplates { get; set; } = null!;
     public virtual DbSet<ProjectGateChecklist> ProjectGateChecklists { get; set; } = null!;
     public virtual DbSet<ProjectGateChecklistItem> ProjectGateChecklistItems { get; set; } = null!;
+    public virtual DbSet<ProjectGateChecklistItemReview> ProjectGateChecklistItemReviews { get; set; } = null!;
+    public virtual DbSet<ProjectGateChecklistReviewerDecision> ProjectGateChecklistReviewerDecisions { get; set; } = null!;
 
     private static void ConfigureProjectChecklists(ModelBuilder b)
     {
@@ -106,6 +108,7 @@ public partial class AipmsDbContext
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasPrecision(0);
             e.HasIndex(x => new { x.GateInstanceId, x.Version }).IsUnique();
             e.HasMany(x => x.Items).WithOne().HasForeignKey(x => x.ChecklistId).OnDelete(DeleteBehavior.NoAction);
+            e.HasMany(x => x.ReviewerDecisions).WithOne().HasForeignKey(x => x.ChecklistId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<ProjectGateChecklistItem>(e =>
@@ -131,10 +134,38 @@ public partial class AipmsDbContext
             e.Property(x => x.AdvisoryStatus).HasColumnName("advisory_status").HasMaxLength(30).IsUnicode(false);
             e.Property(x => x.AdvisoryNotes).HasColumnName("advisory_notes").HasMaxLength(2000);
             e.Property(x => x.AdvisoryBy).HasColumnName("advisory_by");
-            e.Property(x => x.ReviewerScore).HasColumnName("reviewer_score").HasPrecision(3, 1);
+            e.Property(x => x.ReviewerScore).HasColumnName("reviewer_score").HasPrecision(4, 2);
             e.Property(x => x.ReviewerNotes).HasColumnName("reviewer_notes").HasMaxLength(2000);
             e.Property(x => x.ReviewerBy).HasColumnName("reviewer_by");
             e.HasIndex(x => new { x.ChecklistId, x.ItemCode }).IsUnique();
+            e.HasMany(x => x.Reviews).WithOne().HasForeignKey(x => x.ChecklistItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<ProjectGateChecklistItemReview>(e =>
+        {
+            e.ToTable("project_gate_checklist_item_reviews");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.ChecklistItemId).HasColumnName("checklist_item_id");
+            e.Property(x => x.ReviewerAssignmentId).HasColumnName("reviewer_assignment_id");
+            e.Property(x => x.ReviewerUserId).HasColumnName("reviewer_user_id");
+            e.Property(x => x.Score).HasColumnName("score").HasPrecision(3, 2);
+            e.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(2000);
+            e.Property(x => x.EvaluatedAt).HasColumnName("evaluated_at").HasPrecision(0);
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasPrecision(0);
+            e.HasIndex(x => new { x.ChecklistItemId, x.ReviewerUserId }).IsUnique();
+        });
+
+        b.Entity<ProjectGateChecklistReviewerDecision>(e =>
+        {
+            e.ToTable("project_gate_checklist_reviewer_decisions");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.ChecklistId).HasColumnName("checklist_id");
+            e.Property(x => x.ReviewerUserId).HasColumnName("reviewer_user_id");
+            e.Property(x => x.Recommendation).HasColumnName("recommendation").HasMaxLength(30).IsUnicode(false);
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasPrecision(0);
+            e.HasIndex(x => new { x.ChecklistId, x.ReviewerUserId }).IsUnique();
         });
     }
 }

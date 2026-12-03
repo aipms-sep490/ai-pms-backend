@@ -706,6 +706,93 @@ internal sealed partial class AcademicBlueprintService
             db.ProjectBlueprintSnapshots.Add(snap);
             await db.SaveChangesAsync(ct);
 
+            // BUG-16: Auto-instantiate DRAFT ProjectGateChecklists for each tracked gate from PUBLISHED master checklist templates (idempotent).
+            if (trackedGates.Count > 0)
+            {
+                var trackedGateIds = trackedGates.Select(g => g.Id).ToArray();
+                var existingChecklistGateIds = (await db.ProjectGateChecklists.AsNoTracking()
+                    .Where(c => trackedGateIds.Contains(c.GateInstanceId))
+                    .Select(c => c.GateInstanceId)
+                    .Distinct()
+                    .ToListAsync(ct)).ToHashSet();
+
+                var publishedChecklistTemplates = await db.ReviewGateChecklistTemplates.AsNoTracking()
+                    .Where(t => t.AcademicSemesterId == bp.AcademicSemesterId
+                        && t.TrackCode == bp.TrackCode
+                        && t.Status == "PUBLISHED")
+                    .OrderByDescending(t => t.Version)
+                    .ThenByDescending(t => t.Id)
+                    .ToListAsync(ct);
+
+                if (publishedChecklistTemplates.Count > 0)
+                {
+                    var seededAnyChecklist = false;
+                    foreach (var gateInstance in trackedGates)
+                    {
+                        if (existingChecklistGateIds.Contains(gateInstance.Id)) continue;
+                        var code = gateInstance.Code.Trim().ToUpperInvariant();
+                        var matchedTpl = publishedChecklistTemplates.FirstOrDefault(t =>
+                                string.Equals(t.Code, code, StringComparison.OrdinalIgnoreCase))
+                            ?? publishedChecklistTemplates.FirstOrDefault(t =>
+                                t.Code.StartsWith($"{code}_", StringComparison.OrdinalIgnoreCase)
+                                || t.Code.StartsWith($"{code}-", StringComparison.OrdinalIgnoreCase)
+                                || t.Code.EndsWith($"_{code}", StringComparison.OrdinalIgnoreCase)
+                                || t.Code.EndsWith($"-{code}", StringComparison.OrdinalIgnoreCase));
+                        if (matchedTpl is null) continue;
+
+                        List<AIPMS.Application.Features.ProjectChecklists.MasterChecklistItemDefinition> itemDefs;
+                        try
+                        {
+                            itemDefs = JsonSerializer.Deserialize<List<AIPMS.Application.Features.ProjectChecklists.MasterChecklistItemDefinition>>(
+                                matchedTpl.ItemsJson, JsonOpts) ?? [];
+                        }
+                        catch (JsonException)
+                        {
+                            itemDefs = [];
+                        }
+                        if (itemDefs.Count == 0) continue;
+
+                        var checklist = new ProjectGateChecklist
+                        {
+                            ProjectId = projectId,
+                            GateInstanceId = gateInstance.Id,
+                            TemplateId = matchedTpl.Id,
+                            Version = 1,
+                            Status = "DRAFT",
+                            AdvisorRecommendation = "PENDING",
+                            ReviewerRecommendation = "PENDING",
+                            Review3ConsensusStatus = "PENDING_RECOMMENDATIONS",
+                            ConcurrencyToken = Guid.NewGuid(),
+                            CreatedAt = activatedAtUtc,
+                            UpdatedAt = activatedAtUtc
+                        };
+                        foreach (var def in itemDefs)
+                        {
+                            checklist.Items.Add(new ProjectGateChecklistItem
+                            {
+                                ItemCode = def.ItemCode.Trim(),
+                                Section = def.Section.Trim(),
+                                TrackScope = def.TrackScope.Trim().ToUpperInvariant(),
+                                MajorId = def.MajorId,
+                                ConditionTag = string.IsNullOrWhiteSpace(def.ConditionTag) ? "NONE" : def.ConditionTag.Trim().ToUpperInvariant(),
+                                CoreQuestion = def.CoreQuestion.Trim(),
+                                Priority = def.Priority,
+                                Weight = def.Weight,
+                                IsApplicable = true
+                            });
+                        }
+                        db.ProjectGateChecklists.Add(checklist);
+                        seededAnyChecklist = true;
+                    }
+                    if (seededAnyChecklist)
+                        await db.SaveChangesAsync(ct);
+                }
+            }
+
+            // BUG-13: Eager-seed default project labels on ACTIVE activation so GET /labels never returns empty/id=0 on activated projects.
+            if (projectLabels is not null)
+                await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, ct);
+
             await auditTrail.RecordAsync(new AuditEntry(actorUserId, "ACADEMIC_BLUEPRINT_APPLIED", "PROJECT", projectId,
                 new Dictionary<string, object?> { ["blueprintId"] = bp.Id, ["version"] = bp.Version, ["gatesCreated"] = gatesCreated, ["sprintsCreated"] = sprintsCreated, ["milestonesCreated"] = milestonesCreated, ["tasksCreated"] = tasksCreated }), ct);
 

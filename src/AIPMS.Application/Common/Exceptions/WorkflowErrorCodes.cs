@@ -59,6 +59,7 @@ public static class WorkflowErrorCodes
     public const string RestrictedDelete = "RESTRICTED_DELETE";
     public const string Gate3NotPassed = "GATE_3_NOT_PASSED";
     public const string BlueprintNotPublished = "BLUEPRINT_NOT_PUBLISHED";
+    public const string PeriodCalendarNotConfigured = "PERIOD_CALENDAR_NOT_CONFIGURED";
     public const string ImmutableVersion = "IMMUTABLE_VERSION";
     public const string IdempotencyConflict = "IDEMPOTENCY_CONFLICT";
     public const string StaleEvidenceVersion = "STALE_EVIDENCE_VERSION";

@@ -170,6 +170,37 @@ internal sealed partial class DefenseSchedulerV4Service(
         return new(check.Id, check.ProjectId, check.RoomId, check.CheckedBy, check.Status, check.Notes, check.CheckedAt);
     }
 
+    public async Task<IReadOnlyList<DefenseTechCheckDto>> ListTechChecksAsync(long periodId, CancellationToken ct)
+    {
+        var (_, staffDeptId) = await RequireDepartmentStaffAsync(ct);
+        var period = await db.ProjectPeriods.AsNoTracking()
+            .Where(p => p.Id == periodId)
+            .Select(p => new { p.Id, p.AcademicSemesterId, OrganizationId = p.AcademicSemester.OrganizationId })
+            .SingleOrDefaultAsync(ct)
+            ?? throw new NotFoundException("ProjectPeriod", periodId);
+
+        var staffOrgId = await db.Departments.AsNoTracking()
+            .Where(d => d.Id == staffDeptId)
+            .Select(d => (long?)d.OrganizationId)
+            .SingleOrDefaultAsync(ct);
+        if (staffOrgId != period.OrganizationId)
+            throw new ForbiddenException("Project period is outside your organization scope.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var projectIds = await db.Projects.AsNoTracking()
+            .Where(p => p.Team.AcademicSemesterId == period.AcademicSemesterId
+                && p.ProjectMajors.Any(pm => pm.Major.DepartmentId == staffDeptId))
+            .Select(p => p.Id)
+            .ToArrayAsync(ct);
+        if (projectIds.Length == 0) return [];
+
+        return await db.Set<DefenseTechCheck>().AsNoTracking()
+            .Where(t => projectIds.Contains(t.ProjectId))
+            .OrderByDescending(t => t.CheckedAt)
+            .ThenByDescending(t => t.Id)
+            .Select(t => new DefenseTechCheckDto(t.Id, t.ProjectId, t.RoomId, t.CheckedBy, t.Status, t.Notes, t.CheckedAt))
+            .ToArrayAsync(ct);
+    }
+
     public async Task<DefenseSessionV4Dto> ScheduleSessionV4Async(ScheduleDefenseV4Request input, CancellationToken ct)
     {
         var (_, staffDeptId) = await RequireDepartmentStaffAsync(ct);

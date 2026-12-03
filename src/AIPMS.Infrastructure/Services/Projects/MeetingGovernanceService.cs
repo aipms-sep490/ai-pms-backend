@@ -131,8 +131,10 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
         await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(Actor, "MEETING_DECISION_SUPERSEDED", "MEETING_DECISION", original.Id,
             new Dictionary<string, object?> { ["meetingId"] = meetingId, ["projectId"] = meeting.ProjectId, ["supersededByDecisionId"] = replacement.Id }), ct);
+        await MeetingNotesHistory.Capture(db, meeting, Actor, now, ct);
         await tx.CommitAsync(ct);
-        return DecisionDto(replacement);
+        var deciderName = await db.Users.AsNoTracking().Where(u => u.Id == replacement.DecidedBy).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+        return DecisionDto(replacement, deciderName);
     }
 
     public async Task<MeetingActionItemDto> SaveAction(long meetingId, long? actionId, SaveMeetingActionItemRequest input, CancellationToken ct)

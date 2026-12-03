@@ -4,7 +4,7 @@ namespace AIPMS.Application.Features.ReviewGates;
 
 public sealed record ReviewGateRequirementInput(string Code, string Title, string? Description, string Type,
     string Scope, long? MajorId, long? TargetStudentId = null, string Verification = "HUMAN", bool Required = true,
-    string? TargetCardinality = null);
+    string? TargetCardinality = null, long? TemplateDocumentId = null);
 public sealed record ReviewGateDefinitionInput(string Code, int Sequence, string Title, string Objective,
     bool Required, bool BlockNextGate, bool BlocksDefense, DateTime? Start, DateTime? End,
     string ReviewerPolicy, string ReviewScope, IReadOnlyList<ReviewGateRequirementInput> Requirements,
@@ -24,7 +24,8 @@ public sealed record ReviewGateDefinitionDto(string Id, string Code, int Sequenc
     decimal? Weight = null);
 public sealed record ReviewGateRequirementDto(string Id, string Code, string Title, string? Description, string Type,
     string Scope, long? MajorId, long? TargetStudentId, string Verification, bool Required,
-    string TargetCardinality = "PROJECT");
+    string TargetCardinality = "PROJECT", long? TemplateDocumentId = null,
+    string? TemplateDocumentTitle = null, string? TemplateDocumentFileName = null);
 
 public sealed record StudentReviewTimelineDto(string ProjectId, string ProjectCode, string ProjectName, string ProjectMode,
     string Major, string EffectivePolicyVersion, string CurrentGateCode, IReadOnlyList<StudentGateInstanceDto> Gates,
@@ -51,7 +52,10 @@ public sealed record StudentGateRequirementDto(string Id, string Code, string Ti
     string VerificationStatus, ReviewGateArtifactDto? LatestArtifact, string? ReviewerFeedback,
     long? MajorId = null, long? TargetStudentId = null,
     IReadOnlyList<GateEvidenceVerificationSummaryDto>? Verifications = null,
-    int RequiredReviewerCount = 1);
+    int RequiredReviewerCount = 1,
+    long? TemplateDocumentId = null,
+    string? TemplateDocumentTitle = null,
+    string? TemplateDocumentFileName = null);
 public sealed record ReviewGateArtifactDto(int Version, string Filename, DateTime SubmittedAt, string SubmittedBy, string? Notes,
     string ContentType = "application/octet-stream", long SizeBytes = 0, string Sha256 = "", string DownloadUrl = "", string? LinkUrl = null,
     long? EvidenceId = null, string ScanStatus = "READY", string? ScanDetails = null,

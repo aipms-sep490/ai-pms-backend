@@ -687,7 +687,10 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         long? gateRequirementId,
         IReadOnlyList<string>? initialCriteria,
         long actorUserId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? taskCategory = null,
+        string? disciplineSubStatus = null,
+        string? handoffFlag = null)
     {
         var entity = await context.Tasks
             .Include(t => t.BoardLabels)
@@ -749,6 +752,31 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
                 if (entity.BoardLabels.All(b => b.Label != lbl))
                     entity.BoardLabels.Add(new AIPMS.Infrastructure.Persistence.Models.TaskBoardLabel { TaskId = taskId, Label = lbl });
         }
+        if (!string.IsNullOrWhiteSpace(taskCategory))
+        {
+            var discipline = AIPMS.Application.Features.ProjectLabels.TaskTaxonomyCatalog.ResolveCategoryDiscipline(taskCategory);
+            if (discipline == "UNKNOWN")
+                throw new AIPMS.Domain.Exceptions.DomainException(
+                    $"Unknown task category '{taskCategory}'.",
+                    AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.InvalidCategoryForMajor);
+            entity.TaskCategory = taskCategory.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(disciplineSubStatus))
+        {
+            var sub = disciplineSubStatus.Trim().ToUpperInvariant();
+            if (!AIPMS.Application.Features.ProjectLabels.TaskTaxonomyCatalog.ItSubStatuses.Contains(sub)
+                && !AIPMS.Application.Features.ProjectLabels.TaskTaxonomyCatalog.MktSubStatuses.Contains(sub))
+                throw new AIPMS.Domain.Exceptions.DomainException($"Invalid discipline sub-status '{disciplineSubStatus}'.", "INVALID_SUB_STATUS");
+            entity.DisciplineSubStatus = sub;
+        }
+        if (!string.IsNullOrWhiteSpace(handoffFlag))
+        {
+            var flag = handoffFlag.Trim().ToUpperInvariant();
+            if (!AIPMS.Application.Features.ProjectLabels.TaskTaxonomyCatalog.HandoffFlags.Contains(flag))
+                throw new AIPMS.Domain.Exceptions.DomainException($"Invalid handoff flag '{handoffFlag}'.", "INVALID_HANDOFF_FLAG");
+            entity.HandoffFlag = flag;
+            entity.HandoffFlaggedAt = flag == "NONE" ? null : now;
+        }
         if (initialCriteria is { Count: > 0 })
         {
             var order = 1;
@@ -799,7 +827,7 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
                 AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.RestrictedDelete);
         entity.DeletedAt = utcNow;
         entity.DeletedBy = actorUserId;
-        entity.RestoreUntilAt = utcNow.AddSeconds(5);
+        entity.RestoreUntilAt = utcNow.AddSeconds(7); // 5s UI undo timer + 2s network grace margin
         entity.UpdatedAt = utcNow;
         entity.ConcurrencyToken = Guid.NewGuid();
         await context.SaveChangesAsync(cancellationToken);

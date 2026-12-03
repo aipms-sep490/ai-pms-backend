@@ -135,7 +135,10 @@ public interface ITaskRepository
         long? gateRequirementId,
         IReadOnlyList<string>? initialCriteria,
         long actorUserId,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        string? taskCategory = null,
+        string? disciplineSubStatus = null,
+        string? handoffFlag = null) =>
         GetByIdAsync(taskId, cancellationToken)!;
 
     Task<long?> GetUserMajorIdAsync(long projectId, long userId, CancellationToken cancellationToken) =>

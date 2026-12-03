@@ -63,6 +63,8 @@ public sealed class HealthReadinessEndpointTests
             Assert.Equal("Healthy", doc.RootElement.GetProperty("checks").GetProperty("sql").GetProperty("status").GetString());
             Assert.Equal("Healthy", doc.RootElement.GetProperty("checks").GetProperty("storage").GetProperty("status").GetString());
             Assert.Equal("Healthy", doc.RootElement.GetProperty("checks").GetProperty("gotenberg").GetProperty("status").GetString());
+            Assert.Equal("Healthy", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("status").GetString());
+            Assert.Equal("disabled", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("detail").GetString());
             Assert.DoesNotContain("Server=", body, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(tempRoot, body, StringComparison.OrdinalIgnoreCase);
         }

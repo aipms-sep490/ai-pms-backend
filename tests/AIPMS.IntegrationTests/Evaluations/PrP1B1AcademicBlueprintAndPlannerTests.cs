@@ -174,6 +174,11 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
             ],
             IntegrationDeliverables: []);
 
+        // 0. BUG-08 Negative: Activate REGISTRATION period with 0 blueprints configured => 409 BLUEPRINT_NOT_PUBLISHED
+        var openZeroBp = await admin.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
+        Assert.Equal(HttpStatusCode.Conflict, openZeroBp.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.BlueprintNotPublished, await ReadProblemCode(openZeroBp));
+
         // 1. Create DRAFT IT_MKT blueprint (without INT-* initially)
         var created = await Body<AcademicBlueprintDto>(await leadStaff.PostAsJsonAsync("/api/v1/academic-blueprints",
             new CreateAcademicBlueprintRequest(s.Scope.SemesterId, AcademicTrackCodes.ItMkt, "BP-ITMKT", "Blueprint ITxMKT", leadDeptId, partDeptId, baseConfigNoInt)));
@@ -238,8 +243,21 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         Assert.Equal(HttpStatusCode.Conflict, editPublished.StatusCode);
         Assert.Equal(WorkflowErrorCodes.ImmutableVersion, await ReadProblemCode(editPublished));
 
-        // 8. Positive: Now REGISTRATION period opens cleanly!
-        var openRegOk = await admin.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
+        // 8a. BUG-08 Negative: Blueprint PUBLISHED but missing PeriodCalendar => 409 PERIOD_CALENDAR_NOT_CONFIGURED
+        var openRegNoCal = await leadStaff.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
+        Assert.Equal(HttpStatusCode.Conflict, openRegNoCal.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.PeriodCalendarNotConfigured, await ReadProblemCode(openRegNoCal));
+
+        await using (var db = database.CreateContext())
+        {
+            db.Set<AIPMS.Infrastructure.Persistence.Models.ProjectPeriodCalendar>().AddRange(
+                new() { ProjectPeriodId = regPeriodId, WorkingDaysOfWeek = 62, HolidaysJson = "[]", ConcurrencyToken = Guid.NewGuid(), CreatedAt = Now, UpdatedAt = Now },
+                new() { ProjectPeriodId = execPeriodId, WorkingDaysOfWeek = 62, HolidaysJson = "[]", ConcurrencyToken = Guid.NewGuid(), CreatedAt = Now, UpdatedAt = Now });
+            await db.SaveChangesAsync();
+        }
+
+        // 8b. Positive (BUG-15 + BUG-08): Organization-scoped Department Staff opens REGISTRATION cleanly once Blueprint & PeriodCalendar are ready!
+        var openRegOk = await leadStaff.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
         Assert.True(openRegOk.IsSuccessStatusCode, await openRegOk.Content.ReadAsStringAsync());
 
         // 9. Dry-Run Diff: non-mutating and explicitly preserves customized milestone & task
