@@ -123,6 +123,7 @@ public static class WorkflowErrorCodes
     public const string LegacyOneStepFinalLockDisabled = "LEGACY_ONE_STEP_FINAL_LOCK_DISABLED";
     public const string FinalLockPending = "FINAL_LOCK_PENDING";
     public const string EvaluationAlreadyStarted = "EVALUATION_ALREADY_STARTED";
+    public const string ColdPackageRequired = "COLD_PACKAGE_REQUIRED";
     public const string ColdPackageIncomplete = "COLD_PACKAGE_INCOMPLETE";
     public const string DefenseCommitteeRequired = "DEFENSE_COMMITTEE_REQUIRED";
     public const string DefenseRoomSchedulingDisabled = "DEFENSE_ROOM_SCHEDULING_DISABLED";

@@ -28,7 +28,8 @@ internal static class ColdEvaluationBinding
     internal static async Task<ColdEvidenceSet> Load(AipmsDbContext db, long projectId, CancellationToken ct)
     {
         var package = await db.Set<ColdPackage>().AsNoTracking().SingleOrDefaultAsync(p => p.ProjectId == projectId, ct);
-        if (package is null || package.Status != "LOCKED") throw new ConflictException("A locked COLD package is required.");
+        if (package is null || package.Status != "LOCKED")
+            throw new ConflictException("A locked COLD package is required.", WorkflowErrorCodes.ColdPackageRequired);
         var items = await db.Set<ColdChecklistItem>().AsNoTracking().Where(i => i.PackageId == package.Id).OrderBy(i => i.Id).ToArrayAsync(ct);
         var ids = items.Select(i => i.Id).ToArray();
         var rows = await db.Set<ColdSubmission>().AsNoTracking().Include(s => s.Files)
@@ -47,7 +48,7 @@ internal static class ColdEvaluationBinding
         if (rows.Length == 0 || rows.Any(r => r.Files.Count == 0)
             || rows.Select(r => r.ChecklistItemId).Distinct().Count() != rows.Length
             || items.Any(i => i.Required && rows.All(r => r.ChecklistItemId != i.Id)))
-            throw new ConflictException("The locked COLD package has no complete evidence for this target.");
+            throw new ConflictException("The locked COLD package has no complete evidence for this target.", WorkflowErrorCodes.ColdPackageIncomplete);
         var manifest = JsonSerializer.Serialize(new { package.Id, package.LockedAt, package.RegistrationSnapshotJson,
             Items = items.Select(i => new { i.Id, i.TemplateId, i.TemplateVersion, i.ReportType, i.Scope, i.MajorId, i.StudentId }),
             Versions = rows.Select(r => new { r.Id, r.ChecklistItemId, r.Version, r.LockedAt,

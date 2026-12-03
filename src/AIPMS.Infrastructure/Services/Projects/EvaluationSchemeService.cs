@@ -51,10 +51,33 @@ internal sealed partial class EvaluationSchemeService(AipmsDbContext db, IEvalua
             throw new ConflictException("Evaluation period is closed.", WorkflowErrorCodes.EvaluationWindowClosed);
         if (project.Status != "FINAL_SUBMISSION" || !await evaluations.HasLockedSubmissionAsync(projectId, ct))
             throw new ConflictException("A locked final-submission package is required.", WorkflowErrorCodes.FinalPackageRequired);
-        if (component.Stage == "COLD") await ColdEvaluationBinding.Capture(db, projectId, component.Scope, component.MajorId, studentId, ct);
-        if ((component.Stage is "COLD" or "DEFENSE") && !await db.Set<DefenseCommittee>().AnyAsync(
-            c => c.ProjectId == projectId && c.Status == "CONFIRMED", ct))
-            throw new ConflictException("Confirm the defense committee before assigning evaluators.", "DEFENSE_COMMITTEE_REQUIRED");
+        if (component.Stage is "COLD" or "DEFENSE")
+        {
+            var blockers = new List<AIPMS.Domain.Exceptions.BlockingRequirement>();
+            if (!await db.Set<DefenseCommittee>().AnyAsync(c => c.ProjectId == projectId && c.Status == "CONFIRMED", ct))
+            {
+                blockers.Add(new(WorkflowErrorCodes.DefenseCommitteeRequired, "Confirm the defense committee before assigning evaluators."));
+            }
+            if (component.Stage == "COLD")
+            {
+                try
+                {
+                    await ColdEvaluationBinding.Capture(db, projectId, component.Scope, component.MajorId, studentId, ct);
+                }
+                catch (ConflictException ex)
+                {
+                    blockers.Add(new(ex.Code ?? WorkflowErrorCodes.ColdPackageRequired, ex.Message));
+                }
+            }
+            if (blockers.Count > 0)
+            {
+                var primary = blockers[0];
+                throw new ConflictException(
+                    primary.Message,
+                    primary.Code,
+                    new AIPMS.Domain.Exceptions.ProblemMetadata(BlockingRequirements: blockers));
+            }
+        }
         var department = await db.Rubrics.Where(r => r.Id == rubricId).Select(r => r.DepartmentId!.Value).SingleAsync(ct);
         var slots = db.Set<EvaluationAssignment>().Where(a => a.ComponentId == componentId && a.StudentId == studentId && a.Status == "ACTIVE");
         var effectiveSlots = replacingAssignmentId.HasValue ? slots.Where(a => a.Id != replacingAssignmentId.Value) : slots;
