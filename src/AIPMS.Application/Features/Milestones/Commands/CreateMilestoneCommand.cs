@@ -41,10 +41,10 @@ public sealed class CreateMilestoneCommandHandler(
         // Verify project is ACTIVE (strict guard)
         await executionGuard.MustBeActiveAsync(request.ProjectId, cancellationToken);
 
-        // Verify user is authorized: Student Leader or Assigned Supervisor
-        if (!await repository.IsProjectLeaderOrSupervisorAsync(request.ProjectId, actorUserId, cancellationToken))
+        // Verify user is authorized: Primary Supervisor or Lead Department Staff (Student Leaders manage tasks only)
+        if (!await repository.CanManageMilestonesAsync(request.ProjectId, actorUserId, cancellationToken))
         {
-            throw new ForbiddenException("You are not authorized to create milestones for this project.");
+            throw new ForbiddenException("Các mốc đồ án đã được Bộ môn / Giảng viên hướng dẫn thiết lập. Trưởng nhóm sinh viên chỉ có quyền tạo và quản lý công việc trong các mốc này.");
         }
 
         // Validate milestone dates against execution window

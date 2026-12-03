@@ -47,10 +47,10 @@ public sealed class RemoveMilestoneDependencyCommandHandler(
 
         var projectId = milestone.ProjectId;
 
-        // Verify authorization: Student Leader or Assigned Supervisor
-        if (!await repository.IsProjectLeaderOrSupervisorAsync(projectId, actorUserId, cancellationToken))
+        // Verify authorization: Primary Supervisor or Lead Department Staff (Student Leaders manage tasks only)
+        if (!await repository.CanManageMilestonesAsync(projectId, actorUserId, cancellationToken))
         {
-            throw new ForbiddenException("You are not authorized to manage milestone dependencies for this project.");
+            throw new ForbiddenException("Các mốc đồ án đã được Bộ môn / Giảng viên hướng dẫn thiết lập. Trưởng nhóm sinh viên không có quyền thay đổi phụ thuộc mốc.");
         }
 
         await repository.RemoveDependencyAsync(

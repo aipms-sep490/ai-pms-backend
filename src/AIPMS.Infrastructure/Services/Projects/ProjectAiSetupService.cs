@@ -130,6 +130,11 @@ internal sealed partial class ProjectAiSetupService(
                     continue;
                 }
 
+                if (!isSupervisor)
+                {
+                    throw new ForbiddenException("Các mốc đồ án đã được Bộ môn / Giảng viên hướng dẫn thiết lập sẵn. Trưởng nhóm sinh viên chỉ được tạo công việc (task) trên các mốc hiện có.");
+                }
+
                 DateOnly? start = ParseDay(ms.StartDate);
                 DateOnly? due = ParseDay(ms.DueDate);
                 if (start.HasValue && due.HasValue && due < start)

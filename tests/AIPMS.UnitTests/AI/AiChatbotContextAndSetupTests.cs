@@ -118,7 +118,7 @@ public sealed class AiChatbotContextAndSetupTests
 
         // Non-leader member is rejected (403)
         var memberService = new ProjectAiSetupService(db, new FakeUser(2, ["STUDENT"]), guard, new NoopSender(), audit, clock);
-        var request = new ApplyProjectSetupRequest(
+        var newMilestoneRequest = new ApplyProjectSetupRequest(
             Guid.NewGuid(),
             99,
             [new("M1", null, "Mốc 2: Triển khai API", "Xây dựng các API cốt lõi", "2026-11-23", "2026-12-05")],
@@ -131,15 +131,35 @@ public sealed class AiChatbotContextAndSetupTests
                     ["Đủ test unit phân quyền"], ["T1"])
             ]);
 
-        await Assert.ThrowsAsync<ForbiddenException>(() => memberService.ApplyProjectSetupAsync(1, request, Ct));
+        await Assert.ThrowsAsync<ForbiddenException>(() => memberService.ApplyProjectSetupAsync(1, newMilestoneRequest, Ct));
         Assert.Equal(0, await db.TaskCriteria.CountAsync());
 
-        // Team leader applies successfully
+        // Student leader cannot create brand-new milestones via AI setup (department/supervisor owns milestones)
         var leaderService = new ProjectAiSetupService(db, new FakeUser(1, ["STUDENT"]), guard, new NoopSender(), audit, clock);
+        await Assert.ThrowsAsync<ForbiddenException>(() => leaderService.ApplyProjectSetupAsync(1, newMilestoneRequest, Ct));
+        Assert.Equal(0, await db.Milestones.CountAsync());
+
+        // Seed existing department milestone -> Student leader CAN attach deliverables & tasks onto it
+        var seededMilestone = new M.Milestone
+        {
+            Id = 10, ProjectId = 1, Title = "Mốc 2: Triển khai API", Status = "IN_PROGRESS",
+            StartDate = new DateOnly(2026, 11, 23), DueDate = new DateOnly(2026, 12, 5),
+            SortOrder = 1, CreatedBy = 1, CreatedAt = clock.GetUtcNow().UtcDateTime, UpdatedAt = clock.GetUtcNow().UtcDateTime,
+            ConcurrencyToken = Guid.NewGuid()
+        };
+        db.Milestones.Add(seededMilestone);
+        await db.SaveChangesAsync(Ct);
+
+        var request = newMilestoneRequest with
+        {
+            IdempotencyKey = Guid.NewGuid(),
+            Milestones = [new("M1", 10, "Mốc 2: Triển khai API", "Xây dựng các API cốt lõi", "2026-11-23", "2026-12-05")]
+        };
+
         var applied = await leaderService.ApplyProjectSetupAsync(1, request, Ct);
 
         Assert.False(applied.Replay);
-        Assert.Equal(1, applied.MilestonesCreated);
+        Assert.Equal(0, applied.MilestonesCreated);
         Assert.Equal(1, applied.DeliverablesCreated);
         Assert.Equal(2, applied.TasksCreated);
         Assert.Equal(3, applied.TaskCriteriaCreated);

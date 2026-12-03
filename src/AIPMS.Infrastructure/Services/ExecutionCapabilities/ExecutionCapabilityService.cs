@@ -30,12 +30,13 @@ internal sealed class ExecutionCapabilityService(
             .Select(x => new { x.Id, x.Status, x.RowVersion }).SingleAsync(cancellationToken);
         var active = project.Status == "ACTIVE";
         var manager = await IsProjectManager(projectId, cancellationToken);
+        var canManageMilestones = await CanManageMilestones(projectId, cancellationToken);
         var isTeamMember = await tasks.IsUserActiveTeamMemberAsync(projectId, Actor, cancellationToken);
         var execution = new[]
         {
             Action("create_task", (manager || isTeamMember) && active, !active ? "PROJECT_NOT_ACTIVE" : "ACTIVE_TEAM_MEMBER_OR_MANAGER_REQUIRED"),
-            Action("create_milestone", manager && active, !active ? "PROJECT_NOT_ACTIVE" : "PROJECT_MANAGER_REQUIRED"),
-            Action("reorder_milestones", manager && active, !active ? "PROJECT_NOT_ACTIVE" : "PROJECT_MANAGER_REQUIRED"),
+            Action("create_milestone", canManageMilestones && active, !active ? "PROJECT_NOT_ACTIVE" : "MILESTONE_MANAGEMENT_RESTRICTED"),
+            Action("reorder_milestones", canManageMilestones && active, !active ? "PROJECT_NOT_ACTIVE" : "MILESTONE_MANAGEMENT_RESTRICTED"),
             Action("create_progress_report", isTeamMember && active, !active ? "PROJECT_NOT_ACTIVE" : "ACTIVE_TEAM_MEMBER_REQUIRED"),
             Action("schedule_meeting", manager && active, !active ? "PROJECT_NOT_ACTIVE" : "PROJECT_MANAGER_REQUIRED")
         };
@@ -99,14 +100,14 @@ internal sealed class ExecutionCapabilityService(
             .SingleOrDefaultAsync(cancellationToken) ?? throw new NotFoundException("Milestone", milestoneId);
         await RequireProjectAccess(row.ProjectId, cancellationToken);
         var active = row.ProjectStatus == "ACTIVE";
-        var manager = await IsProjectManager(row.ProjectId, cancellationToken);
-        var writable = active && manager && row.Status is not "CANCELLED" and not "COMPLETED";
-        var reason = !active ? "PROJECT_NOT_ACTIVE" : !manager ? "PROJECT_MANAGER_REQUIRED" : "MILESTONE_NOT_WRITABLE";
+        var canManageMilestones = await CanManageMilestones(row.ProjectId, cancellationToken);
+        var writable = active && canManageMilestones && row.Status is not "CANCELLED" and not "COMPLETED";
+        var reason = !active ? "PROJECT_NOT_ACTIVE" : !canManageMilestones ? "MILESTONE_MANAGEMENT_RESTRICTED" : "MILESTONE_NOT_WRITABLE";
         var actions = new[]
         {
             Action("update_milestone", writable, reason),
             Action("delete_milestone", writable, reason),
-            Action("reorder_milestones", active && manager, !active ? "PROJECT_NOT_ACTIVE" : "PROJECT_MANAGER_REQUIRED")
+            Action("reorder_milestones", active && canManageMilestones, !active ? "PROJECT_NOT_ACTIVE" : "MILESTONE_MANAGEMENT_RESTRICTED")
         };
         return new("MILESTONE", row.Id, row.ProjectId, row.ProjectStatus, row.ConcurrencyToken.ToString("N"), actions, row.Status);
     }
@@ -119,6 +120,9 @@ internal sealed class ExecutionCapabilityService(
 
     private Task<bool> IsProjectManager(long projectId, CancellationToken cancellationToken) =>
         tasks.IsProjectLeaderOrSupervisorAsync(projectId, Actor, cancellationToken);
+
+    private Task<bool> CanManageMilestones(long projectId, CancellationToken cancellationToken) =>
+        AIPMS.Infrastructure.Services.Projects.ProjectExecutionAuthority.CanManageMilestonesAsync(db, projectId, Actor, cancellationToken);
 
     private async Task<bool> IsScopedMentor(long taskId, long projectId, CancellationToken cancellationToken)
     {

@@ -40,6 +40,9 @@ public interface IMilestoneRepository
 
     Task<bool> IsProjectLeaderOrSupervisorAsync(long projectId, long userId, CancellationToken cancellationToken);
 
+    Task<bool> CanManageMilestonesAsync(long projectId, long userId, CancellationToken cancellationToken) =>
+        IsProjectLeaderOrSupervisorAsync(projectId, userId, cancellationToken);
+
     Task<bool> MilestoneBelongsToProjectAsync(long milestoneId, long projectId, CancellationToken cancellationToken);
 
     Task AcquireProjectDependencyLockAsync(long projectId, CancellationToken cancellationToken);

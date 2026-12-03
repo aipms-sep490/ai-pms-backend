@@ -40,10 +40,10 @@ public sealed class DeleteMilestoneCommandHandler(
         // Verify project is ACTIVE (strict guard)
         await executionGuard.MustBeActiveForMilestoneAsync(request.Id, cancellationToken);
 
-        // Verify user is authorized: Student Leader or Assigned Supervisor
-        if (!await repository.IsProjectLeaderOrSupervisorAsync(milestone.ProjectId, actorUserId, cancellationToken))
+        // Verify user is authorized: Primary Supervisor or Lead Department Staff (Student Leaders manage tasks only)
+        if (!await repository.CanManageMilestonesAsync(milestone.ProjectId, actorUserId, cancellationToken))
         {
-            throw new ForbiddenException("You are not authorized to delete milestones for this project.");
+            throw new ForbiddenException("Các mốc đồ án đã được Bộ môn / Giảng viên hướng dẫn thiết lập. Trưởng nhóm sinh viên không có quyền xóa mốc.");
         }
 
         // Safe Deletion Policy: Reject if tasks exist

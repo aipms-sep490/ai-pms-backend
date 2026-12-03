@@ -146,6 +146,9 @@ public sealed class MilestoneRepository(AipmsDbContext context) : IMilestoneRepo
         return await AIPMS.Infrastructure.Services.Projects.ProjectExecutionAuthority.IsManagerAsync(context, projectId, userId, cancellationToken);
     }
 
+    public Task<bool> CanManageMilestonesAsync(long projectId, long userId, CancellationToken cancellationToken) =>
+        AIPMS.Infrastructure.Services.Projects.ProjectExecutionAuthority.CanManageMilestonesAsync(context, projectId, userId, cancellationToken);
+
     public Task<bool> MilestoneBelongsToProjectAsync(long milestoneId, long projectId, CancellationToken cancellationToken) =>
         context.Milestones.AsNoTracking().AnyAsync(m => m.Id == milestoneId && m.ProjectId == projectId, cancellationToken);
 
