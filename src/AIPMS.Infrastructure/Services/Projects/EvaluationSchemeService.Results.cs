@@ -342,8 +342,9 @@ internal sealed partial class EvaluationSchemeService
             Policy = frozenPolicy is null ? null : new { frozenPolicy.Id, frozenPolicy.Version, frozenPolicy.Status, frozenPolicy.SnapshotJson },
             PackageId = package.Id, project.Status, Contributions = contributions, Evaluations = frozen, Blockers = blockers, Warnings = warnings });
         var token = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(inputs)));
+        var affectedStudentCount = target is not null ? 1 : students.Length;
         var preview = new ProjectResultPreviewDto(projectId, final.HasValue && blockers.Count == 0, blockers.Distinct().ToArray(), final, scheme.PassThreshold,
-            evaluated.Outcome, token, contributions, breakdown, evaluated.OutcomeDetail, warnings.Count > 0 ? warnings : null);
+            evaluated.Outcome, token, contributions, breakdown, evaluated.OutcomeDetail, warnings.Count > 0 ? warnings : null, affectedStudentCount);
         return new(preview, scheme, package.Id, target?.MajorId, inputs);
     }
     public Task<ProjectResultPreviewDto> PreviewAsync(long projectId, long? studentId, CancellationToken ct) => evaluations.InTransactionAsync(async () =>

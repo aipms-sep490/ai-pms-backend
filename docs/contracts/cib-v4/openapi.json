@@ -94357,6 +94357,10 @@
               "$ref": "#/components/schemas/PreDefenseDraftItemDto"
             },
             "nullable": true
+          },
+          "activeMemberCount": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -97326,6 +97330,10 @@
               "$ref": "#/components/schemas/ResultWarningDto"
             },
             "nullable": true
+          },
+          "affectedStudentCount": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -100067,6 +100075,13 @@
           "equipmentTagsJson": {
             "type": "string",
             "nullable": true
+          },
+          "equipmentTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -101408,6 +101423,13 @@
           },
           "equipmentTagsJson": {
             "type": "string",
+            "nullable": true
+          },
+          "equipmentTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
             "nullable": true
           }
         },
@@ -102880,6 +102902,10 @@
           },
           "markProfilesVerified": {
             "type": "boolean"
+          },
+          "officialRosterReference": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false

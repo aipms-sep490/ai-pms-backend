@@ -70,7 +70,15 @@ public sealed class FinalSubmissionDraftWorkflow(IFinalSubmissionDraftRepository
         var before = await repository.GetAsync(projectId, ct);
         if (before is not null && string.Equals(before.LockWorkflowStatus, "PENDING_SUPERVISOR_LOCK", StringComparison.OrdinalIgnoreCase))
             throw new ConflictException("The final submission draft is awaiting supervisor lock approval and cannot be edited.", WorkflowErrorCodes.FinalLockPending);
-        if (expectedToken is null && before is not null) throw new ConflictException("A final-submission draft already exists for this project.");
+        var isUntouchedAutoSeededDraft = before is not null
+            && before.VersionIds.Count == 0
+            && string.IsNullOrWhiteSpace(before.Notes)
+            && string.Equals(before.LockWorkflowStatus, "OPEN", StringComparison.OrdinalIgnoreCase)
+            && before.LockRequestedBy is null
+            && before.LockedBySupervisorId is null
+            && before.ForceLockedBy is null;
+        if (expectedToken is null && before is not null && !isUntouchedAutoSeededDraft)
+            throw new ConflictException("A final-submission draft already exists for this project.");
         if (expectedToken is not null)
         {
             if (before is null) throw new NotFoundException("FinalSubmissionDraft", projectId);
@@ -89,7 +97,7 @@ public sealed class FinalSubmissionDraftWorkflow(IFinalSubmissionDraftRepository
         var blockers = await FinalSubmissionRules.Blockers(repository, project, period, now, ct);
         if (blockers.Count != 0) throw new ConflictException(string.Join(", ", blockers));
         var saved = await repository.SaveAsync(projectId, periodId, notes?.Trim(), versionIds, actor, now, ct);
-        await audit.RecordAsync(new(actor, before is null ? "FINAL_SUBMISSION_DRAFT_CREATED" : "FINAL_SUBMISSION_DRAFT_UPDATED",
+        await audit.RecordAsync(new(actor, before is null || isUntouchedAutoSeededDraft ? "FINAL_SUBMISSION_DRAFT_CREATED" : "FINAL_SUBMISSION_DRAFT_UPDATED",
             "FINAL_SUBMISSION_DRAFT", saved.Id, new Dictionary<string, object?> { ["before"] = before, ["after"] = saved }), ct);
         // Recheck time after persistence/audit; a request that crosses the deadline must roll back.
         var result = await Detail(saved, project, ct);

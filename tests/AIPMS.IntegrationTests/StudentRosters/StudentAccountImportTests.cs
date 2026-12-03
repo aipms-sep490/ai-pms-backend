@@ -115,4 +115,144 @@ public sealed class StudentAccountImportTests(TeamDatabaseFixture database) : IC
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains("ADMIN_NOT_ACADEMIC_AUTHORITY", body);
     }
+
+    private async Task<long> SeedDualRoleAdminStaff(long departmentId)
+    {
+        await using var db = database.CreateContext();
+        var adminRole = await db.Roles.SingleOrDefaultAsync(x => x.Code == "ADMIN")
+            ?? db.Roles.Add(new() { Code = "ADMIN", Name = "Admin", IsSystemRole = true }).Entity;
+        var staffRole = await db.Roles.SingleOrDefaultAsync(x => x.Code == "DEPARTMENT_STAFF")
+            ?? db.Roles.Add(new() { Code = "DEPARTMENT_STAFF", Name = "Department Staff", IsSystemRole = true }).Entity;
+        await db.SaveChangesAsync();
+
+        var user = new AIPMS.Infrastructure.Persistence.Generated.Models.User
+        {
+            Email = $"dual-{Guid.NewGuid():N}@example.test",
+            FullName = "Dual Role Admin Staff",
+            PasswordHash = "unused",
+            Status = "ACTIVE",
+            DepartmentId = departmentId,
+            UserRoleUsers = [new() { RoleId = adminRole.Id }, new() { RoleId = staffRole.Id }]
+        };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        return user.Id;
+    }
+
+    [Fact]
+    public async Task Commit_allows_mark_profiles_verified_for_dual_role_staff_with_official_roster_reference()
+    {
+        var scenario = await database.SeedAsync();
+        long seDeptId;
+        await using (var db = database.CreateContext())
+            seDeptId = await db.Majors.Where(m => m.Id == scenario.SeMajorId).Select(m => m.DepartmentId).SingleAsync();
+
+        var dualActor = await SeedDualRoleAdminStaff(seDeptId);
+        using var app = new TeamTestFactory(database, scenario);
+        using var client = app.CreateAuthenticatedClient(dualActor, roles: ["ADMIN", "DEPARTMENT_STAFF"]);
+
+        var input = Row();
+        var preview = await Preview(client, scenario.SeMajorId, input);
+        Assert.True(preview.CanCommit);
+
+        const string rosterRef = "QD-2026-SE-ROSTER-001";
+        var response = await client.PostAsJsonAsync(Root + "commit",
+            new StudentAccountImportCommit(
+                scenario.SeMajorId,
+                preview.Rows.Select(x => x.Account).ToArray(),
+                RequireGoogleSso: true,
+                MarkProfilesVerified: true,
+                OfficialRosterReference: rosterRef));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        var result = (await response.Content.ReadFromJsonAsync<StudentAccountImportResult>())!;
+        Assert.Equal(1, result.Created);
+        Assert.True(result.ProfilesMarkedVerified);
+
+        await using var verifyDb = database.CreateContext();
+        var created = await verifyDb.Users.SingleAsync(u => u.Email == input.Email);
+        Assert.Equal("VERIFIED", created.AcademicProfileStatus);
+        Assert.Equal(dualActor, created.AcademicProfileReviewedBy);
+        Assert.True(await verifyDb.AcademicProfileVerifications.AnyAsync(v => v.UserId == created.Id && v.Status == "VERIFIED"));
+
+        var audit = await verifyDb.AuditLogs
+            .OrderByDescending(a => a.Id)
+            .FirstAsync(a => a.ActorUserId == dualActor && a.Action == "STUDENT_ACCOUNTS_IMPORTED");
+        Assert.Contains(rosterRef, audit.DetailsJson ?? "", StringComparison.Ordinal);
+        Assert.Contains("officialRosterReference", audit.DetailsJson ?? "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Commit_rejects_mark_profiles_verified_with_422_when_official_roster_reference_missing()
+    {
+        var scenario = await database.SeedAsync();
+        long seDeptId;
+        await using (var db = database.CreateContext())
+            seDeptId = await db.Majors.Where(m => m.Id == scenario.SeMajorId).Select(m => m.DepartmentId).SingleAsync();
+
+        var dualActor = await SeedDualRoleAdminStaff(seDeptId);
+        using var app = new TeamTestFactory(database, scenario);
+        using var client = app.CreateAuthenticatedClient(dualActor, roles: ["ADMIN", "DEPARTMENT_STAFF"]);
+
+        var input = Row();
+        var preview = await Preview(client, scenario.SeMajorId, input);
+        Assert.True(preview.CanCommit);
+
+        var response = await client.PostAsJsonAsync(Root + "commit",
+            new StudentAccountImportCommit(
+                scenario.SeMajorId,
+                preview.Rows.Select(x => x.Account).ToArray(),
+                RequireGoogleSso: true,
+                MarkProfilesVerified: true,
+                OfficialRosterReference: "   "));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("OFFICIAL_ROSTER_REFERENCE_REQUIRED", body);
+
+        await using var verifyDb = database.CreateContext();
+        Assert.False(await verifyDb.Users.AnyAsync(u => u.Email == input.Email));
+    }
+
+    [Fact]
+    public async Task Commit_rejects_mark_profiles_verified_with_403_when_dual_role_staff_in_wrong_department()
+    {
+        var scenario = await database.SeedAsync();
+        long otherDeptId;
+        await using (var db = database.CreateContext())
+        {
+            var orgId = await db.Majors.Where(m => m.Id == scenario.SeMajorId).Select(m => m.Department.OrganizationId).SingleAsync();
+            var otherDept = new AIPMS.Infrastructure.Persistence.Generated.Models.Department
+            {
+                OrganizationId = orgId,
+                Code = "MKT_" + Guid.NewGuid().ToString("N")[..5],
+                Name = "Other Department",
+                IsActive = true
+            };
+            db.Departments.Add(otherDept);
+            await db.SaveChangesAsync();
+            otherDeptId = otherDept.Id;
+        }
+
+        var wrongDeptDualActor = await SeedDualRoleAdminStaff(otherDeptId);
+        using var app = new TeamTestFactory(database, scenario);
+        using var client = app.CreateAuthenticatedClient(wrongDeptDualActor, roles: ["ADMIN", "DEPARTMENT_STAFF"]);
+
+        var input = Row();
+        var preview = await Preview(client, scenario.SeMajorId, input);
+        Assert.True(preview.CanCommit);
+
+        var response = await client.PostAsJsonAsync(Root + "commit",
+            new StudentAccountImportCommit(
+                scenario.SeMajorId,
+                preview.Rows.Select(x => x.Account).ToArray(),
+                RequireGoogleSso: true,
+                MarkProfilesVerified: true,
+                OfficialRosterReference: "QD-2026-WRONG-DEPT"));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("ADMIN_NOT_ACADEMIC_AUTHORITY", body);
+
+        await using var verifyDb = database.CreateContext();
+        Assert.False(await verifyDb.Users.AnyAsync(u => u.Email == input.Email));
+    }
 }

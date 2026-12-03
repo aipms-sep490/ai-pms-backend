@@ -39,10 +39,16 @@ public sealed class OnnxProgressRiskPredictor : IMlProgressRiskPredictor, IDispo
     {
         this.logger = logger;
         var configuredPath = options.Value.ProgressRiskOnnxModelPath;
-        var onnxPath = ResolveModelFile(configuredPath, "progress_risk_ensemble.onnx");
-        var metaPath = ResolveModelFile(
-            string.IsNullOrWhiteSpace(configuredPath) ? "" : Path.ChangeExtension(configuredPath, ".json"),
-            "progress_risk_metadata.json");
+        var hasExplicitPath = !string.IsNullOrWhiteSpace(configuredPath);
+        var onnxPath = ResolveModelFile(configuredPath, "progress_risk_ensemble.onnx", allowFallbackWhenConfigured: false);
+        if (hasExplicitPath && onnxPath is null)
+        {
+            logger.LogWarning("Configured ONNX Progress Risk model path was not found; skipping bundled fallback so readiness reflects unavailable state.");
+        }
+
+        var metaPath = onnxPath is not null
+            ? ResolveMetadataFile(configuredPath, onnxPath, "progress_risk_metadata.json")
+            : null;
 
         if (metaPath is not null)
         {
@@ -217,10 +223,15 @@ public sealed class OnnxProgressRiskPredictor : IMlProgressRiskPredictor, IDispo
             .ToArray();
     }
 
-    private static string? ResolveModelFile(string configuredPath, string fileName)
+    private static string? ResolveModelFile(string configuredPath, string fileName, bool allowFallbackWhenConfigured = true)
     {
-        if (!string.IsNullOrWhiteSpace(configuredPath) && File.Exists(configuredPath))
-            return configuredPath;
+        if (!string.IsNullOrWhiteSpace(configuredPath))
+        {
+            if (File.Exists(configuredPath))
+                return configuredPath;
+            if (!allowFallbackWhenConfigured)
+                return null;
+        }
 
         var candidates = new[]
         {
@@ -230,6 +241,26 @@ public sealed class OnnxProgressRiskPredictor : IMlProgressRiskPredictor, IDispo
             Path.Combine(Directory.GetCurrentDirectory(), "src", "AIPMS.AI", "Models", "Artifacts", fileName),
         };
         return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static string? ResolveMetadataFile(string configuredOnnxPath, string resolvedOnnxPath, string defaultMetadataFileName)
+    {
+        if (!string.IsNullOrWhiteSpace(configuredOnnxPath))
+        {
+            var sidecarByName = Path.ChangeExtension(configuredOnnxPath, ".json");
+            if (File.Exists(sidecarByName))
+                return sidecarByName;
+        }
+
+        var onnxDir = Path.GetDirectoryName(resolvedOnnxPath);
+        if (!string.IsNullOrWhiteSpace(onnxDir))
+        {
+            var siblingMeta = Path.Combine(onnxDir, defaultMetadataFileName);
+            if (File.Exists(siblingMeta))
+                return siblingMeta;
+        }
+
+        return ResolveModelFile("", defaultMetadataFileName, allowFallbackWhenConfigured: true);
     }
 
     public void Dispose() => session?.Dispose();

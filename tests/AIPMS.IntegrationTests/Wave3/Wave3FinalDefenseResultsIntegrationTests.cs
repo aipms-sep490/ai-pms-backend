@@ -271,12 +271,14 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         // GET lock-status -> OPEN
         var initialStatus = await Body<PreDefenseLockStatusDto>(await leader.GetAsync($"/api/v1/projects/{s.ProjectId}/final-submission/lock-status"));
         Assert.Equal("OPEN", initialStatus.LockWorkflowStatus);
+        Assert.True(initialStatus.ActiveMemberCount > 0);
 
         // Step 1: Request lock -> PENDING_SUPERVISOR_LOCK
         var requested = await Body<PreDefenseLockStatusDto>(await leader.PostAsJsonAsync(
             $"/api/v1/projects/{s.ProjectId}/final-submission/request-lock",
             new RequestFinalLockRequest(draft.ConcurrencyToken)));
         Assert.Equal("PENDING_SUPERVISOR_LOCK", requested.LockWorkflowStatus);
+        Assert.Equal(initialStatus.ActiveMemberCount, requested.ActiveMemberCount);
 
         // Negative: Editing draft while PENDING_SUPERVISOR_LOCK -> 409 FINAL_LOCK_PENDING
         var editWhilePending = await leader.PutAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission-draft",
@@ -289,6 +291,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
             $"/api/v1/projects/{s.ProjectId}/final-submission/supervisor-lock",
             new SupervisorFinalLockDecisionRequest("RETURN_TO_OPEN", "Please verify appendix", requested.DraftConcurrencyToken)));
         Assert.Equal("OPEN", returned.LockWorkflowStatus);
+        Assert.Equal(initialStatus.ActiveMemberCount, returned.ActiveMemberCount);
 
         // Re-request and Step 2b: Supervisor signs LOCK -> unified FinalSubmission + ColdManifestSha256
         var reRequested = await Body<PreDefenseLockStatusDto>(await leader.PostAsJsonAsync(
@@ -299,6 +302,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
             new SupervisorFinalLockDecisionRequest("LOCK", "Approved for defense", reRequested.DraftConcurrencyToken)));
         Assert.Equal("LOCKED", locked.LockWorkflowStatus);
         Assert.Equal("FINAL_SUBMISSION", locked.ProjectStatus);
+        Assert.Equal(initialStatus.ActiveMemberCount, locked.ActiveMemberCount);
         Assert.NotNull(locked.FinalSubmissionId);
         Assert.False(string.IsNullOrWhiteSpace(locked.ColdManifestSha256));
 
@@ -312,6 +316,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
             new ReopenFinalLockRequest("Student uploaded wrong appendix before evaluation", locked.DraftConcurrencyToken)));
         Assert.Equal("OPEN", reopened.LockWorkflowStatus);
         Assert.Equal("ACTIVE", reopened.ProjectStatus);
+        Assert.Equal(initialStatus.ActiveMemberCount, reopened.ActiveMemberCount);
 
         // Expire final submission deadline -> ADMIN cannot Force-Lock (403); Lead Staff CAN Force-Lock after deadline
         await using (var db = database.CreateContext())

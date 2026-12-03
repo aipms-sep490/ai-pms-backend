@@ -353,4 +353,138 @@ public sealed class PrP2BOptionalDefenseSchedulerTests(EvaluationDraftDatabaseFi
         Assert.Equal(HttpStatusCode.Forbidden, revokedGrading.StatusCode);
         Assert.Equal(WorkflowErrorCodes.AssignmentRevoked, await ReadProblemCode(revokedGrading));
     }
+
+    [Fact]
+    public async Task General_room_cluster_equipment_tags_roundtrip_timezone_conversion_and_tech_check_listing()
+    {
+        var s = await database.Seed(true);
+        long itMajorId, mktMajorId, committeeValidId, itOnlyRoomId;
+
+        await using (var db = database.CreateContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == s.ProjectId);
+            project.TrackCode = "IT_MKT";
+            itMajorId = await db.ProjectMajors.Where(pm => pm.ProjectId == s.ProjectId).Select(pm => pm.MajorId).FirstAsync();
+            var mktDeptId = (await db.Users.SingleAsync(u => u.Id == s.Scope.Users.OtherLecturer)).DepartmentId!.Value;
+            var mktMajor = new M.Major { DepartmentId = mktDeptId, Code = "MKT_" + Guid.NewGuid().ToString("N")[..4], Name = "Marketing", IsActive = true };
+            db.Majors.Add(mktMajor);
+            await db.SaveChangesAsync();
+            mktMajorId = mktMajor.Id;
+            db.ProjectMajors.Add(new M.ProjectMajor { ProjectId = s.ProjectId, MajorId = mktMajorId });
+
+            var lecturerRoleId = await db.Roles.Where(r => r.Code == "LECTURER").Select(r => r.Id).SingleAsync();
+            M.User MakeLecturer(string tag, long deptId) => new()
+            {
+                Email = $"cl11_{tag}_{Guid.NewGuid():N}@e2e.invalid",
+                FullName = $"Lecturer {tag}",
+                PasswordHash = "unused",
+                Status = "ACTIVE",
+                DepartmentId = deptId,
+                UserRoleUsers = [new() { RoleId = lecturerRoleId }]
+            };
+            var u1 = MakeLecturer("G1", s.Scope.Users.DepartmentId);
+            var u2 = MakeLecturer("G2", s.Scope.Users.DepartmentId);
+            var u3 = MakeLecturer("G3", mktDeptId);
+            var u4 = MakeLecturer("G4", mktDeptId);
+            db.Users.AddRange(u1, u2, u3, u4);
+
+            var itOnlyRoom = new Room
+            {
+                Code = "ITONLY_" + Guid.NewGuid().ToString("N")[..4],
+                Building = "Beta",
+                Floor = 2,
+                Capacity = 40,
+                Status = "ACTIVE",
+                RoomClusterType = "IT",
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            db.Set<Room>().Add(itOnlyRoom);
+            await db.SaveChangesAsync();
+            itOnlyRoomId = itOnlyRoom.Id;
+
+            var committee = new DefenseCommittee
+            {
+                ProjectId = s.ProjectId,
+                Name = "CL-11 Valid IT_MKT Committee",
+                Status = "CONFIRMED",
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                Members =
+                [
+                    new() { UserId = u1.Id, MajorId = itMajorId, Role = "CHAIR" },
+                    new() { UserId = u2.Id, MajorId = itMajorId, Role = "MEMBER" },
+                    new() { UserId = u3.Id, MajorId = mktMajorId, Role = "SECRETARY" },
+                    new() { UserId = u4.Id, MajorId = mktMajorId, Role = "MEMBER" }
+                ]
+            };
+            db.Set<DefenseCommittee>().Add(committee);
+            await db.SaveChangesAsync();
+            committeeValidId = committee.Id;
+        }
+
+        using var app = new EvaluationFactory(database);
+        using var admin = app.CreateAuthenticatedClient(s.Scope.Users.Admin, roles: ["ADMIN"]);
+        using var staff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["DEPARTMENT_STAFF"]);
+        using var student = app.CreateAuthenticatedClient(s.Scope.Users.Student, roles: ["STUDENT"]);
+
+        // 1. Positive: Create & roundtrip GENERAL room using EquipmentTags[]
+        var roomCode = "GEN_" + Guid.NewGuid().ToString("N")[..5].ToUpperInvariant();
+        var createdRoom = await Body<RoomDto>(await staff.PostAsJsonAsync("/api/v1/rooms",
+            new SaveRoomRequest(roomCode, "Gamma", 3, 45, "ACTIVE", null, "GENERAL", null, ["PROJECTOR", "HDMI", "MIC"])));
+        Assert.Equal("GENERAL", createdRoom.RoomClusterType);
+        Assert.Equal(["PROJECTOR", "HDMI", "MIC"], createdRoom.EquipmentTags);
+        Assert.Equal("[\"PROJECTOR\",\"HDMI\",\"MIC\"]", createdRoom.EquipmentTagsJson);
+
+        var listedRooms = await Body<RoomDto[]>(await staff.GetAsync("/api/v1/rooms?building=Gamma"));
+        var fetched = Assert.Single(listedRooms, r => r.Id == createdRoom.Id);
+        Assert.Equal("GENERAL", fetched.RoomClusterType);
+        Assert.Equal(["PROJECTOR", "HDMI", "MIC"], fetched.EquipmentTags);
+
+        var updatedRoom = await Body<RoomDto>(await staff.PutAsJsonAsync($"/api/v1/rooms/{createdRoom.Id}",
+            new SaveRoomRequest(roomCode, "Gamma", 3, 50, "ACTIVE", createdRoom.ConcurrencyToken, "GENERAL", null, ["SMARTBOARD", "HDMI"])));
+        Assert.Equal(["SMARTBOARD", "HDMI"], updatedRoom.EquipmentTags);
+        Assert.Equal("[\"SMARTBOARD\",\"HDMI\"]", updatedRoom.EquipmentTagsJson);
+
+        // 2. Negative: Invalid cluster type and blank equipment tag -> 400 BadRequest
+        var badCluster = await staff.PostAsJsonAsync("/api/v1/rooms",
+            new SaveRoomRequest("BAD_" + Guid.NewGuid().ToString("N")[..4], "Gamma", 1, 20, "ACTIVE", null, "UNKNOWN_TYPE"));
+        Assert.Equal(HttpStatusCode.BadRequest, badCluster.StatusCode);
+
+        var blankTag = await staff.PostAsJsonAsync("/api/v1/rooms",
+            new SaveRoomRequest("TAG_" + Guid.NewGuid().ToString("N")[..4], "Gamma", 1, 20, "ACTIVE", null, "GENERAL", null, [" "]));
+        Assert.Equal(HttpStatusCode.BadRequest, blankTag.StatusCode);
+
+        // 3. Timezone conversion (BUG-09): +07:00 offset converts cleanly to UTC (-7h) rather than forcing SpecifyKind
+        var futureDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(6));
+        if (futureDate.DayOfWeek == DayOfWeek.Sunday) futureDate = futureDate.AddDays(1);
+        var vnOffsetDate = futureDate.AddDays(-2);
+        var rawPatch = new StringContent(
+            $"{{\"enableDefenseRoomScheduling\":true,\"coldWindowEndAt\":\"{vnOffsetDate:yyyy-MM-dd}T17:00:00+07:00\",\"defenseBufferHours\":12}}",
+            System.Text.Encoding.UTF8,
+            "application/json");
+        var tzRes = await Body<PeriodDefenseRoomSchedulingDto>(
+            await admin.PatchAsync($"/api/v1/academic/project-periods/{s.PeriodId}/defense-room-scheduling", rawPatch));
+        Assert.True(tzRes.EnableDefenseRoomScheduling);
+        Assert.Equal(new DateTime(vnOffsetDate.Year, vnOffsetDate.Month, vnOffsetDate.Day, 10, 0, 0, DateTimeKind.Utc), tzRes.ColdWindowEndAt);
+
+        // 4. Negative: IT_MKT project rejected on IT-only room (422), accepted on GENERAL room (201)
+        var itOnlyReject = await staff.PostAsJsonAsync("/api/v1/defense-scheduling/v4/sessions",
+            new ScheduleDefenseV4Request(s.ProjectId, committeeValidId, itOnlyRoomId, futureDate, 1));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, itOnlyReject.StatusCode);
+
+        var generalSession = await Body<DefenseSessionV4Dto>(await staff.PostAsJsonAsync("/api/v1/defense-scheduling/v4/sessions",
+            new ScheduleDefenseV4Request(s.ProjectId, committeeValidId, createdRoom.Id, futureDate, 1)));
+        Assert.Equal(createdRoom.Id, generalSession.RoomId);
+        Assert.Equal(60, generalSession.SlotDurationMinutes);
+
+        // 5. Tech-check POST + GET /tech-checks positive & negative (student forbidden 403)
+        var recorded = await Body<DefenseTechCheckDto>(await staff.PostAsJsonAsync("/api/v1/defense-scheduling/v4/tech-checks",
+            new RecordDefenseTechCheckRequest(s.ProjectId, createdRoom.Id, "PASSED", "General hall AV ready")));
+        var techChecks = await Body<DefenseTechCheckDto[]>(await staff.GetAsync($"/api/v1/defense-scheduling/v4/tech-checks?periodId={s.PeriodId}"));
+        Assert.Contains(techChecks, t => t.Id == recorded.Id && t.RoomId == createdRoom.Id && t.Status == "PASSED");
+
+        var studentForbidden = await student.GetAsync($"/api/v1/defense-scheduling/v4/tech-checks?periodId={s.PeriodId}");
+        Assert.Equal(HttpStatusCode.Forbidden, studentForbidden.StatusCode);
+    }
 }

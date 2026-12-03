@@ -243,7 +243,8 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
                         continue;
                     foreach (var room in rooms.Values.Where(r => r.Capacity >= candidate.Seats
                         && (!candidate.IsInterdisciplinary || string.IsNullOrWhiteSpace(r.RoomClusterType)
-                            || string.Equals(r.RoomClusterType, "INTERDISCIPLINARY", StringComparison.OrdinalIgnoreCase)))
+                            || string.Equals(r.RoomClusterType, "INTERDISCIPLINARY", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(r.RoomClusterType, "GENERAL", StringComparison.OrdinalIgnoreCase)))
                         .OrderByDescending(r => allocations.Count(a => a.RoomId == r.Id && candidates[a.ProjectId].MajorId == candidate.MajorId))
                         .ThenBy(r => r.Id))
                     {

@@ -182,7 +182,8 @@ public sealed record PreDefenseLockStatusDto(
     string? LastReturnReason = null,
     DateTime? LastReturnedAt = null,
     string? DraftNotes = null,
-    IReadOnlyList<PreDefenseDraftItemDto>? DraftItems = null);
+    IReadOnlyList<PreDefenseDraftItemDto>? DraftItems = null,
+    int ActiveMemberCount = 0);
 
 public sealed record RequestFinalLockRequest(string? ConcurrencyToken = null);
 

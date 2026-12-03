@@ -3,6 +3,7 @@ param(
     [string]$ConnectionString = $env:AIPMS_TEST_SQL_CONNECTION,
     [string]$OutputPath = (Join-Path ([IO.Path]::GetTempPath()) ('aipms-smoke-9stages-' + [Guid]::NewGuid().ToString('N') + '.json')),
     [string]$DatabaseName = ('AI_PMS_E2E_' + [Guid]::NewGuid().ToString('N')),
+    [switch]$DemoRequireWorkingAgreement,
     [switch]$Drop
 )
 
@@ -52,6 +53,12 @@ try {
     $connection.Open()
 
     # 2. Apply idempotent 3-Track Pilot Config (IT_ONLY, MKT_ONLY, IT_MKT)
+    if ($DemoRequireWorkingAgreement) {
+        $ctxCmd = $connection.CreateCommand()
+        $ctxCmd.CommandText = "EXEC sys.sp_set_session_context @key = N'pilot_require_working_agreement', @value = 1;"
+        [void]$ctxCmd.ExecuteNonQuery()
+        $ctxCmd.Dispose()
+    }
     $seedCmd = $connection.CreateCommand()
     $seedCmd.CommandTimeout = 120
     $seedCmd.CommandText = $pilotSeedSql
@@ -86,6 +93,7 @@ INSERT @actors VALUES
 (N'smoke.staff.it@e2e.invalid',     N'Smoke IT Staff',        @deptIt,  NULL,      N'DEPARTMENT_STAFF', NULL),
 (N'smoke.staff.mkt@e2e.invalid',    N'Smoke MKT Staff',       @deptMkt, NULL,      N'DEPARTMENT_STAFF', NULL),
 (N'smoke.sup.it@e2e.invalid',       N'Smoke IT Supervisor',   @deptIt,  NULL,      N'LECTURER',         NULL),
+(N'smoke.sup.mkt@e2e.invalid',      N'Smoke MKT Supervisor',  @deptMkt, NULL,      N'LECTURER',         NULL),
 (N'smoke.mentor.it@e2e.invalid',    N'Smoke IT Mentor',       @deptIt,  NULL,      N'LECTURER',         NULL),
 (N'smoke.mentor.mkt@e2e.invalid',   N'Smoke MKT Mentor',      @deptMkt, NULL,      N'LECTURER',         NULL),
 (N'smoke.gate.rev1@e2e.invalid',    N'Smoke Gate Reviewer 1', @deptIt,  NULL,      N'LECTURER',         NULL),
@@ -99,7 +107,11 @@ INSERT @actors VALUES
 (N'smoke.it2.leader@e2e.invalid',   N'Smoke IT2 Leader',      @deptIt,  @majorSe,  N'STUDENT',          N'SMK-IT-04'),
 (N'smoke.it2.member@e2e.invalid',   N'Smoke IT2 Member',      @deptIt,  @majorSe,  N'STUDENT',          N'SMK-IT-05'),
 (N'smoke.mkt.leader@e2e.invalid',   N'Smoke MKT Leader',      @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-01'),
-(N'smoke.mkt.member@e2e.invalid',   N'Smoke MKT Member',      @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-02');
+(N'smoke.mkt.member@e2e.invalid',   N'Smoke MKT Member',      @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-02'),
+(N'smoke.mkt.member2@e2e.invalid',  N'Smoke MKT Member 2',    @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-03'),
+(N'smoke.mkt2.leader@e2e.invalid',  N'Smoke MKT2 Leader',     @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-04'),
+(N'smoke.mkt2.member@e2e.invalid',  N'Smoke MKT2 Member',     @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-05'),
+(N'smoke.mkt2.member2@e2e.invalid', N'Smoke MKT2 Member 2',   @deptMkt, @majorMkt, N'STUDENT',          N'SMK-MK-06');
 
 MERGE dbo.users AS t
 USING @actors AS s ON t.email = s.email

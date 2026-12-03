@@ -88,6 +88,46 @@ public sealed class ChatRealtimeTests(FinalSubmissionDraftDatabaseFixture fixtur
     }
 
     [Fact]
+    public async Task Raw_websocket_without_origin_succeeds_for_authenticated_mobile_and_rejects_spoofed_origin_or_anonymous()
+    {
+        var s = await fixture.Seed();
+        await using var app = new Factory(fixture.ConnectionString);
+        using var mobileClient = app.CreateAuthenticatedClient(s.Users.Student);
+
+        // 1. Positive (CL-18 / BUG-05): Raw WebSocket upgrade to /hubs/chat with Bearer JWT and NO Origin header -> 101 Switching Protocols + SignalR handshake {}
+        var mobileWs = app.Server.CreateWebSocketClient();
+        mobileWs.ConfigureRequest = req =>
+        {
+            req.Headers.Remove("Origin");
+            req.Headers["Authorization"] = mobileClient.DefaultRequestHeaders.Authorization!.ToString();
+        };
+        using var socket = await mobileWs.ConnectAsync(new Uri("ws://localhost/hubs/chat"), CancellationToken.None);
+        Assert.Equal(WebSocketState.Open, socket.State);
+        await socket.SendAsync(Encoding.UTF8.GetBytes("{\"protocol\":\"json\",\"version\":1}\u001e"), WebSocketMessageType.Text, true, CancellationToken.None);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var buffer = new byte[4096];
+        var handshake = await socket.ReceiveAsync(buffer, timeout.Token);
+        Assert.StartsWith("{}", Encoding.UTF8.GetString(buffer, 0, handshake.Count));
+        socket.Abort();
+
+        // 2. Negative: Spoofed untrusted Origin on raw WebSocket -> rejected (403 Forbidden)
+        var spoofedWs = app.Server.CreateWebSocketClient();
+        spoofedWs.ConfigureRequest = req =>
+        {
+            req.Headers["Origin"] = "https://evil.example";
+            req.Headers["Authorization"] = mobileClient.DefaultRequestHeaders.Authorization!.ToString();
+        };
+        var spoofedEx = await Assert.ThrowsAnyAsync<Exception>(() => spoofedWs.ConnectAsync(new Uri("ws://localhost/hubs/chat"), CancellationToken.None));
+        Assert.Contains("403", spoofedEx.Message, StringComparison.Ordinal);
+
+        // 3. Negative: Raw WebSocket without Origin AND without Bearer JWT -> rejected (401 Unauthorized)
+        var anonWs = app.Server.CreateWebSocketClient();
+        anonWs.ConfigureRequest = req => req.Headers.Remove("Origin");
+        var anonEx = await Assert.ThrowsAnyAsync<Exception>(() => anonWs.ConnectAsync(new Uri("ws://localhost/hubs/chat"), CancellationToken.None));
+        Assert.Contains("401", anonEx.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Password_change_invalidates_an_already_connected_socket()
     {
         var s=await fixture.Seed();await using var app=new Factory(fixture.ConnectionString);using var client=app.CreateAuthenticatedClient(s.Users.Student);

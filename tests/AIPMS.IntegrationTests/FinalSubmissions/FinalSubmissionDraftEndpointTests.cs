@@ -438,6 +438,59 @@ public sealed class FinalSubmissionDraftEndpointTests(FinalSubmissionDraftDataba
         Assert.Equal("ACTIVE", (await db.Projects.FindAsync(s.ProjectId))!.Status);
     }
 
+    [Fact]
+    public async Task Auto_seeded_empty_draft_upgrades_idempotently_on_first_post_while_populated_draft_rejects_duplicate_post_and_no_fallback_without_final_period()
+    {
+        // 1. Project with FINAL_SUBMISSION period: blueprint/activation eager-seeds an empty draft;
+        //    GET returns 200, first POST upgrades idempotently (201), second POST returns 409 Conflict.
+        var s = await database.Seed();
+        var version = await database.Version(s);
+        using var app = new Factory(database);
+        using (var scope = app.Services.CreateScope())
+        {
+            var bpService = scope.ServiceProvider.GetRequiredService<AIPMS.Application.Features.AcademicBlueprints.Abstractions.IAcademicBlueprintService>();
+            await bpService.ApplyBlueprintToProjectAsync(s.ProjectId, s.Users.Staff, Now, null, CancellationToken.None);
+        }
+
+        using var leader = app.CreateAuthenticatedClient(s.Users.Student);
+        var seededGet = await leader.GetAsync(Route(s.ProjectId));
+        Assert.Equal(HttpStatusCode.OK, seededGet.StatusCode);
+        var seededDraft = await Body<FinalSubmissionDraftDto>(seededGet);
+        Assert.Empty(seededDraft.Items);
+        Assert.Null(seededDraft.Notes);
+        Assert.Equal(s.PeriodId, seededDraft.ProjectPeriodId);
+
+        // First POST upgrades the untouched auto-seeded draft cleanly instead of 409
+        var postResp = await leader.PostAsJsonAsync(Route(s.ProjectId), Input(s, version));
+        Assert.Equal(HttpStatusCode.Created, postResp.StatusCode);
+        var upgraded = await Body<FinalSubmissionDraftDto>(postResp);
+        Assert.Equal(seededDraft.Id, upgraded.Id);
+        Assert.Equal("Notes", upgraded.Notes);
+        Assert.Equal(version, Assert.Single(upgraded.Items).DeliverableVersionId);
+
+        // Second POST on populated draft still returns 409 Conflict
+        var duplicatePost = await leader.PostAsJsonAsync(Route(s.ProjectId), Input(s, version));
+        Assert.Equal(HttpStatusCode.Conflict, duplicatePost.StatusCode);
+
+        // 2. Negative: Project whose semester has ONLY an EXECUTION period (no FINAL_SUBMISSION) must NEVER eager-seed a draft
+        var sNoFinal = await database.Seed();
+        await using (var db = database.CreateContext())
+        {
+            var finalPeriod = await db.ProjectPeriods.SingleAsync(p => p.Id == sNoFinal.PeriodId);
+            finalPeriod.PeriodType = "EXECUTION";
+            await db.SaveChangesAsync();
+        }
+        using (var scope = app.Services.CreateScope())
+        {
+            var bpService = scope.ServiceProvider.GetRequiredService<AIPMS.Application.Features.AcademicBlueprints.Abstractions.IAcademicBlueprintService>();
+            await bpService.ApplyBlueprintToProjectAsync(sNoFinal.ProjectId, sNoFinal.Users.Staff, Now, null, CancellationToken.None);
+        }
+        await using (var verifyDb = database.CreateContext())
+        {
+            Assert.False(await verifyDb.Set<FinalSubmissionDraft>().AnyAsync(d => d.ProjectId == sNoFinal.ProjectId));
+        }
+    }
+
     private sealed class DraftClock(DateTime now) : TimeProvider
     {
         public DateTime Now { get; set; } = now;

@@ -4947,7 +4947,7 @@ BEGIN
         EXEC(N'ALTER TABLE dbo.rooms ADD equipment_tags_json nvarchar(1000) NULL');
 
     IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'ck_rooms_cluster_type')
-        EXEC(N'ALTER TABLE dbo.rooms ADD CONSTRAINT ck_rooms_cluster_type CHECK (room_cluster_type IS NULL OR room_cluster_type IN (''IT'',''MKT'',''INTERDISCIPLINARY''))');
+        EXEC(N'ALTER TABLE dbo.rooms ADD CONSTRAINT ck_rooms_cluster_type CHECK (room_cluster_type IS NULL OR room_cluster_type IN (''IT'',''MKT'',''INTERDISCIPLINARY'',''GENERAL''))');
 END;
 
 IF COL_LENGTH(N'dbo.defense_sessions', N'schedule_policy_version') IS NULL

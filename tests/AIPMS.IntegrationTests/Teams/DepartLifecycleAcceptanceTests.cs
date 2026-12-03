@@ -253,11 +253,13 @@ public sealed partial class InterdisciplinaryWorkflowTests
         {
             var resultUrl = $"/api/v1/projects/{project.Id}/students/{studentId}/result";
             var preview = await Body<ProjectResultPreviewDto>(await staff.GetAsync(resultUrl + "/preview"));
+            Assert.Equal(1, preview.AffectedStudentCount);
             var result = await Body<StudentResultDto>(await staff.PostAsJsonAsync(resultUrl, new PublishProjectResultRequest(preview.ConfirmationToken)));
             Assert.Equal(8m, result.TotalScore);
         }
         var projectResultUrl = $"/api/v1/projects/{project.Id}/result";
         var projectPreview = await Body<ProjectResultPreviewDto>(await staff.GetAsync(projectResultUrl + "/preview"));
+        Assert.Equal(resultStudents.Length, projectPreview.AffectedStudentCount);
         if (interdisciplinary)
             Assert.Equal(HttpStatusCode.Forbidden, (await adminClient.PostAsJsonAsync(projectResultUrl,
                 new PublishProjectResultRequest(projectPreview.ConfirmationToken))).StatusCode);

@@ -409,6 +409,14 @@ internal sealed partial class AcademicBlueprintService
             {
                 if (projectLabels is not null)
                     await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, ct);
+                if (locked.Status == "ACTIVE")
+                {
+                    var existingSemesterId = await db.Teams.AsNoTracking()
+                        .Where(t => t.Id == locked.TeamId)
+                        .Select(t => t.AcademicSemesterId)
+                        .SingleAsync(ct);
+                    await EnsureFinalSubmissionDraftSeededAsync(projectId, existingSemesterId, actorUserId, activatedAtUtc, ct);
+                }
                 if (tx is not null) await tx.CommitAsync(ct);
                 return new ProjectBlueprintSnapshotDto(existingSnap.Id, existingSnap.ProjectId, existingSnap.BlueprintId,
                     existingSnap.BlueprintVersion, existingSnap.AppliedBy, existingSnap.AppliedAt, 0, 0, 0, 0, true);
@@ -432,6 +440,11 @@ internal sealed partial class AcademicBlueprintService
             {
                 if (projectLabels is not null)
                     await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, ct);
+                var fallbackSemesterId = await db.Teams.AsNoTracking()
+                    .Where(t => t.Id == locked.TeamId)
+                    .Select(t => t.AcademicSemesterId)
+                    .SingleAsync(ct);
+                await EnsureFinalSubmissionDraftSeededAsync(projectId, fallbackSemesterId, actorUserId, activatedAtUtc, ct);
                 if (tx is not null) await tx.CommitAsync(ct);
                 return null;
             }
@@ -811,6 +824,9 @@ internal sealed partial class AcademicBlueprintService
             if (projectLabels is not null)
                 await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, ct);
 
+            // CL-16 / BUG-21: Eager-seed empty FinalSubmissionDraft ONLY when a FINAL_SUBMISSION period exists in this semester.
+            await EnsureFinalSubmissionDraftSeededAsync(projectId, project.Team.AcademicSemesterId, actorUserId, activatedAtUtc, ct);
+
             await auditTrail.RecordAsync(new AuditEntry(actorUserId, "ACADEMIC_BLUEPRINT_APPLIED", "PROJECT", projectId,
                 new Dictionary<string, object?> { ["blueprintId"] = bp.Id, ["version"] = bp.Version, ["gatesCreated"] = gatesCreated, ["sprintsCreated"] = sprintsCreated, ["milestonesCreated"] = milestonesCreated, ["tasksCreated"] = tasksCreated }), ct);
 
@@ -858,5 +874,39 @@ internal sealed partial class AcademicBlueprintService
             if (tx is not null) await tx.RollbackAsync(CancellationToken.None);
             throw;
         }
+    }
+
+    private async Task EnsureFinalSubmissionDraftSeededAsync(long projectId, long semesterId, long actorUserId, DateTime activatedAtUtc, CancellationToken ct)
+    {
+        if (await db.Set<FinalSubmissionDraft>().AsNoTracking().AnyAsync(d => d.ProjectId == projectId, ct))
+            return;
+        if (await db.Set<FinalSubmission>().AsNoTracking().AnyAsync(s => s.ProjectId == projectId, ct))
+            return;
+
+        var finalPeriod = await db.ProjectPeriods.AsNoTracking()
+            .Where(p => p.AcademicSemesterId == semesterId
+                && p.PeriodType == PeriodTypes.FinalSubmission
+                && p.Status != SemesterStatuses.Archived)
+            .OrderByDescending(p => p.Status == SemesterStatuses.Active)
+            .ThenBy(p => p.StartAt)
+            .ThenBy(p => p.Id)
+            .FirstOrDefaultAsync(ct);
+
+        if (finalPeriod is null)
+            return;
+
+        db.Set<FinalSubmissionDraft>().Add(new FinalSubmissionDraft
+        {
+            ProjectId = projectId,
+            ProjectPeriodId = finalPeriod.Id,
+            Notes = null,
+            CreatedBy = actorUserId,
+            UpdatedBy = actorUserId,
+            CreatedAt = activatedAtUtc,
+            UpdatedAt = activatedAtUtc,
+            ConcurrencyToken = Guid.NewGuid(),
+            LockWorkflowStatus = "OPEN"
+        });
+        await db.SaveChangesAsync(ct);
     }
 }
