@@ -272,10 +272,12 @@ internal sealed class DefenseChangeRequestService(AipmsDbContext db, ICurrentUse
         var committeeSize = await db.Set<DefenseCommitteeMember>().AsNoTracking()
             .Where(m => m.CommitteeId == session.CommitteeId).Select(m => m.UserId).Distinct().CountAsync(ct);
         var requiredSeats = groupSize + committeeSize;
-        return await db.Set<Room>().AsNoTracking().Where(r => r.Status == "ACTIVE" && r.Capacity >= requiredSeats)
+        var rooms = await db.Set<Room>().AsNoTracking().Where(r => r.Status == "ACTIVE" && r.Capacity >= requiredSeats)
             .OrderBy(r => r.Building).ThenBy(r => r.Floor).ThenBy(r => r.Code)
-            .Select(r => new RoomDto(r.Id, r.Code, r.Building, r.Floor, r.Capacity,
-                r.Status, r.ConcurrencyToken.ToString("N"), r.RoomClusterType, r.EquipmentTagsJson)).ToArrayAsync(ct);
+            .ToArrayAsync(ct);
+        return rooms.Select(r => new RoomDto(r.Id, r.Code, r.Building, r.Floor, r.Capacity,
+            r.Status, r.ConcurrencyToken.ToString("N"), r.RoomClusterType, r.EquipmentTagsJson,
+            DefenseCatalogService.ParseEquipmentTags(r.EquipmentTagsJson))).ToArray();
     }
 
     public async Task<IReadOnlyList<DefenseChangeRequestDto>> List(long periodId, string? status, CancellationToken ct)

@@ -119,7 +119,9 @@ internal sealed partial class DefenseSchedulerV4Service(
             ?? throw new NotFoundException("ProjectPeriod", periodId);
         period.EnableDefenseRoomScheduling = input.EnableDefenseRoomScheduling;
         period.ColdWindowEndAt = input.ColdWindowEndAt.HasValue
-            ? DateTime.SpecifyKind(input.ColdWindowEndAt.Value, DateTimeKind.Utc)
+            ? (input.ColdWindowEndAt.Value.Kind == DateTimeKind.Unspecified
+                ? DateTime.SpecifyKind(input.ColdWindowEndAt.Value, DateTimeKind.Utc)
+                : input.ColdWindowEndAt.Value.ToUniversalTime())
             : null;
         period.DefenseBufferHours = input.DefenseBufferHours;
         period.UpdatedAt = Now;
@@ -328,8 +330,9 @@ internal sealed partial class DefenseSchedulerV4Service(
             ?? throw new NotFoundException("Room", input.RoomId);
 
         if (isInterdisciplinary && !string.IsNullOrWhiteSpace(room.RoomClusterType)
-            && !string.Equals(room.RoomClusterType, "INTERDISCIPLINARY", StringComparison.OrdinalIgnoreCase))
-            throw new DomainException("Interdisciplinary defense requires an INTERDISCIPLINARY cluster room.", WorkflowErrorCodes.ValidationFailed);
+            && !string.Equals(room.RoomClusterType, "INTERDISCIPLINARY", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(room.RoomClusterType, "GENERAL", StringComparison.OrdinalIgnoreCase))
+            throw new DomainException("Interdisciplinary defense requires an INTERDISCIPLINARY or GENERAL cluster room.", WorkflowErrorCodes.ValidationFailed);
 
         var activeStudentCount = project.Team.TeamMembers.Count(m => m.LeftAt == null);
         if (room.Capacity < activeStudentCount + memberUserIds.Length)
@@ -424,7 +427,8 @@ internal sealed partial class DefenseSchedulerV4Service(
         var memberIds = await db.Set<DefenseCommitteeMember>().AsNoTracking()
             .Where(m => m.CommitteeId == session.CommitteeId).Select(m => m.UserId).ToArrayAsync(ct);
         var activeRooms = await db.Set<Room>().AsNoTracking()
-            .Where(r => r.Status == "ACTIVE" && (!isInterdisciplinary || r.RoomClusterType == null || r.RoomClusterType == "INTERDISCIPLINARY"))
+            .Where(r => r.Status == "ACTIVE" && (!isInterdisciplinary || r.RoomClusterType == null
+                || r.RoomClusterType == "INTERDISCIPLINARY" || r.RoomClusterType == "GENERAL"))
             .OrderBy(r => r.Id).Take(10).ToArrayAsync(ct);
 
         var baseDate = DateOnly.FromDateTime(new DateTimeOffset(startUtc).ToOffset(VietnamOffset).Date);

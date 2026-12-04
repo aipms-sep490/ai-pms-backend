@@ -1,3 +1,4 @@
+using AIPMS.Application.Common.Security;
 using AIPMS.Application.Features.AcademicTracking;
 using AIPMS.Application.Features.AcademicTracking.Abstractions;
 using Microsoft.AspNetCore.Authorization;
@@ -21,6 +22,7 @@ public sealed class DefenseSchedulerV4Controller(IDefenseSchedulerV4Service serv
         service.GetPeriodSchedulingConfigAsync(periodId, ct);
 
     [HttpPatch("api/v1/academic/project-periods/{periodId:long}/defense-room-scheduling")]
+    [Authorize(Policy = AuthorizationPolicies.AdminOnly)]
     [ProducesResponseType<PeriodDefenseRoomSchedulingDto>(200)]
     public Task<PeriodDefenseRoomSchedulingDto> UpdatePeriodSchedulingConfig(
         long periodId, UpdatePeriodDefenseRoomSchedulingRequest input, CancellationToken ct) =>

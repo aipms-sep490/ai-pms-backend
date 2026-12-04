@@ -20,7 +20,10 @@ public sealed class HealthReadinessEndpointTests
         string storageRootPath,
         string? gotenbergUrl,
         bool requireGotenberg,
-        HttpStatusCode gotenbergStatus) : AipmsWebApplicationFactory
+        HttpStatusCode gotenbergStatus,
+        bool progressRiskMlEnabled = false,
+        string? onnxModelPath = null,
+        bool requireOnnxRisk = false) : AipmsWebApplicationFactory
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -32,7 +35,10 @@ public sealed class HealthReadinessEndpointTests
                     ["FileStorage:Provider"] = "Local",
                     ["FileStorage:RootPath"] = storageRootPath,
                     ["OfficePreview:GotenbergUrl"] = gotenbergUrl,
-                    ["HealthChecks:RequireGotenberg"] = requireGotenberg ? "true" : "false"
+                    ["HealthChecks:RequireGotenberg"] = requireGotenberg ? "true" : "false",
+                    ["AiAssistant:ProgressRiskMlEnabled"] = progressRiskMlEnabled ? "true" : "false",
+                    ["AiAssistant:ProgressRiskOnnxModelPath"] = onnxModelPath ?? "",
+                    ["HealthChecks:RequireOnnxRisk"] = requireOnnxRisk ? "true" : "false"
                 }));
             builder.ConfigureServices(services =>
             {
@@ -219,5 +225,69 @@ public sealed class HealthReadinessEndpointTests
 
         Assert.Equal(Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy, result.Status);
         Assert.Equal("misconfigured", result.Description);
+    }
+
+    [Fact]
+    public async Task GetHealthReady_WhenOnnxRiskEnabled_ReportsHealthyDegradedAndUnhealthy503AcrossAll3Branches()
+    {
+        var source = Environment.GetEnvironmentVariable("AIPMS_TEST_SQL_CONNECTION");
+        await using var sql = new IsolatedSqlDatabase();
+        await sql.StartAsync(source, bootstrap: false);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aipms-health-onnx-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        var missingModelPath = Path.Combine(tempRoot, "does_not_exist_secret_path.onnx");
+        try
+        {
+            // Branch 1: ProgressRiskMlEnabled = true, valid bundled model -> 200 Healthy
+            using (var appHealthy = new HealthTestFactory(
+                sql.ConnectionString, tempRoot, "http://gotenberg.local:3000", false, HttpStatusCode.OK,
+                progressRiskMlEnabled: true, onnxModelPath: "", requireOnnxRisk: false))
+            using (var client = appHealthy.CreateClient())
+            {
+                var res = await client.GetAsync("/health/ready");
+                var body = await res.Content.ReadAsStringAsync();
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+                using var doc = JsonDocument.Parse(body);
+                Assert.Equal("Healthy", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("Healthy", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("status").GetString());
+                Assert.Equal("ok", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("detail").GetString());
+            }
+
+            // Branch 2: ProgressRiskMlEnabled = true, invalid explicit path, RequireOnnxRisk = false -> 200 Degraded (no silent bundled fallback)
+            using (var appDegraded = new HealthTestFactory(
+                sql.ConnectionString, tempRoot, "http://gotenberg.local:3000", false, HttpStatusCode.OK,
+                progressRiskMlEnabled: true, onnxModelPath: missingModelPath, requireOnnxRisk: false))
+            using (var client = appDegraded.CreateClient())
+            {
+                var res = await client.GetAsync("/health/ready");
+                var body = await res.Content.ReadAsStringAsync();
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+                using var doc = JsonDocument.Parse(body);
+                Assert.Equal("Degraded", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("Degraded", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("status").GetString());
+                Assert.Equal("model_unavailable", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("detail").GetString());
+                Assert.DoesNotContain("does_not_exist_secret_path", body, StringComparison.OrdinalIgnoreCase);
+            }
+
+            // Branch 3: ProgressRiskMlEnabled = true, invalid explicit path, RequireOnnxRisk = true -> 503 Unhealthy
+            using (var appUnhealthy = new HealthTestFactory(
+                sql.ConnectionString, tempRoot, "http://gotenberg.local:3000", false, HttpStatusCode.OK,
+                progressRiskMlEnabled: true, onnxModelPath: missingModelPath, requireOnnxRisk: true))
+            using (var client = appUnhealthy.CreateClient())
+            {
+                var res = await client.GetAsync("/health/ready");
+                var body = await res.Content.ReadAsStringAsync();
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+                using var doc = JsonDocument.Parse(body);
+                Assert.Equal("Unhealthy", doc.RootElement.GetProperty("status").GetString());
+                Assert.Equal("Unhealthy", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("status").GetString());
+                Assert.Equal("model_unavailable", doc.RootElement.GetProperty("checks").GetProperty("onnx_risk").GetProperty("detail").GetString());
+                Assert.DoesNotContain("does_not_exist_secret_path", body, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }

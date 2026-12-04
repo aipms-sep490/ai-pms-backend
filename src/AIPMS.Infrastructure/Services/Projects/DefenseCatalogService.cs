@@ -16,9 +16,23 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
     private long Actor => current.IsAuthenticated && current.UserId.HasValue ? current.UserId.Value : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
-    private static readonly HashSet<string> ValidClusterTypes = new(StringComparer.OrdinalIgnoreCase) { "IT", "MKT", "INTERDISCIPLINARY" };
+    private static readonly HashSet<string> ValidClusterTypes = new(StringComparer.OrdinalIgnoreCase) { "IT", "MKT", "INTERDISCIPLINARY", "GENERAL" };
+    internal static IReadOnlyList<string> ParseEquipmentTags(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+        try
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<string[]>(raw);
+            return parsed is null ? [] : parsed.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToArray();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return [];
+        }
+    }
     private static RoomDto Dto(Room room) => new(room.Id, room.Code, room.Building, room.Floor, room.Capacity,
-        room.Status, room.ConcurrencyToken.ToString("N"), room.RoomClusterType, room.EquipmentTagsJson);
+        room.Status, room.ConcurrencyToken.ToString("N"), room.RoomClusterType, room.EquipmentTagsJson,
+        ParseEquipmentTags(room.EquipmentTagsJson));
     private static DateTimeOffset Local(DateTime value) => new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc)).ToOffset(VietnamOffset);
 
     private async Task<(bool Admin, bool Staff, long? OrganizationId, long? DepartmentId)> User(CancellationToken ct)
@@ -64,7 +78,15 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
             || input.Status is not ("ACTIVE" or "MAINTENANCE" or "INACTIVE"))
             throw new ValidationException(new Dictionary<string, string[]> { ["room"] = ["A valid code, building, floor, capacity and status are required."] });
         if (!string.IsNullOrWhiteSpace(input.RoomClusterType) && !ValidClusterTypes.Contains(input.RoomClusterType.Trim()))
-            throw new ValidationException(new Dictionary<string, string[]> { ["roomClusterType"] = ["RoomClusterType must be IT, MKT, or INTERDISCIPLINARY."] });
+            throw new ValidationException(new Dictionary<string, string[]> { ["roomClusterType"] = ["RoomClusterType must be IT, MKT, INTERDISCIPLINARY, or GENERAL."] });
+        if (input.EquipmentTags is not null)
+        {
+            if (input.EquipmentTags.Any(t => string.IsNullOrWhiteSpace(t)))
+                throw new ValidationException(new Dictionary<string, string[]> { ["equipmentTags"] = ["EquipmentTags must contain only non-empty strings."] });
+            var serialized = System.Text.Json.JsonSerializer.Serialize(input.EquipmentTags.Select(t => t.Trim()).ToArray());
+            if (serialized.Length > 1000)
+                throw new ValidationException(new Dictionary<string, string[]> { ["equipmentTags"] = ["Serialized EquipmentTags must not exceed 1000 characters."] });
+        }
         if (!string.IsNullOrWhiteSpace(input.EquipmentTagsJson))
         {
             var raw = input.EquipmentTagsJson.Trim();
@@ -87,8 +109,12 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
     private static string? NormalizeClusterType(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? null : raw.Trim().ToUpperInvariant();
 
-    private static string? NormalizeEquipmentTagsJson(string? raw) =>
-        string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+    private static string? ResolveEquipmentTagsJson(SaveRoomRequest input)
+    {
+        if (input.EquipmentTags is not null)
+            return System.Text.Json.JsonSerializer.Serialize(input.EquipmentTags.Select(t => t.Trim()).ToArray());
+        return string.IsNullOrWhiteSpace(input.EquipmentTagsJson) ? null : input.EquipmentTagsJson.Trim();
+    }
     private static void Token(Guid actual, string? input)
     {
         if (!Guid.TryParse(input, out var value) || value != actual)
@@ -124,7 +150,7 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
             Capacity = input.Capacity,
             Status = input.Status,
             RoomClusterType = NormalizeClusterType(input.RoomClusterType),
-            EquipmentTagsJson = NormalizeEquipmentTagsJson(input.EquipmentTagsJson),
+            EquipmentTagsJson = ResolveEquipmentTagsJson(input),
             CreatedAt = Now,
             UpdatedAt = Now
         };
@@ -149,7 +175,7 @@ internal sealed class DefenseCatalogService(AipmsDbContext db, ICurrentUser curr
         row.Code = code; row.Building = input.Building.Trim(); row.Floor = input.Floor;
         row.Capacity = input.Capacity; row.Status = input.Status;
         row.RoomClusterType = NormalizeClusterType(input.RoomClusterType);
-        row.EquipmentTagsJson = NormalizeEquipmentTagsJson(input.EquipmentTagsJson);
+        row.EquipmentTagsJson = ResolveEquipmentTagsJson(input);
         row.UpdatedAt = Now; row.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(Actor, "ROOM_UPDATED", "ROOM", id,

@@ -10,6 +10,7 @@ using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Features.AccountSecurity.Commands;
 using AIPMS.Application.Features.StudentRosters;
 using AIPMS.Application.Features.StudentRosters.Abstractions;
+using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Generated.Models;
 using AIPMS.Infrastructure.Persistence.Models;
@@ -114,6 +115,12 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                         "Platform administrators without DEPARTMENT_STAFF authority in this department cannot mark imported student profiles as VERIFIED.",
                         WorkflowErrorCodes.AdminNotAcademicAuthority);
                 }
+                if (string.IsNullOrWhiteSpace(request.OfficialRosterReference))
+                {
+                    throw new DomainException(
+                        "An official roster reference is required when marking imported student profiles as VERIFIED.",
+                        WorkflowErrorCodes.OfficialRosterReferenceRequired);
+                }
             }
             var specs = await db.DepartmentSpecializations.AsNoTracking()
                 .Where(s => s.DepartmentId == departmentId && s.IsActive && (s.MajorId == null || s.MajorId == request.MajorId))
@@ -208,7 +215,8 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                     ["count"] = preview.Rows.Count,
                     ["majorId"] = request.MajorId,
                     ["loginMethod"] = request.RequireGoogleSso ? "GOOGLE" : "PASSWORD",
-                    ["markProfilesVerified"] = request.MarkProfilesVerified
+                    ["markProfilesVerified"] = request.MarkProfilesVerified,
+                    ["officialRosterReference"] = Optional(request.OfficialRosterReference)
                 }), ct);
             await transaction.CommitAsync(ct);
             return new(preview.Rows.Count, initialCredentials, request.MarkProfilesVerified);

@@ -11,7 +11,8 @@ public sealed record ProjectResultPreviewDto(long ProjectId, bool CanPublish, IR
     decimal? TotalScore, decimal? PassThreshold, string? Outcome, string ConfirmationToken, IReadOnlyList<ResultContributionDto> Contributions,
     AIPMS.Application.Features.Evaluations.DTOs.ResultBreakdownDto? Breakdown = null,
     string? OutcomeDetail = null,
-    IReadOnlyList<ResultWarningDto>? Warnings = null);
+    IReadOnlyList<ResultWarningDto>? Warnings = null,
+    int AffectedStudentCount = 0);
 public sealed record ProjectResultDto(long Id, long ProjectId, long FinalSubmissionId, decimal TotalScore, decimal PassThreshold,
     string Outcome, string CalculationRule, long PublishedBy, DateTime PublishedAt, string PolicyConcurrencyToken,
     IReadOnlyList<ResultContributionDto> Contributions, long? SchemeId = null, long? PolicyVersionId = null, string? FrozenInputs = null,

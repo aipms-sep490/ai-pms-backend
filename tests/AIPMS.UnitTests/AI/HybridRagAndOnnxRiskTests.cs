@@ -188,6 +188,20 @@ public sealed class HybridRagAndOnnxRiskTests
     }
 
     [Fact]
+    public void OnnxProgressRiskPredictor_WhenExplicitPathMissing_DoesNotFallbackToBundledModel()
+    {
+        var missingPath = Path.Combine(Path.GetTempPath(), $"missing-onnx-{Guid.NewGuid():N}", "progress_risk_ensemble.onnx");
+        var options = Options.Create(new AiAssistantOptions { ProgressRiskOnnxModelPath = missingPath });
+        using var predictor = new OnnxProgressRiskPredictor(options, NullLogger<OnnxProgressRiskPredictor>.Instance);
+
+        Assert.False(predictor.IsAvailable);
+        Assert.False(predictor.GetModelInfo().IsLoaded);
+        var pred = predictor.Predict(new ProgressRiskMlFeatures(
+            0.1, 1.0, 0.0, 0.8, 0.0, 0, 4, 0.0, 0.05, 0.0, 0.0, 0, 0.9, 0.8));
+        Assert.Null(pred);
+    }
+
+    [Fact]
     public async Task OnnxMultilingualEmbeddingProvider_LoadsRealE5ModelWhenPresentOnHost()
     {
         var candidates = new[]

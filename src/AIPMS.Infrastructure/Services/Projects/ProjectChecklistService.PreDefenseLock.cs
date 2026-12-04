@@ -363,6 +363,7 @@ internal sealed partial class ProjectChecklistService
             }
         }
 
+        var activeMemberCount = project.Team.TeamMembers.Count(m => m.LeftAt == null);
         return new PreDefenseLockStatusDto(
             projectId,
             project.Status,
@@ -381,7 +382,8 @@ internal sealed partial class ProjectChecklistService
             lastReturnReason,
             lastReturnedAt,
             draftNotes,
-            draftItems);
+            draftItems,
+            activeMemberCount);
     }
 
     public async Task<PreDefenseLockStatusDto> RequestFinalLockAsync(long projectId, string? concurrencyToken = null, CancellationToken ct = default)
@@ -455,9 +457,10 @@ internal sealed partial class ProjectChecklistService
             "PROJECT", projectId, primarySupervisors, now, enqueueEmail: true, ct);
 
         var coldPkgId = await db.Set<ColdPackage>().AsNoTracking().Where(c => c.ProjectId == projectId).Select(c => (long?)c.Id).SingleOrDefaultAsync(ct);
+        var activeMemberCount = project.Team.TeamMembers.Count(m => m.LeftAt == null);
         return new PreDefenseLockStatusDto(projectId, project.Status, draft.LockWorkflowStatus,
             draft.LockRequestedBy, draft.LockRequestedAt, draft.LockedBySupervisorId, draft.ForceLockedBy, draft.ForceLockReason, null, null, coldPkgId,
-            draft.ConcurrencyToken.ToString("N"), []);
+            draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: activeMemberCount);
     }
 
     public async Task<PreDefenseLockStatusDto> SupervisorDecideFinalLockAsync(long projectId, SupervisorFinalLockDecisionRequest request, CancellationToken ct = default)
@@ -505,7 +508,7 @@ internal sealed partial class ProjectChecklistService
             var coldPkgId = await db.Set<ColdPackage>().AsNoTracking().Where(c => c.ProjectId == projectId).Select(c => (long?)c.Id).SingleOrDefaultAsync(ct);
             return new PreDefenseLockStatusDto(projectId, proj.Status, draft.LockWorkflowStatus,
                 draft.LockRequestedBy, draft.LockRequestedAt, null, null, null, null, null, coldPkgId,
-                draft.ConcurrencyToken.ToString("N"), []);
+                draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length);
         }
 
         return await CommitUnifiedFinalAndColdLockAsync(projectId, draft, lockedBySupervisorId: ActorId, forceLockedBy: null, forceReason: null, ct);
@@ -745,7 +748,7 @@ internal sealed partial class ProjectChecklistService
 
         return new PreDefenseLockStatusDto(projectId, project.Status, draft.LockWorkflowStatus,
             draft.LockRequestedBy, draft.LockRequestedAt, draft.LockedBySupervisorId, draft.ForceLockedBy, draft.ForceLockReason,
-            manifestSha, existingSub.Id, coldPkg?.Id, draft.ConcurrencyToken.ToString("N"), []);
+            manifestSha, existingSub.Id, coldPkg?.Id, draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length);
     }
 
     public async Task<PreDefenseLockStatusDto> ReopenFinalLockAsync(long projectId, ReopenFinalLockRequest request, CancellationToken ct = default)
@@ -858,6 +861,6 @@ internal sealed partial class ProjectChecklistService
 
         return new PreDefenseLockStatusDto(projectId, project.Status, "OPEN",
             draft?.LockRequestedBy, draft?.LockRequestedAt, null, null, null, null, null, coldPkg?.Id,
-            draft?.ConcurrencyToken.ToString("N"), []);
+            draft?.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length);
     }
 }

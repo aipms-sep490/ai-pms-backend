@@ -37,6 +37,12 @@ DECLARE @semesterCode nvarchar(50) = COALESCE(
     N'PILOT-FALL2026'
 );
 
+-- Optional demo-profile toggle: set SESSION_CONTEXT(N'pilot_require_working_agreement') = 1 to enable RequireWorkingAgreement = true
+DECLARE @RequireWorkingAgreement bit = COALESCE(
+    TRY_CONVERT(bit, SESSION_CONTEXT(N'pilot_require_working_agreement')),
+    0
+);
+
 -- 1. Organization, Departments, Majors & Specializations
 MERGE dbo.organizations AS t
 USING (VALUES (N'PILOT', N'FPT University — Pilot Academic Organization', N'Canonical 3-track pilot organization')) AS s(code, name, description)
@@ -139,6 +145,7 @@ DECLARE @execPeriodId bigint = (SELECT id FROM dbo.project_periods WHERE academi
 -- Period Calendars (Mon-Fri working days + VN holiday sample matching PeriodHoliday JSON contract)
 MERGE dbo.project_period_calendars AS t
 USING (VALUES
+    (@regPeriodId, 62, N'[{"Date":"2026-09-02","Name":"Quốc khánh 2/9","IsRecurring":true}]'),
     (@revPeriodId, 62, N'[{"Date":"2026-09-02","Name":"Quốc khánh 2/9","IsRecurring":true}]'),
     (@execPeriodId, 62, N'[{"Date":"2026-09-02","Name":"Quốc khánh 2/9","IsRecurring":true}]')
 ) AS s(project_period_id, working_days_of_week, holidays_json)
@@ -148,14 +155,26 @@ WHEN NOT MATCHED THEN
     VALUES (s.project_period_id, s.working_days_of_week, s.holidays_json);
 
 -- Locked Period Policy Version
+DECLARE @requireWaJson nvarchar(5) = CASE WHEN @RequireWorkingAgreement = 1 THEN N'true' ELSE N'false' END;
+DECLARE @policySnapshotJson nvarchar(max) =
+    N'{"AllowedProjectModes":"SINGLE_MAJOR,INTERDISCIPLINARY","AllowedProposalSources":"PUBLISHED_TOPIC,STUDENT_PROPOSAL","MinTeamSize":3,"MaxTeamSize":5,"MinDistinctMajors":1,"MaxProjectsPerSupervisor":5,"RequireWorkingAgreement":'
+    + @requireWaJson
+    + N',"SupervisorInvitationExpiryDays":7,"MaxPendingSupervisorRequestsPerSlot":2}';
+
 IF NOT EXISTS (SELECT 1 FROM dbo.period_policy_versions WHERE project_period_id = @regPeriodId AND version = 1)
 BEGIN
     INSERT dbo.period_policy_versions(project_period_id, version, status, effective_from, effective_to, snapshot_json, concurrency_token, created_by, created_at)
     VALUES (
         @regPeriodId, 1, N'LOCKED', '2026-09-07T00:00:00', '2026-09-18T23:59:59',
-        N'{"AllowedProjectModes":"SINGLE_MAJOR,INTERDISCIPLINARY","AllowedProposalSources":"PUBLISHED_TOPIC,STUDENT_PROPOSAL","MinTeamSize":3,"MaxTeamSize":5,"MinDistinctMajors":1,"MaxProjectsPerSupervisor":5,"RequireWorkingAgreement":false,"SupervisorInvitationExpiryDays":7,"MaxPendingSupervisorRequestsPerSlot":2}',
+        @policySnapshotJson,
         NEWID(), @actorId, SYSUTCDATETIME()
     );
+END
+ELSE IF @RequireWorkingAgreement = 1
+BEGIN
+    UPDATE dbo.period_policy_versions
+    SET snapshot_json = @policySnapshotJson
+    WHERE project_period_id = @regPeriodId AND version = 1;
 END;
 DECLARE @policyVerId bigint = (SELECT id FROM dbo.period_policy_versions WHERE project_period_id = @regPeriodId AND version = 1);
 
@@ -235,6 +254,59 @@ WHEN NOT MATCHED THEN
     INSERT (rubric_id, root_rubric_id, version_number, status, concurrency_token)
     VALUES (s.rubric_id, s.root_rubric_id, s.version_number, s.status, NEWID());
 
+-- 5b. Published Department Document Templates (1 IT, 1 MKT) attached to G1 COMMON gate requirements
+IF NOT EXISTS (
+    SELECT 1 FROM dbo.department_document_templates
+    WHERE department_id = @deptItId AND major_id = @majorSeId AND project_period_id IS NULL
+      AND code = 'PILOT-DOC-IT-G1' AND version = 1
+)
+BEGIN
+    INSERT dbo.department_document_templates(
+        department_id, major_id, project_period_id, code, title, version, status,
+        file_name, content_type, size_bytes, sha256, storage_key,
+        concurrency_token, uploaded_by, uploaded_at, published_at, scope
+    )
+    VALUES (
+        @deptItId, @majorSeId, NULL, 'PILOT-DOC-IT-G1',
+        N'Biểu mẫu Hồ sơ G1 — Kỹ thuật phần mềm (IT)', 1, 'PUBLISHED',
+        N'pilot-it-g1-template.pdf', 'application/pdf', 1024,
+        REPLICATE('a', 64), 'pilot-it-g1-template-v1',
+        NEWID(), @actorId, SYSUTCDATETIME(), SYSUTCDATETIME(), 'COMMON'
+    );
+END;
+DECLARE @docItId bigint = (
+    SELECT TOP (1) id FROM dbo.department_document_templates
+    WHERE department_id = @deptItId AND major_id = @majorSeId AND project_period_id IS NULL
+      AND code = 'PILOT-DOC-IT-G1' AND version = 1
+    ORDER BY id
+);
+
+IF NOT EXISTS (
+    SELECT 1 FROM dbo.department_document_templates
+    WHERE department_id = @deptMktId AND major_id = @majorMktId AND project_period_id IS NULL
+      AND code = 'PILOT-DOC-MKT-G1' AND version = 1
+)
+BEGIN
+    INSERT dbo.department_document_templates(
+        department_id, major_id, project_period_id, code, title, version, status,
+        file_name, content_type, size_bytes, sha256, storage_key,
+        concurrency_token, uploaded_by, uploaded_at, published_at, scope
+    )
+    VALUES (
+        @deptMktId, @majorMktId, NULL, 'PILOT-DOC-MKT-G1',
+        N'Biểu mẫu Hồ sơ G1 — Digital Marketing (MKT)', 1, 'PUBLISHED',
+        N'pilot-mkt-g1-template.pdf', 'application/pdf', 1024,
+        REPLICATE('b', 64), 'pilot-mkt-g1-template-v1',
+        NEWID(), @actorId, SYSUTCDATETIME(), SYSUTCDATETIME(), 'COMMON'
+    );
+END;
+DECLARE @docMktId bigint = (
+    SELECT TOP (1) id FROM dbo.department_document_templates
+    WHERE department_id = @deptMktId AND major_id = @majorMktId AND project_period_id IS NULL
+      AND code = 'PILOT-DOC-MKT-G1' AND version = 1
+    ORDER BY id
+);
+
 -- 6. Three ReviewGateTemplates (PUBLISHED) with G1-G3 & Requirements
 MERGE dbo.review_gate_templates AS t
 USING (VALUES
@@ -268,26 +340,33 @@ WHEN NOT MATCHED THEN
     INSERT (template_id, code, sequence, title, objective, required, block_next_gate, blocks_defense, weight, reviewer_policy, review_scope)
     VALUES (s.template_id, s.code, s.sequence, s.title, s.objective, 1, 1, s.blocks_defense, s.weight, s.reviewer_policy, s.review_scope);
 
--- Common + INDIVIDUAL(EACH_STUDENT) + INT-* requirements
+-- Common + INDIVIDUAL(EACH_STUDENT) + INT-* requirements (attach PUBLISHED template_document_id on G1 COMMON)
 MERGE dbo.review_gate_requirements AS t
 USING (
     SELECT d.id AS gate_definition_id, CONCAT(d.code, '-CORE') AS code,
            CONCAT(d.code, N' — Tài liệu nghiệm thu chung') AS title,
-           'DOCUMENT' AS type, 'COMMON' AS scope, 'HUMAN' AS verification, 'PROJECT' AS target_cardinality, NULL AS policy_tag
+           'DOCUMENT' AS type, 'COMMON' AS scope, 'HUMAN' AS verification, 'PROJECT' AS target_cardinality, NULL AS policy_tag,
+           CASE
+               WHEN d.code = 'G1' AND d.template_id IN (@gateItId, @gateItMktId) THEN @docItId
+               WHEN d.code = 'G1' AND d.template_id = @gateMktId THEN @docMktId
+               ELSE NULL
+           END AS template_document_id
     FROM dbo.review_gate_definitions d WHERE d.template_id IN (@gateItId, @gateMktId, @gateItMktId)
     UNION ALL
     SELECT d.id, CONCAT(d.code, '-IND'), CONCAT(d.code, N' — Minh chứng đóng góp cá nhân'),
-           'DOCUMENT', 'INDIVIDUAL', 'HUMAN', 'EACH_STUDENT', 'POL-03'
+           'DOCUMENT', 'INDIVIDUAL', 'HUMAN', 'EACH_STUDENT', 'POL-03', NULL
     FROM dbo.review_gate_definitions d WHERE d.template_id IN (@gateItId, @gateMktId, @gateItMktId)
     UNION ALL
     SELECT d.id, CONCAT('INT-', d.code), CONCAT(d.code, N' — Sản phẩm tích hợp liên ngành IT×MKT'),
-           'DOCUMENT', 'INTEGRATION', 'HUMAN', 'PROJECT', 'POL-05'
+           'DOCUMENT', 'INTEGRATION', 'HUMAN', 'PROJECT', 'POL-05', NULL
     FROM dbo.review_gate_definitions d WHERE d.template_id = @gateItMktId
 ) AS s
 ON t.gate_definition_id = s.gate_definition_id AND t.code = s.code
+WHEN MATCHED AND t.template_document_id IS NULL AND s.template_document_id IS NOT NULL THEN
+    UPDATE SET template_document_id = s.template_document_id
 WHEN NOT MATCHED THEN
-    INSERT (gate_definition_id, code, title, type, scope, verification, required, target_cardinality, policy_tag)
-    VALUES (s.gate_definition_id, s.code, s.title, s.type, s.scope, s.verification, 1, s.target_cardinality, s.policy_tag);
+    INSERT (gate_definition_id, code, title, type, scope, verification, required, target_cardinality, policy_tag, template_document_id)
+    VALUES (s.gate_definition_id, s.code, s.title, s.type, s.scope, s.verification, 1, s.target_cardinality, s.policy_tag, s.template_document_id);
 
 -- 7. Three PUBLISHED AcademicBlueprints (IT_ONLY, MKT_ONLY, IT_MKT)
 DECLARE @configIt nvarchar(max) = N'{"gateRules":[{"code":"G1","sequence":1,"title":"Gate 1 — Kiến trúc & Spec","objective":"Thẩm định kiến trúc phần mềm","submissionOffsetWorkingDays":15,"reviewDurationWorkingDays":5,"revisionDurationWorkingDays":5,"weight":30,"blocksDefense":false,"requiredDeliverables":["SRS & Architecture"] },{"code":"G2","sequence":2,"title":"Gate 2 — Core Features","objective":"Đánh giá thực thi cốt lõi","submissionOffsetWorkingDays":35,"reviewDurationWorkingDays":5,"revisionDurationWorkingDays":5,"weight":35,"blocksDefense":false,"requiredDeliverables":["Sprint Demo"] },{"code":"G3","sequence":3,"title":"Gate 3 — Pre-Defense","objective":"Chốt điều kiện bảo vệ","submissionOffsetWorkingDays":55,"reviewDurationWorkingDays":5,"revisionDurationWorkingDays":5,"weight":35,"blocksDefense":true,"requiredDeliverables":["Release Candidate"] }],"sprintRules":[{"originId":"SP1","name":"Sprint 1 — Foundation","startOffsetWorkingDays":0,"durationWorkingDays":15},{"originId":"SP2","name":"Sprint 2 — Core Build","startOffsetWorkingDays":16,"durationWorkingDays":20},{"originId":"SP3","name":"Sprint 3 — Hardening","startOffsetWorkingDays":37,"durationWorkingDays":18}],"milestoneRules":[{"originId":"MS1","title":"G1 Checkpoint","description":"Hồ sơ G1","startOffsetWorkingDays":0,"dueOffsetWorkingDays":15,"sortOrder":1},{"originId":"MS2","title":"G2 Checkpoint","description":"Hồ sơ G2","startOffsetWorkingDays":16,"dueOffsetWorkingDays":35,"sortOrder":2},{"originId":"MS3","title":"G3 Checkpoint","description":"Hồ sơ G3","startOffsetWorkingDays":36,"dueOffsetWorkingDays":55,"sortOrder":3}],"evaluationSchemePreset":"POL-01"}';
@@ -322,5 +401,38 @@ ON t.blueprint_id = s.blueprint_id AND t.department_id = s.department_id
 WHEN NOT MATCHED THEN
     INSERT (blueprint_id, department_id, scope_role, decision, decided_by, decided_at, notes)
     VALUES (s.blueprint_id, s.department_id, s.scope_role, s.decision, s.decided_by, SYSUTCDATETIME(), s.notes);
+
+-- 8. PUBLISHED Master Review Gate Checklist Templates for all 3 tracks (IT_ONLY, MKT_ONLY, IT_MKT) across G1, G2, G3
+DECLARE @majorSeStr nvarchar(20) = CONVERT(nvarchar(20), @majorSeId);
+DECLARE @majorMktStr nvarchar(20) = CONVERT(nvarchar(20), @majorMktId);
+
+DECLARE @chkItG1 nvarchar(max) = N'[{"itemCode":"IT-G1-COM-01","section":"Phạm vi & Kế hoạch","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Tài liệu SRS xác định rõ mục tiêu, tác nhân và phạm vi đồ án?","priority":"Mandatory","weight":2.0},{"itemCode":"IT-G1-IT-01","section":"Kiến trúc hệ thống","trackScope":"IT","majorId":' + @majorSeStr + N',"conditionTag":"NONE","coreQuestion":"Sơ đồ kiến trúc, ERD và thiết kế bảo mật đáp ứng yêu cầu phi chức năng?","priority":"Mandatory","weight":3.0}]';
+DECLARE @chkItG2 nvarchar(max) = N'[{"itemCode":"IT-G2-COM-01","section":"Tiến độ Sprint","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Nhóm hoàn thành tối thiểu 60% tính năng lõi theo kế hoạch Sprint?","priority":"Mandatory","weight":2.0},{"itemCode":"IT-G2-IT-01","section":"Chất lượng mã nguồn","trackScope":"IT","majorId":' + @majorSeStr + N',"conditionTag":"NONE","coreQuestion":"API, dữ liệu và kiểm thử đơn vị cho các luồng nghiệp vụ chính hoạt động ổn định?","priority":"Mandatory","weight":3.0}]';
+DECLARE @chkItG3 nvarchar(max) = N'[{"itemCode":"IT-G3-COM-01","section":"Điều kiện tiền bảo vệ","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Hồ sơ bàn giao đầy đủ báo cáo, mã nguồn và hướng dẫn triển khai?","priority":"Mandatory","weight":2.0},{"itemCode":"IT-G3-IT-01","section":"Kiểm thử & Triển khai","trackScope":"IT","majorId":' + @majorSeStr + N',"conditionTag":"NONE","coreQuestion":"Hệ thống vượt qua kiểm thử tích hợp/E2E và sẵn sàng trình diễn trước hội đồng?","priority":"Mandatory","weight":3.0}]';
+
+DECLARE @chkMktG1 nvarchar(max) = N'[{"itemCode":"MKT-G1-COM-01","section":"Nghiên cứu & Mục tiêu","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Hồ sơ nghiên cứu thị trường xác định rõ chân dung khách hàng mục tiêu và KPI?","priority":"Mandatory","weight":2.0},{"itemCode":"MKT-G1-MKT-01","section":"Chiến lược định vị","trackScope":"MKT","majorId":' + @majorMktStr + N',"conditionTag":"NONE","coreQuestion":"Kế hoạch kênh truyền thông, thông điệp và ngân sách khả thi cho học kỳ?","priority":"Mandatory","weight":3.0}]';
+DECLARE @chkMktG2 nvarchar(max) = N'[{"itemCode":"MKT-G2-COM-01","section":"Thực thi chiến dịch","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Các chiến dịch thử nghiệm đã triển khai đúng tiến độ và có số liệu đo lường?","priority":"Mandatory","weight":2.0},{"itemCode":"MKT-G2-MKT-01","section":"Attribution & Dữ liệu","trackScope":"MKT","majorId":' + @majorMktStr + N',"conditionTag":"NONE","coreQuestion":"Báo cáo attribution (POL-04) minh bạch nguồn chuyển đổi và hiệu suất kênh?","priority":"Mandatory","weight":3.0}]';
+DECLARE @chkMktG3 nvarchar(max) = N'[{"itemCode":"MKT-G3-COM-01","section":"Điều kiện tiền bảo vệ","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Tổng hợp báo cáo ROI, bài học rút ra và hồ sơ minh chứng chiến dịch đầy đủ?","priority":"Mandatory","weight":2.0},{"itemCode":"MKT-G3-MKT-01","section":"Đánh giá tăng trưởng","trackScope":"MKT","majorId":' + @majorMktStr + N',"conditionTag":"NONE","coreQuestion":"Kết quả KPI đạt mục tiêu cam kết và có đề xuất tối ưu hóa sau dự án?","priority":"Mandatory","weight":3.0}]';
+
+DECLARE @chkItMktG1 nvarchar(max) = N'[{"itemCode":"INT-G1-COM-01","section":"Đồng bộ sản phẩm","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Mục tiêu sản phẩm chung gắn kết giữa giải pháp kỹ thuật IT và bài toán thị trường MKT?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G1-IT-01","section":"Kiến trúc IT","trackScope":"IT","majorId":' + @majorSeStr + N',"conditionTag":"NONE","coreQuestion":"Kiến trúc hệ thống hỗ trợ tracking sự kiện và dữ liệu phễu Marketing?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G1-MKT-01","section":"Định vị MKT","trackScope":"MKT","majorId":' + @majorMktStr + N',"conditionTag":"NONE","coreQuestion":"Chiến lược định vị và hành trình khách hàng khớp với luồng tính năng sản phẩm?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G1-INT-01","section":"Tích hợp liên ngành","trackScope":"INTEGRATION","majorId":null,"conditionTag":"NONE","coreQuestion":"Hồ sơ INT-G1-ARCH thống nhất KPI chung và hợp đồng dữ liệu giữa nhóm IT và MKT?","priority":"Mandatory","weight":2.0}]';
+DECLARE @chkItMktG2 nvarchar(max) = N'[{"itemCode":"INT-G2-COM-01","section":"Tiến độ tích hợp","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"MVP tích hợp và chiến dịch thử nghiệm đã vận hành đồng bộ trên môi trường thực?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G2-IT-01","section":"MVP & Tracking IT","trackScope":"IT","majorId":' + @majorSeStr + N',"conditionTag":"NONE","coreQuestion":"Hệ thống MVP hoạt động ổn định, ghi nhận đầy đủ sự kiện tracking phễu người dùng?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G2-MKT-01","section":"Chiến dịch MKT","trackScope":"MKT","majorId":' + @majorMktStr + N',"conditionTag":"NONE","coreQuestion":"Chiến dịch kéo lưu lượng thực vào MVP và phân tích tỷ lệ chuyển đổi (POL-04)?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G2-INT-01","section":"Đồng bộ dữ liệu","trackScope":"INTEGRATION","majorId":null,"conditionTag":"NONE","coreQuestion":"Vòng phản hồi giữa số liệu chiến dịch MKT và cải tiến sản phẩm IT được chứng minh rõ?","priority":"Mandatory","weight":2.0}]';
+DECLARE @chkItMktG3 nvarchar(max) = N'[{"itemCode":"INT-G3-COM-01","section":"Sẵn sàng bảo vệ","trackScope":"COMMON","majorId":null,"conditionTag":"NONE","coreQuestion":"Hồ sơ liên ngành hoàn thiện cho buổi bảo vệ trước Hội đồng 2 khoa?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G3-IT-01","section":"Chất lượng sản phẩm IT","trackScope":"IT","majorId":' + @majorSeStr + N',"conditionTag":"NONE","coreQuestion":"Sản phẩm IT đạt chuẩn kiểm thử, an toàn bảo mật và hiệu năng sẵn sàng ra mắt?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G3-MKT-01","section":"Hiệu quả Go-to-Market","trackScope":"MKT","majorId":' + @majorMktStr + N',"conditionTag":"NONE","coreQuestion":"Báo cáo tăng trưởng MKT chứng minh hiệu quả kênh, chi phí chuyển đổi và ROI?","priority":"Mandatory","weight":2.0},{"itemCode":"INT-G3-INT-01","section":"Nghiệm thu POL-05","trackScope":"INTEGRATION","majorId":null,"conditionTag":"NONE","coreQuestion":"Sản phẩm tích hợp INT-G3-GO2MARKET hợp nhất minh chứng kỹ thuật và kinh doanh?","priority":"Mandatory","weight":2.0}]';
+
+MERGE dbo.review_gate_checklist_templates AS t
+USING (VALUES
+    (@semesterId, 'IT_ONLY',  'CHK-IT-ONLY-G1',  N'Master Checklist G1 — IT_ONLY',  1, 'PUBLISHED', @deptItId,  @chkItG1),
+    (@semesterId, 'IT_ONLY',  'CHK-IT-ONLY-G2',  N'Master Checklist G2 — IT_ONLY',  1, 'PUBLISHED', @deptItId,  @chkItG2),
+    (@semesterId, 'IT_ONLY',  'CHK-IT-ONLY-G3',  N'Master Checklist G3 — IT_ONLY',  1, 'PUBLISHED', @deptItId,  @chkItG3),
+    (@semesterId, 'MKT_ONLY', 'CHK-MKT-ONLY-G1', N'Master Checklist G1 — MKT_ONLY', 1, 'PUBLISHED', @deptMktId, @chkMktG1),
+    (@semesterId, 'MKT_ONLY', 'CHK-MKT-ONLY-G2', N'Master Checklist G2 — MKT_ONLY', 1, 'PUBLISHED', @deptMktId, @chkMktG2),
+    (@semesterId, 'MKT_ONLY', 'CHK-MKT-ONLY-G3', N'Master Checklist G3 — MKT_ONLY', 1, 'PUBLISHED', @deptMktId, @chkMktG3),
+    (@semesterId, 'IT_MKT',   'CHK-IT-MKT-G1',   N'Master Checklist G1 — IT_MKT',   1, 'PUBLISHED', @deptItId,  @chkItMktG1),
+    (@semesterId, 'IT_MKT',   'CHK-IT-MKT-G2',   N'Master Checklist G2 — IT_MKT',   1, 'PUBLISHED', @deptItId,  @chkItMktG2),
+    (@semesterId, 'IT_MKT',   'CHK-IT-MKT-G3',   N'Master Checklist G3 — IT_MKT',   1, 'PUBLISHED', @deptItId,  @chkItMktG3)
+) AS s(academic_semester_id, track_code, code, name, version, status, lead_department_id, items_json)
+ON t.academic_semester_id = s.academic_semester_id AND t.code = s.code AND t.version = s.version
+WHEN NOT MATCHED THEN
+    INSERT (academic_semester_id, track_code, code, name, version, status, lead_department_id, items_json, concurrency_token, created_by, created_at, updated_at, published_at)
+    VALUES (s.academic_semester_id, s.track_code, s.code, s.name, s.version, s.status, s.lead_department_id, s.items_json, NEWID(), @actorId, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME());
 
 COMMIT TRANSACTION;

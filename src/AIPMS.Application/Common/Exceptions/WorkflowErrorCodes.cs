@@ -94,6 +94,7 @@ public static class WorkflowErrorCodes
     public const string StudentOutsideDepartment = "STUDENT_OUTSIDE_DEPARTMENT";
     public const string PeriodShrinkConflictsWithUsage = "PERIOD_SHRINK_CONFLICTS_WITH_USAGE";
     public const string ApprovalReferenceRequired = "APPROVAL_REFERENCE_REQUIRED";
+    public const string OfficialRosterReferenceRequired = "OFFICIAL_ROSTER_REFERENCE_REQUIRED";
     public const string GateRequirementsRequired = "GATE_REQUIREMENTS_REQUIRED";
     public const string TeamManualLockDisabled = "TEAM_MANUAL_LOCK_DISABLED";
     public const string TeamHasActiveProject = "TEAM_HAS_ACTIVE_PROJECT";
