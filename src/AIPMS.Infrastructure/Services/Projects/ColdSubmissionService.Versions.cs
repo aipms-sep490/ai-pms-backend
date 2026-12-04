@@ -227,4 +227,201 @@ internal sealed partial class ColdSubmissionService
             throw new NotFoundException("ColdFileContent", fileId);
         }
     }
+
+    public Task<ColdChecklistDto> ExtendDeadline(long projectId, ExtendColdDeadlineRequest input, CancellationToken ct) =>
+        evaluations.InTransactionAsync(async () =>
+        {
+            var reason = input.Reason?.Trim() ?? string.Empty;
+            if (reason.Length < 10 || reason.Length > 1000)
+                throw Invalid("Extending the COLD package deadline requires a reason between 10 and 1000 characters.");
+
+            await evaluations.LockProjectAsync(projectId, ct);
+            var package = await Package(projectId, ct);
+            var access = await Scope(projectId, package, ct);
+            if (!access.Lead)
+                throw new ForbiddenException("Only lead department staff can extend the COLD package deadline.", WorkflowErrorCodes.ScopeAccessDenied);
+            if (package.Status != "OPEN" || access.Project.Status is not ("ACTIVE" or "FINAL_SUBMISSION"))
+                throw new ConflictException("The COLD package or project is read-only.");
+            Token(package.ConcurrencyToken, input.ConcurrencyToken);
+
+            var period = await db.ProjectPeriods.AsNoTracking().SingleAsync(p => p.Id == package.ProjectPeriodId, ct);
+            var newDeadline = new DateTime(input.NewDeadline.UtcTicks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+            if (period.Status != "ACTIVE" || newDeadline <= Now || newDeadline <= period.StartAt || newDeadline > period.EndAt)
+                throw Invalid("The new COLD deadline must be in the future and within the active submission/evaluation period.");
+
+            var previousDeadline = Utc(package.Deadline);
+            package.Deadline = newDeadline;
+            package.ConcurrencyToken = Guid.NewGuid();
+            await db.SaveChangesAsync(ct);
+
+            await Audit("COLD_DEADLINE_EXTENDED", "COLD_PACKAGE", package.Id,
+                new { projectId, previousDeadline, newDeadline, reason }, ct);
+
+            var recipients = (await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct))
+                .Concat(await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct));
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db, Actor, "COLD_DEADLINE_EXTENDED",
+                $"Khoa đã gia hạn hạn nộp hồ sơ Chấm nguội (Đồ án #{projectId})",
+                $"Hạn nộp gói hồ sơ Chấm nguội đã được gia hạn đến {newDeadline:dd/MM/yyyy HH:mm} UTC. Lý do: {reason}",
+                "PROJECT", projectId, recipients, Now, enqueueEmail: true, ct);
+
+            return await ChecklistDto(package, access, ct);
+        }, ct);
+
+    public async Task<ColdSubmissionDto> ReuseFile(long id, ReuseColdFileRequest input, CancellationToken ct)
+    {
+        var sourceType = (input.SourceType ?? string.Empty).Trim().ToUpperInvariant();
+        if (sourceType is not ("PROJECT_FILE" or "DELIVERABLE_FILE" or "GATE_EVIDENCE"))
+            throw Invalid("SourceType must be PROJECT_FILE, DELIVERABLE_FILE, or GATE_EVIDENCE.");
+        if (input.SourceId <= 0)
+            throw Invalid("A valid SourceId is required.");
+
+        var initial = await Submission(id, ct);
+        var projectId = initial.Package.ProjectId;
+        var access = await Scope(projectId, initial.Package, ct);
+        if (!access.Writes(initial.Item))
+            throw new ForbiddenException("You are not authorized to attach files to this COLD report.");
+        await WriteWindow(initial.Package, access, ct);
+        Token(initial.Row.ConcurrencyToken, input.ConcurrencyToken);
+        if (initial.Row.Status != "DRAFT")
+            throw new ConflictException("Submitted COLD versions are immutable; create a new draft version.");
+        if (initial.Row.Files.Count >= 10)
+            throw Invalid("At most ten files per report version.");
+
+        string sourceStorageKey;
+        string sourceFileName;
+        string sourceContentType;
+        string sourceSha256;
+
+        if (sourceType is "PROJECT_FILE" or "DELIVERABLE_FILE")
+        {
+            var src = await db.Files.AsNoTracking()
+                .Where(f => f.Id == input.SourceId)
+                .Select(f => new
+                {
+                    f.Id,
+                    f.OriginalFileName,
+                    f.MimeType,
+                    f.ChecksumSha256,
+                    f.StoragePath,
+                    f.ScanStatus,
+                    DeliverableProjectId = f.DeliverableVersion != null ? (long?)f.DeliverableVersion.Deliverable.ProjectId : null,
+                    DeliverableScope = f.DeliverableVersion != null ? f.DeliverableVersion.Deliverable.EvidenceScope : null,
+                    DeliverableMajorId = f.DeliverableVersion != null ? f.DeliverableVersion.Deliverable.TargetMajorId : null,
+                    DeliverableStudentId = f.DeliverableVersion != null ? f.DeliverableVersion.Deliverable.TargetStudentId : null,
+                    TaskProjectId = f.Task != null ? (long?)f.Task.Milestone.ProjectId : null
+                })
+                .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("ProjectFile", input.SourceId);
+
+            if (src.DeliverableProjectId != projectId && src.TaskProjectId != projectId)
+                throw new NotFoundException("ProjectFile", input.SourceId);
+            if (!access.Leader && src.DeliverableProjectId == projectId)
+            {
+                if (src.DeliverableScope == "INDIVIDUAL" && src.DeliverableStudentId.HasValue && src.DeliverableStudentId.Value != Actor)
+                    throw new ForbiddenException("Cannot reuse another student's individual deliverable file.", WorkflowErrorCodes.ScopeAccessDenied);
+                if (src.DeliverableScope is "MAJOR_SPECIFIC" or "INDIVIDUAL" && src.DeliverableMajorId.HasValue && access.StudentMajor.HasValue
+                    && src.DeliverableMajorId.Value != access.StudentMajor.Value)
+                    throw new ForbiddenException("Cannot reuse a deliverable file outside your major scope.", WorkflowErrorCodes.ScopeAccessDenied);
+            }
+            if (src.ScanStatus is not null && src.ScanStatus != FileScanStatuses.Ready)
+                throw new ConflictException("Quarantined or unready source files cannot be reused.", WorkflowErrorCodes.FileQuarantined);
+            sourceStorageKey = src.StoragePath;
+            sourceFileName = src.OriginalFileName;
+            sourceContentType = src.MimeType ?? "application/octet-stream";
+            sourceSha256 = src.ChecksumSha256 ?? string.Empty;
+        }
+        else
+        {
+            var src = await db.GateEvidence.AsNoTracking()
+                .Include(e => e.Requirement)
+                .SingleOrDefaultAsync(e => e.Id == input.SourceId && e.ProjectId == projectId, ct)
+                ?? throw new NotFoundException("GateEvidence", input.SourceId);
+
+            if (string.IsNullOrWhiteSpace(src.StorageKey))
+                throw Invalid("Only uploaded file gate evidence (not external links) can be reused in COLD reports.");
+            if (!access.Leader)
+            {
+                if (src.Requirement.Scope == "INDIVIDUAL" && src.Requirement.TargetStudentId != Actor)
+                    throw new ForbiddenException("Cannot reuse another student's individual gate evidence.", WorkflowErrorCodes.ScopeAccessDenied);
+                if (src.Requirement.Scope == "MAJOR_SPECIFIC" && src.Requirement.MajorId.HasValue && access.StudentMajor.HasValue
+                    && src.Requirement.MajorId.Value != access.StudentMajor.Value)
+                    throw new ForbiddenException("Cannot reuse gate evidence outside your major scope.", WorkflowErrorCodes.ScopeAccessDenied);
+            }
+            if (src.ScanStatus != FileScanStatuses.Ready)
+                throw new ConflictException("Quarantined or unready gate evidence cannot be reused.", WorkflowErrorCodes.FileQuarantined);
+            sourceStorageKey = src.StorageKey;
+            sourceFileName = src.ArtifactName;
+            sourceContentType = src.ContentType;
+            sourceSha256 = src.Sha256;
+        }
+
+        var ext = Path.GetExtension(sourceFileName).ToLowerInvariant();
+        if (ext is not (".pdf" or ".docx" or ".xlsx" or ".pptx" or ".png" or ".jpg" or ".jpeg" or ".zip" or ".mp4"))
+            throw Invalid("COLD accepts PDF/DOCX/XLSX/PPTX/PNG/JPG/ZIP/MP4 only.");
+
+        byte[] bytes;
+        try
+        {
+            await using var readStream = await storage.OpenReadAsync(sourceStorageKey, ct);
+            using var ms = new MemoryStream();
+            await readStream.CopyToAsync(ms, ct);
+            bytes = ms.ToArray();
+        }
+        catch (IOException)
+        {
+            throw new ConflictException("Source file content is unavailable in storage.");
+        }
+
+        if (bytes.Length == 0 || bytes.LongLength > UploadValidator.MaxArchiveVideoBytes)
+            throw Invalid("Source file exceeds the allowed COLD file size.");
+
+        var actualSha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(sourceSha256) && !string.Equals(actualSha, sourceSha256, StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException("Source file checksum verification failed.");
+
+        db.ChangeTracker.Clear();
+        string? storedKey = null;
+        return await files.InTransactionAsync(async transactionCt =>
+        {
+            var (row, item, package, _) = await Writable(id, input.ConcurrencyToken, transactionCt);
+            if (row.Files.Count >= 10) throw Invalid("At most ten files per report version.");
+            var key = Guid.NewGuid().ToString("N");
+            using var stream = new MemoryStream(bytes, writable: false);
+            await storage.WriteAsync(key, stream, transactionCt);
+            storedKey = key;
+
+            var file = new M.File
+            {
+                UploadedBy = Actor,
+                OriginalFileName = sourceFileName,
+                MimeType = string.IsNullOrWhiteSpace(sourceContentType) ? "application/octet-stream" : sourceContentType,
+                FileSizeBytes = bytes.LongLength,
+                ChecksumSha256 = actualSha,
+                StoragePath = key,
+                ScanStatus = FileScanStatuses.Ready,
+                ScanProvider = "REUSED_VERIFIED_SOURCE",
+                ScannedAt = Now,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            db.Files.Add(file);
+            await db.SaveChangesAsync(transactionCt);
+
+            row.Files.Add(new()
+            {
+                FileId = file.Id,
+                FileName = sourceFileName,
+                ContentType = file.MimeType,
+                SizeBytes = bytes.LongLength,
+                Sha256 = actualSha,
+                StorageKey = key
+            });
+            row.ConcurrencyToken = Guid.NewGuid();
+            package.ConcurrencyToken = Guid.NewGuid();
+            await db.SaveChangesAsync(transactionCt);
+            await Audit("COLD_FILE_REUSED", "COLD_SUBMISSION", row.Id,
+                new { sourceType, input.SourceId, newFileId = file.Id, sha256 = actualSha }, transactionCt);
+            return Dto(row, item, package);
+        }, ct, () => Cleanup(storedKey));
+    }
 }

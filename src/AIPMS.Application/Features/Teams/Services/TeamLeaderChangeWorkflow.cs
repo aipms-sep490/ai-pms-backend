@@ -232,18 +232,17 @@ public sealed class TeamLeaderChangeWorkflow(
             if (team.ProjectStatuses.Any(s => s is "COMPLETED" or "ARCHIVED"))
                 throw new ConflictException("Cannot change the team leader of a COMPLETED or ARCHIVED project.");
 
-            var currentLeader = team.Members.SingleOrDefault(m => m.IsLeader)
-                ?? throw new ConflictException("The team must have an active leader.");
+            var currentLeader = team.Members.SingleOrDefault(m => m.IsLeader);
             var target = team.Members.SingleOrDefault(m => m.UserId == newLeaderUserId)
                 ?? throw new ConflictException("The new leader must be an active member of this team.");
-            if (target.UserId == currentLeader.UserId)
+            if (currentLeader is not null && target.UserId == currentLeader.UserId)
                 throw new ConflictException("This student is already the team leader.");
 
             await RequireReplacementAllowedAsync(team, target, token);
 
             var now = Now;
             await requests.CancelPendingByTeamAsync(team.Id, actor.UserId, trimmedReason, "DEPARTMENT_FORCE", now, token);
-            await teams.TransferLeaderAsync(team.Id, currentLeader.UserId, target.UserId, now, token);
+            await teams.TransferLeaderAsync(team.Id, currentLeader?.UserId ?? 0, target.UserId, now, token);
 
             var context = await requests.GetContextAsync(team.Id, target.UserId, token);
             await audit.RecordAsync(new AuditEntry(
@@ -254,14 +253,14 @@ public sealed class TeamLeaderChangeWorkflow(
                 new Dictionary<string, object?>
                 {
                     ["projectId"] = context?.ProjectId,
-                    ["previousLeaderUserId"] = currentLeader.UserId,
+                    ["previousLeaderUserId"] = currentLeader?.UserId,
                     ["newLeaderUserId"] = target.UserId,
                     ["reason"] = trimmedReason,
                     ["decisionSource"] = "DEPARTMENT_FORCE"
                 }), token);
 
             await requests.NotifyForceLeaderChangedAsync(
-                team.Id, context?.ProjectId, actor.UserId, currentLeader.UserId, target.UserId, trimmedReason, now, token);
+                team.Id, context?.ProjectId, actor.UserId, currentLeader?.UserId ?? 0, target.UserId, trimmedReason, now, token);
 
             return await teamWorkflow.GetAsync(team.Id, token);
         }, ct);
@@ -349,8 +348,13 @@ public sealed class TeamLeaderChangeWorkflow(
                 ?? "The new leader's required project qualification is not verified.");
         if (team.AcademicScope is null)
         {
-            var leader = team.Members.SingleOrDefault(m => m.IsLeader)
-                ?? throw new ConflictException("The team must have exactly one active leader.");
+            var leader = team.Members.SingleOrDefault(m => m.IsLeader);
+            if (leader is null)
+            {
+                if (team.Members.Any(m => !TeamRules.HasSameMajor(m, target)))
+                    throw new ConflictException("All team members must belong to the same major as the team leader.");
+                return;
+            }
             if (!TeamRules.HasSameMajor(target, leader)
                 || team.Members.Any(m => !TeamRules.HasSameMajor(m, leader)))
                 throw new ConflictException("All team members must belong to the same major as the team leader.");

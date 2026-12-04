@@ -421,6 +421,239 @@ internal sealed class IndividualProcessScoringService(
         return (primaryAssignmentId, gate.Sequence, gateWeight);
     }
 
+    public Task<IReadOnlyList<GateIndividualProcessScoreItemDto>> BatchSaveDraftAsync(
+        long projectId, long gateInstanceId, BatchUpsertIndividualProcessScoresRequest input, CancellationToken ct) =>
+        transactions.InTransactionAsync<IReadOnlyList<GateIndividualProcessScoreItemDto>>(async () =>
+        {
+            if (input?.Items is null || input.Items.Count is < 1 or > 50)
+                throw new ValidationException(new Dictionary<string, string[]> { ["items"] = ["Provide between 1 and 50 student score entries."] });
+            if (input.Items.Select(x => x.StudentId).Distinct().Count() != input.Items.Count)
+                throw new ValidationException(new Dictionary<string, string[]> { ["items"] = ["Duplicate studentId entries are not allowed in batch save."] });
+
+            await transactions.LockProjectAsync(projectId, ct);
+            var (assignmentId, gateNumber, gateWeight, activeMemberIds) = await ValidatePrimaryGateContextAsync(projectId, gateInstanceId, ct);
+            var studentIds = input.Items.Select(x => x.StudentId).ToArray();
+            var missingStudents = studentIds.Where(id => !activeMemberIds.Contains(id)).ToArray();
+            if (missingStudents.Length > 0)
+                throw new NotFoundException("Student", missingStudents[0]);
+
+            foreach (var item in input.Items)
+            {
+                if (item.Score is < 0 or > 10 || decimal.Round(item.Score, 2) != item.Score)
+                    throw new ValidationException(new Dictionary<string, string[]> { ["score"] = [$"Score for student #{item.StudentId} must be between 0.00 and 10.00 with at most 2 decimal places."] });
+                if (item.Comments?.Length > 2000 || item.MentorReferenceNotes?.Length > 2000)
+                    throw new ValidationException(new Dictionary<string, string[]> { ["comments"] = ["Comments and mentorReferenceNotes must be <= 2000 characters."] });
+            }
+
+            var existingMap = (await db.Set<GateIndividualProcessScore>()
+                .Where(s => s.GateInstanceId == gateInstanceId && studentIds.Contains(s.StudentId))
+                .ToListAsync(ct))
+                .ToDictionary(s => s.StudentId);
+
+            var now = Now;
+            var savedRows = new List<GateIndividualProcessScore>(input.Items.Count);
+            foreach (var item in input.Items)
+            {
+                if (!existingMap.TryGetValue(item.StudentId, out var existing))
+                {
+                    existing = new GateIndividualProcessScore
+                    {
+                        ProjectId = projectId,
+                        GateInstanceId = gateInstanceId,
+                        StudentId = item.StudentId,
+                        SupervisorAssignmentId = assignmentId,
+                        Score = item.Score,
+                        GateWeightPercent = gateWeight,
+                        MentorReferenceNotes = string.IsNullOrWhiteSpace(item.MentorReferenceNotes) ? null : item.MentorReferenceNotes.Trim(),
+                        Comments = string.IsNullOrWhiteSpace(item.Comments) ? null : item.Comments.Trim(),
+                        Status = "DRAFT",
+                        ConcurrencyToken = Guid.NewGuid(),
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    db.Add(existing);
+                }
+                else
+                {
+                    if (existing.Status == "FINALIZED")
+                        throw new ConflictException($"Individual process score for student #{item.StudentId} is already finalized.", WorkflowErrorCodes.ImmutableVersion);
+                    if (concurrencyOptions?.Value.RequireTokens == true && string.IsNullOrWhiteSpace(item.ConcurrencyToken))
+                        throw new ConflictException("A current concurrencyToken is required. Reload before retrying.", WorkflowErrorCodes.StaleConcurrencyToken);
+                    if (!string.IsNullOrWhiteSpace(item.ConcurrencyToken)
+                        && (!Guid.TryParse(item.ConcurrencyToken, out var parsed) || parsed != existing.ConcurrencyToken))
+                        throw new ConflictException($"Individual process score for student #{item.StudentId} has changed. Reload before retrying.", WorkflowErrorCodes.StaleConcurrencyToken);
+
+                    existing.SupervisorAssignmentId = assignmentId;
+                    existing.Score = item.Score;
+                    existing.GateWeightPercent = gateWeight;
+                    if (item.Comments is not null)
+                        existing.Comments = string.IsNullOrWhiteSpace(item.Comments) ? null : item.Comments.Trim();
+                    if (existing.MentorNoteUpdatedBy is null && existing.MentorReferenceNotes is null && item.MentorReferenceNotes is not null)
+                        existing.MentorReferenceNotes = string.IsNullOrWhiteSpace(item.MentorReferenceNotes) ? null : item.MentorReferenceNotes.Trim();
+                    existing.UpdatedAt = now;
+                    existing.ConcurrencyToken = Guid.NewGuid();
+                }
+                savedRows.Add(existing);
+            }
+
+            await db.SaveChangesAsync(ct);
+            await audit.RecordAsync(new(Actor, "GATE_INDIVIDUAL_PROCESS_SCORES_BATCH_SAVED", "PROJECT", projectId,
+                new Dictionary<string, object?> { ["gateInstanceId"] = gateInstanceId, ["gateNumber"] = gateNumber, ["count"] = savedRows.Count, ["studentIds"] = studentIds }), ct);
+            return savedRows.Select(r => Map(r, gateNumber, false)).ToArray();
+        }, ct);
+
+    public Task<IReadOnlyList<GateIndividualProcessScoreItemDto>> BatchFinalizeAsync(
+        long projectId, long gateInstanceId, BatchFinalizeIndividualProcessScoresRequest input, CancellationToken ct) =>
+        transactions.InTransactionAsync<IReadOnlyList<GateIndividualProcessScoreItemDto>>(async () =>
+        {
+            await transactions.LockProjectAsync(projectId, ct);
+            var (assignmentId, gateNumber, _, activeMemberIds) = await ValidatePrimaryGateContextAsync(projectId, gateInstanceId, ct);
+
+            var targetStudentIds = input?.StudentIds is { Count: > 0 }
+                ? input.StudentIds.Distinct().ToArray()
+                : activeMemberIds.ToArray();
+            var invalid = targetStudentIds.Where(id => !activeMemberIds.Contains(id)).ToArray();
+            if (invalid.Length > 0)
+                throw new NotFoundException("Student", invalid[0]);
+
+            var rows = await db.Set<GateIndividualProcessScore>()
+                .Where(s => s.GateInstanceId == gateInstanceId && targetStudentIds.Contains(s.StudentId) && s.Status != "FINALIZED")
+                .ToListAsync(ct);
+
+            var draftMap = rows.ToDictionary(r => r.StudentId);
+            var alreadyFinalizedIds = (await db.Set<GateIndividualProcessScore>().AsNoTracking()
+                .Where(s => s.GateInstanceId == gateInstanceId && targetStudentIds.Contains(s.StudentId) && s.Status == "FINALIZED")
+                .Select(s => s.StudentId)
+                .ToListAsync(ct)).ToHashSet();
+
+            var unfinalizedTargets = targetStudentIds.Where(id => !alreadyFinalizedIds.Contains(id)).ToArray();
+            if (unfinalizedTargets.Length == 0)
+                throw new ConflictException("All selected student scores for this gate are already finalized.", WorkflowErrorCodes.ImmutableVersion);
+
+            foreach (var sid in unfinalizedTargets)
+            {
+                if (!draftMap.TryGetValue(sid, out var draft) || !draft.Score.HasValue)
+                    throw new AIPMS.Domain.Exceptions.DomainException(
+                        $"Cannot batch-finalize before entering a numeric score (0.00–10.00) for student #{sid}.",
+                        "INDIVIDUAL_PROCESS_SCORE_REQUIRED");
+            }
+
+            var now = Now;
+            var finalized = new List<GateIndividualProcessScore>(unfinalizedTargets.Length);
+            foreach (var sid in unfinalizedTargets)
+            {
+                var row = draftMap[sid];
+                row.SupervisorAssignmentId = assignmentId;
+                row.Status = "FINALIZED";
+                row.FinalizedAt = now;
+                row.UpdatedAt = now;
+                row.ConcurrencyToken = Guid.NewGuid();
+                finalized.Add(row);
+            }
+
+            await db.SaveChangesAsync(ct);
+            await audit.RecordAsync(new(Actor, "GATE_INDIVIDUAL_PROCESS_SCORES_BATCH_FINALIZED", "PROJECT", projectId,
+                new Dictionary<string, object?> { ["gateInstanceId"] = gateInstanceId, ["gateNumber"] = gateNumber, ["count"] = finalized.Count, ["studentIds"] = unfinalizedTargets }), ct);
+            return finalized.Select(r => Map(r, gateNumber, false)).ToArray();
+        }, ct);
+
+    public Task<GateIndividualProcessScoreItemDto> ReopenAsync(
+        long projectId, long gateInstanceId, long studentId, ReopenIndividualProcessScoreRequest input, CancellationToken ct) =>
+        transactions.InTransactionAsync(async () =>
+        {
+            var reason = input.Reason?.Trim() ?? string.Empty;
+            if (reason.Length < 10 || reason.Length > 1000)
+                throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["Reopening a finalized individual process score requires a reason between 10 and 1000 characters."] });
+
+            var actor = await transactions.GetActorAsync(Actor, ct) ?? throw new ForbiddenException();
+            var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct, requireFrozenScope: false);
+            if (actor.IsAdmin && !actor.IsStaff)
+                throw new ForbiddenException("Platform administrators without DEPARTMENT_STAFF role cannot reopen academic process scores.", WorkflowErrorCodes.AdminNotAcademicAuthority);
+            if (!actor.IsStaff || actor.DepartmentId != scope.LeadDepartmentId)
+                throw new ForbiddenException("Only lead department staff can reopen a finalized individual process score.", WorkflowErrorCodes.ScopeAccessDenied);
+
+            await transactions.LockProjectAsync(projectId, ct);
+
+            var hasResult = await db.Set<ProjectResult>().AsNoTracking().AnyAsync(r => r.ProjectId == projectId, ct)
+                || await db.Set<StudentResult>().AsNoTracking().AnyAsync(r => r.ProjectId == projectId, ct);
+            if (hasResult)
+                throw new ConflictException(
+                    "Không thể mở khóa điểm quá trình 20% khi đồ án đã có kết quả tổng hợp hoặc đã công bố điểm.",
+                    WorkflowErrorCodes.ResultAlreadyExists);
+
+            var gate = await db.ProjectGateInstances.AsNoTracking()
+                .Where(g => g.Id == gateInstanceId && g.ProjectId == projectId)
+                .Select(g => new { g.Id, g.Sequence, g.Code })
+                .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("ProjectGateInstance", gateInstanceId);
+
+            var existing = await db.Set<GateIndividualProcessScore>()
+                .SingleOrDefaultAsync(s => s.ProjectId == projectId && s.GateInstanceId == gateInstanceId && s.StudentId == studentId, ct)
+                ?? throw new NotFoundException("GateIndividualProcessScore", $"{gateInstanceId}:{studentId}");
+
+            if (existing.Status != "FINALIZED")
+                throw new ConflictException("Only FINALIZED individual process scores can be reopened.");
+            if (!Guid.TryParse(input.ConcurrencyToken, out var parsed) || parsed != existing.ConcurrencyToken)
+                throw new ConflictException("Individual process score has changed. Reload before reopening.", WorkflowErrorCodes.StaleConcurrencyToken);
+
+            var now = Now;
+            var previousScore = existing.Score;
+            existing.Status = "DRAFT";
+            existing.FinalizedAt = null;
+            existing.UpdatedAt = now;
+            existing.ConcurrencyToken = Guid.NewGuid();
+            await db.SaveChangesAsync(ct);
+
+            await audit.RecordAsync(new(Actor, "GATE_INDIVIDUAL_PROCESS_SCORE_REOPENED", "GATE_INDIVIDUAL_PROCESS_SCORE", existing.Id,
+                new Dictionary<string, object?> { ["projectId"] = projectId, ["gateNumber"] = gate.Sequence, ["studentId"] = studentId, ["previousScore"] = previousScore, ["reason"] = reason }), ct);
+
+            var primaryIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db, Actor, "GATE_INDIVIDUAL_PROCESS_SCORE_REOPENED",
+                $"Khoa đã mở lại điểm quá trình {gate.Code} để chỉnh sửa",
+                $"Khoa chủ trì đã mở khóa điểm quá trình 20% của SV #{studentId} tại cổng {gate.Code} để GVHD Chính cập nhật lại trước khi chốt điểm. Lý do: {reason}",
+                "PROJECT", projectId, primaryIds, now, enqueueEmail: true, ct);
+
+            return Map(existing, gate.Sequence, false);
+        }, ct);
+
+    private async Task<(long AssignmentId, int GateNumber, decimal GateWeight, HashSet<long> ActiveMemberIds)> ValidatePrimaryGateContextAsync(
+        long projectId, long gateInstanceId, CancellationToken ct)
+    {
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.Id, p.TeamId, p.Status })
+            .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Project", projectId);
+
+        var primaryAssignmentId = await db.SupervisorAssignments.AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY"
+                && a.SupervisorProfile.UserId == Actor)
+            .Select(a => (long?)a.Id)
+            .SingleOrDefaultAsync(ct)
+            ?? throw new ForbiddenException("Only the active Primary Supervisor can record or finalize 20% individual process scores (POL-03).", "PRIMARY_SUPERVISOR_REQUIRED");
+
+        if (project.Status is not ("ACTIVE" or "FINAL_SUBMISSION"))
+            throw new ConflictException("Individual process scoring requires an ACTIVE or FINAL_SUBMISSION project.", WorkflowErrorCodes.ProjectNotActive);
+
+        var gate = await db.ProjectGateInstances.AsNoTracking()
+            .Where(g => g.Id == gateInstanceId && g.ProjectId == projectId)
+            .Select(g => new { g.Id, g.Code, g.Sequence, g.Status })
+            .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("ProjectGateInstance", gateInstanceId);
+
+        if (!string.Equals(gate.Status, "PASSED", StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException($"Cổng {gate.Code} hiện ở trạng thái {gate.Status}. Cổng cần đạt (PASSED) mới mở chấm điểm quá trình.", WorkflowErrorCodes.GateNotPassed);
+
+        var weights = await LoadGateWeightsAsync(projectId, ct);
+        var gateWeight = weights.FirstOrDefault(w => w.GateNumber == gate.Sequence)?.WeightPercent
+            ?? throw new ConflictException($"Gate G{gate.Sequence} is not configured in the individual process gate weights.");
+
+        var activeMembers = (await db.TeamMembers.AsNoTracking()
+            .Where(m => m.TeamId == project.TeamId && m.LeftAt == null)
+            .Select(m => m.UserId)
+            .ToListAsync(ct)).ToHashSet();
+
+        return (primaryAssignmentId, gate.Sequence, gateWeight, activeMembers);
+    }
+
     private static GateIndividualProcessScoreItemDto Map(GateIndividualProcessScore row, int gateNumber, bool hideInternalNotes) =>
         new(row.Id, row.GateInstanceId, gateNumber, row.StudentId, row.SupervisorAssignmentId,
             row.Score, row.GateWeightPercent,

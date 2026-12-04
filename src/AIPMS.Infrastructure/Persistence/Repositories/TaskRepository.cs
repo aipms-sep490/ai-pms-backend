@@ -440,6 +440,17 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
                 AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.TaskDependencyImpactPending);
         if (oldStatus == newStatus) return;
         var now = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        if (newStatus == "DONE" && oldStatus != "DONE")
+        {
+            var incompleteCriteriaCount = await context.TaskCriteria.AsNoTracking()
+                .CountAsync(c => c.TaskId == taskId && !c.IsCompleted, cancellationToken);
+            if (incompleteCriteriaCount > 0)
+            {
+                throw new AIPMS.Application.Common.Exceptions.ConflictException(
+                    $"Cần hoàn thành toàn bộ tiêu chí nghiệm thu của công việc trước khi xác nhận hoàn thành (còn {incompleteCriteriaCount} tiêu chí chưa đạt).",
+                    AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.TaskCriteriaIncomplete);
+            }
+        }
         if (newStatus == "DONE" && oldStatus != "DONE" && task.GateRequirementId.HasValue)
         {
             var hasReadyGateEvidence = await context.GateEvidence.AsNoTracking()
@@ -517,6 +528,71 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
                 actorUserId,
                 now,
                 cancellationToken);
+        }
+
+        await EmitTaskReviewTransitionNotificationAsync(task, oldStatus, newStatus, reason, actorUserId, now, cancellationToken);
+    }
+
+    private async Task EmitTaskReviewTransitionNotificationAsync(
+        AIPMS.Infrastructure.Persistence.Generated.Models.Task task,
+        string oldStatus,
+        string newStatus,
+        string? reason,
+        long actorUserId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        if (newStatus != "IN_REVIEW" && !(oldStatus == "IN_REVIEW" && newStatus is "DONE" or "IN_PROGRESS"))
+            return;
+
+        var actorName = await context.Users.AsNoTracking()
+            .Where(u => u.Id == actorUserId)
+            .Select(u => u.FullName)
+            .FirstOrDefaultAsync(cancellationToken) ?? $"Người dùng #{actorUserId}";
+
+        if (newStatus == "IN_REVIEW")
+        {
+            var leaderIds = await context.Milestones.AsNoTracking()
+                .Where(m => m.Id == task.MilestoneId)
+                .SelectMany(m => m.Project.Team.TeamMembers.Where(tm => tm.LeftAt == null && tm.IsLeader).Select(tm => tm.UserId))
+                .Distinct()
+                .ToArrayAsync(cancellationToken);
+            if (leaderIds.Length == 0) return;
+
+            var title = $"Công việc chờ nghiệm thu: {task.Title}";
+            if (title.Length > 255) title = title[..255];
+            var content = $"{actorName} đã chuyển công việc \"{task.Title}\" sang Chờ nghiệm thu (IN_REVIEW). Trưởng nhóm vui lòng kiểm tra minh chứng và duyệt hoàn thành.";
+            await AIPMS.Infrastructure.Services.Projects.V4WorkflowNotificationHelper.EmitAsync(
+                context, actorUserId, "TASK_READY_FOR_REVIEW", title, content, "TASK", task.Id, leaderIds, now, enqueueEmail: false, cancellationToken);
+            return;
+        }
+
+        var assigneeIds = await context.TaskAssignees.AsNoTracking()
+            .Where(a => a.TaskId == task.Id)
+            .Select(a => a.UserId)
+            .Distinct()
+            .ToArrayAsync(cancellationToken);
+        if (assigneeIds.Length == 0) return;
+
+        if (newStatus == "DONE")
+        {
+            var title = $"Công việc đã được nghiệm thu đạt: {task.Title}";
+            if (title.Length > 255) title = title[..255];
+            var noteSuffix = string.IsNullOrWhiteSpace(reason) ? "" : $" Ghi chú: {reason.Trim()}";
+            var content = $"{actorName} đã nghiệm thu hoàn thành (DONE) công việc \"{task.Title}\".{noteSuffix}";
+            if (content.Length > 2000) content = content[..2000];
+            await AIPMS.Infrastructure.Services.Projects.V4WorkflowNotificationHelper.EmitAsync(
+                context, actorUserId, "TASK_APPROVED_DONE", title, content, "TASK", task.Id, assigneeIds, now, enqueueEmail: false, cancellationToken);
+        }
+        else if (newStatus == "IN_PROGRESS")
+        {
+            var title = $"Công việc cần chỉnh sửa lại: {task.Title}";
+            if (title.Length > 255) title = title[..255];
+            var noteSuffix = string.IsNullOrWhiteSpace(reason) ? "" : $" Lý do: {reason.Trim()}";
+            var content = $"{actorName} đã trả công việc \"{task.Title}\" từ Chờ nghiệm thu về Đang làm để chỉnh sửa.{noteSuffix}";
+            if (content.Length > 2000) content = content[..2000];
+            await AIPMS.Infrastructure.Services.Projects.V4WorkflowNotificationHelper.EmitAsync(
+                context, actorUserId, "TASK_RETURNED_FOR_REVISION", title, content, "TASK", task.Id, assigneeIds, now, enqueueEmail: false, cancellationToken);
         }
     }
 

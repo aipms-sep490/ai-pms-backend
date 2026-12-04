@@ -50,12 +50,30 @@ public sealed class DeliverableHandlerTests
         var f = new Fixture();
         if (reason == "staleVersion") f.Repository.Item = f.Repository.Item with { LatestVersion = 3 };
         if (reason == "closed") f.Repository.Item = f.Repository.Item with { Status = "CLOSED" };
-        if (reason == "deadline") f.Repository.Item = f.Repository.Item with { DueAt = DateTime.UnixEpoch };
+        if (reason == "deadline") f.Repository.Item = f.Repository.Item with { Status = "OPEN", DueAt = DateTime.UnixEpoch };
         if (reason == "noPeriod") f.Repository.HasWindow = false;
         var ex = await Assert.ThrowsAsync<ConflictException>(() => f.Submit());
         Assert.Equal(expectedCode, ex.Code);
         Assert.Equal(0, f.Storage.Writes);
         Assert.Empty(f.Audit.Entries);
+    }
+
+    [Fact]
+    public async Task Rejected_deliverable_with_v1_can_resubmit_after_dueAt_while_execution_window_open_but_blocked_when_window_closed()
+    {
+        var f = new Fixture();
+        f.Repository.Item = f.Repository.Item with { Status = "REJECTED", LatestVersion = 2, DueAt = DateTime.UnixEpoch };
+        f.Repository.HasWindow = true;
+        var revised = await f.Submit();
+        Assert.Equal(3, revised.VersionNumber);
+        Assert.Equal(1, f.Storage.Writes);
+
+        var closed = new Fixture();
+        closed.Repository.Item = closed.Repository.Item with { Status = "REJECTED", LatestVersion = 2, DueAt = DateTime.UnixEpoch };
+        closed.Repository.HasWindow = false;
+        var ex = await Assert.ThrowsAsync<ConflictException>(() => closed.Submit());
+        Assert.Equal(WorkflowErrorCodes.ExecutionWindowRequired, ex.Code);
+        Assert.Equal(0, closed.Storage.Writes);
     }
 
     [Fact]

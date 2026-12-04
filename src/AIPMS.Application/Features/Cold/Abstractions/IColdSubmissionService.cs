@@ -20,4 +20,8 @@ public interface IColdSubmissionService
     Task<PagedResult<ColdSubmissionDto>> History(long itemId, int page, int pageSize, CancellationToken ct);
     Task<FileDownload> Download(long id, long fileId, CancellationToken ct);
     Task<OfficePreviewDto> SafePreview(long id, long fileId, CancellationToken ct);
+    Task<ColdChecklistDto> ExtendDeadline(long projectId, ExtendColdDeadlineRequest input, CancellationToken ct) =>
+        throw new NotImplementedException();
+    Task<ColdSubmissionDto> ReuseFile(long id, ReuseColdFileRequest input, CancellationToken ct) =>
+        throw new NotImplementedException();
 }

@@ -10,6 +10,8 @@ public sealed record ColdTemplateDto(long Id, long? MajorId, long ProjectPeriodI
 public sealed record ColdTemplateTarget(long TemplateId, string Scope, long? StudentId = null);
 public sealed record ApplyColdChecklistRequest(long ProjectPeriodId, DateTimeOffset Deadline, IReadOnlyList<ColdTemplateTarget> Targets);
 public sealed record ColdTokenRequest(string ConcurrencyToken);
+public sealed record ExtendColdDeadlineRequest(DateTimeOffset NewDeadline, string Reason, string ConcurrencyToken);
+public sealed record ReuseColdFileRequest(string SourceType, long SourceId, string ConcurrencyToken);
 public sealed record SaveColdDraftRequest(int ExpectedLatestVersion, string? Note = null, string? ConcurrencyToken = null);
 public sealed record ColdFileDto(long Id, string FileName, string ContentType, long SizeBytes, string Sha256, string DownloadUrl, string ScanStatus = "READY");
 public sealed record ColdSubmissionDto(long Id, long ChecklistItemId, long ProjectId, string ReportType, string Scope, long? MajorId,
