@@ -21,6 +21,7 @@ public partial class AipmsDbContext
         ConfigureResultRevisions(modelBuilder);
         ConfigureResultAppeals(modelBuilder);
         ConfigureAcademicTracking(modelBuilder);
+        ConfigureCampusMap(modelBuilder);
         ConfigureDepartmentDocumentTemplates(modelBuilder);
         ConfigureUserAvatars(modelBuilder);
         ConfigureUserDeviceTokens(modelBuilder);
