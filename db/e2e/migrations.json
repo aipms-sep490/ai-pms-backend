@@ -115,5 +115,6 @@
   "20261217_immutable_score_table_triggers.sql",
   "20261218_user_device_tokens.sql",
   "20261219_project_gate_checklist_item_reviews.sql",
-  "20261220_rooms_cluster_type_general.sql"
+  "20261220_rooms_cluster_type_general.sql",
+  "20261221_add_campus_3d_map.sql"
 ]
