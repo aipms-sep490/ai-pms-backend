@@ -200,14 +200,18 @@ public sealed record ReopenFinalLockRequest(
     string Reason,
     string? ConcurrencyToken = null);
 
-public sealed record WithdrawRosterMemberRequest(long StudentUserId, string Reason);
+public sealed record WithdrawRosterMemberRequest(
+    long StudentUserId,
+    string Reason,
+    long? ReplacementLeaderUserId = null);
 
 public sealed record WithdrawRosterMemberResultDto(
     long ProjectId,
     long StudentUserId,
     int WaivedGateRequirements,
     int WaivedColdChecklistItems,
-    DateTime WithdrawnAt);
+    DateTime WithdrawnAt,
+    long? NewLeaderUserId = null);
 
 public sealed record ExpandStudentRequirementsResultDto(
     long ProjectId,

@@ -118,9 +118,39 @@ internal sealed partial class ProjectChecklistService
             .FirstOrDefaultAsync(m => m.Team.Project != null && m.Team.Project.Id == projectId && m.UserId == request.StudentUserId && m.LeftAt == null, ct)
             ?? throw new NotFoundException("ActiveTeamMember", request.StudentUserId);
 
+        M.TeamMember? replacementLeader = null;
+        if (member.IsLeader)
+        {
+            var remainingMembers = await db.TeamMembers
+                .Where(m => m.TeamId == member.TeamId && m.UserId != request.StudentUserId && m.LeftAt == null)
+                .ToListAsync(ct);
+            if (remainingMembers.Count > 0)
+            {
+                if (!request.ReplacementLeaderUserId.HasValue)
+                    throw new ConflictException(
+                        "Thành viên rút học đang là Trưởng nhóm. Vui lòng chỉ định Trưởng nhóm kế nhiệm (replacementLeaderUserId) trước khi rút học.",
+                        WorkflowErrorCodes.LeaderReplacementRequired);
+                replacementLeader = remainingMembers.SingleOrDefault(m => m.UserId == request.ReplacementLeaderUserId.Value)
+                    ?? throw new ConflictException("Trưởng nhóm kế nhiệm phải là thành viên đang hoạt động còn lại trong nhóm.");
+            }
+        }
+
+        var ownsTx = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx ? await db.Database.BeginTransactionAsync(ct) : null;
+
         var now = Now;
-        member.LeftAt = now;
+        var wasLeader = member.IsLeader;
+        member.LeftAt = now < member.JoinedAt ? member.JoinedAt : now;
+        member.IsLeader = false;
         member.UpdatedAt = now;
+
+        // Flush leader demotion before promoting replacement so the unique active-leader index stays satisfied.
+        if (wasLeader && replacementLeader is not null)
+        {
+            await db.SaveChangesAsync(ct);
+            replacementLeader.IsLeader = true;
+            replacementLeader.UpdatedAt = now;
+        }
 
         var gateReqs = await db.ProjectGateRequirements
             .Where(r => r.GateInstance.ProjectId == projectId && r.TargetStudentId == request.StudentUserId
@@ -140,9 +170,30 @@ internal sealed partial class ProjectChecklistService
 
         await db.SaveChangesAsync(ct);
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "ROSTER_MEMBER_WITHDRAWN", "PROJECT", projectId,
-            new Dictionary<string, object?> { ["studentUserId"] = request.StudentUserId, ["reason"] = request.Reason.Trim(), ["waivedGateReqs"] = gateReqs.Count, ["waivedColdItems"] = coldItems.Count }), ct);
+            new Dictionary<string, object?>
+            {
+                ["studentUserId"] = request.StudentUserId,
+                ["wasLeader"] = wasLeader,
+                ["newLeaderUserId"] = replacementLeader?.UserId,
+                ["reason"] = request.Reason.Trim(),
+                ["waivedGateReqs"] = gateReqs.Count,
+                ["waivedColdItems"] = coldItems.Count
+            }), ct);
 
-        return new WithdrawRosterMemberResultDto(projectId, request.StudentUserId, gateReqs.Count, coldItems.Count, now);
+        if (replacementLeader is not null)
+        {
+            var notifyIds = (await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct))
+                .Concat(await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct));
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db, ActorId, "TEAM_LEADER_TRANSFERRED_ON_WITHDRAWAL",
+                $"Cập nhật Trưởng nhóm sau khi thành viên rút học (Đồ án #{projectId})",
+                $"Trưởng nhóm cũ đã rút học giữa kỳ. Khoa chủ trì đã bàn giao quyền Trưởng nhóm cho thành viên #{replacementLeader.UserId}. Lý do: {request.Reason.Trim()}",
+                "PROJECT", projectId, notifyIds, now, enqueueEmail: true, ct);
+        }
+
+        if (tx is not null) await tx.CommitAsync(ct);
+
+        return new WithdrawRosterMemberResultDto(projectId, request.StudentUserId, gateReqs.Count, coldItems.Count, now, replacementLeader?.UserId);
     }
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);

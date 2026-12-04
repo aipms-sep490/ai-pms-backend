@@ -90,7 +90,8 @@ public sealed record ReviewGateUserCapabilitiesDto(long ProjectId,
     IReadOnlyList<AIPMS.Application.Features.ExecutionCapabilities.DTOs.ExecutionActionDto> Actions);
 public sealed record UpdateReviewGateScopeRequest(string NewStatus, string? ConcurrencyToken);
 public sealed record CreateReviewGateAssignmentRequest(string ProjectId, string GateCode, long ReviewerId,
-    string Scope, long? MajorId, long? StudentId, string? ConcurrencyToken, string SessionRole = "MEMBER");
+    string Scope, long? MajorId, long? StudentId, string? ConcurrencyToken, string SessionRole = "MEMBER",
+    long? ReplacingReviewerId = null, string? ReplacementReason = null);
 public sealed record RevokeReviewGateAssignmentRequest(string ConcurrencyToken, string Reason);
 
 public sealed record ProjectReviewMatrixRowDto(string ProjectId, string ProjectName, string Mode, string Major, string Dept,

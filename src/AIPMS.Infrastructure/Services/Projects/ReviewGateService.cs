@@ -1169,27 +1169,108 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ?? throw new NotFoundException("EligibleReviewer", input.ReviewerId);
         if (await AcademicAssignmentGuard.HasSupervisorOrMentorConflictAsync(db, projectId, reviewer.Id, token))
             throw new ConflictException("A project's current or former primary supervisor or discipline mentor cannot review its own gate (D17).", WorkflowErrorCodes.EvaluatorRoleConflict);
+        long? replacedReviewerId = null;
+        string? normalizedReplacementReason = null;
         if (gate.Sequence is >= 1 and <= 3)
         {
             var fixedPanelRows = await db.GateReviewerAssignments.AsNoTracking()
                 .Where(a => a.GateInstance.ProjectId == projectId && a.GateInstance.Sequence >= 1
                     && a.GateInstance.Sequence <= 3 && a.Status != "REVOKED")
-                .Select(a => new { a.ReviewerId, a.MajorId })
+                .Select(a => new { a.Id, a.GateInstanceId, a.GateInstance.Sequence, a.ReviewerId, a.MajorId, a.Status })
                 .ToArrayAsync(token);
             var fixedPanel = fixedPanelRows.Select(a => a.ReviewerId).Distinct().ToArray();
-            if (!fixedPanel.Contains(reviewer.Id) && fixedPanel.Length >= 2)
+
+            var effectivePanelRows = fixedPanelRows;
+            var effectivePanel = fixedPanel;
+
+            if (input.ReplacingReviewerId is long replacingId)
+            {
+                if (!await db.Users.AsNoTracking().AnyAsync(u =>
+                    u.Id == Actor && u.Status == "ACTIVE" && u.DepartmentId == scope.LeadDepartmentId
+                    && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token))
+                    throw new ForbiddenException("Only lead department staff can replace a fixed gate panel reviewer.", WorkflowErrorCodes.ScopeAccessDenied);
+
+                normalizedReplacementReason = input.ReplacementReason?.Trim();
+                if (string.IsNullOrWhiteSpace(normalizedReplacementReason) || normalizedReplacementReason.Length < 10)
+                    throw new ValidationException(new Dictionary<string, string[]>
+                    {
+                        ["replacementReason"] = ["Replacing a gate reviewer requires an audit reason of at least 10 characters."]
+                    });
+
+                if (replacingId == reviewer.Id)
+                    throw new ValidationException(new Dictionary<string, string[]>
+                    {
+                        ["replacingReviewerId"] = ["Replacement reviewer must be different from the reviewer being replaced."]
+                    });
+
+                if (!fixedPanel.Contains(replacingId))
+                    throw new ConflictException("The specified reviewer to replace is not currently on this project's Gate 1–3 panel.", "REVIEW_ASSIGNMENT_INACTIVE");
+
+                var targetGateReplacedRows = await db.GateReviewerAssignments
+                    .Where(a => a.GateInstanceId == gate.Id && a.ReviewerId == replacingId && a.Status != "REVOKED")
+                    .ToListAsync(token);
+                if (targetGateReplacedRows.Any(a => a.Status == "DECIDED"))
+                    throw new ConflictException("Cannot replace a reviewer who has already decided on this gate.", "REVIEW_ASSIGNMENT_INACTIVE");
+
+                foreach (var oldRow in targetGateReplacedRows)
+                {
+                    oldRow.Status = "REVOKED";
+                    oldRow.RevokedAt = Now;
+                    oldRow.RevokedBy = Actor;
+                    oldRow.RevocationReason = $"Thay thế bởi giảng viên #{reviewer.Id}: {normalizedReplacementReason}";
+                    oldRow.ConcurrencyToken = Guid.NewGuid();
+                }
+
+                // For QD-09 checks during replacement, prefer active reviewers already on this target gate
+                // (or else the most recent preceding gate), excluding the reviewer being replaced.
+                var targetGateOtherRows = fixedPanelRows
+                    .Where(a => a.GateInstanceId == gate.Id && a.ReviewerId != replacingId)
+                    .ToArray();
+                if (targetGateOtherRows.Length > 0)
+                {
+                    effectivePanelRows = targetGateOtherRows;
+                }
+                else
+                {
+                    var latestPriorSeq = fixedPanelRows
+                        .Where(a => a.Sequence < gate.Sequence)
+                        .Select(a => (int?)a.Sequence)
+                        .DefaultIfEmpty(null)
+                        .Max();
+                    effectivePanelRows = (latestPriorSeq.HasValue
+                        ? fixedPanelRows.Where(a => a.Sequence == latestPriorSeq.Value && a.ReviewerId != replacingId)
+                        : fixedPanelRows.Where(a => a.ReviewerId != replacingId))
+                        .ToArray();
+                }
+                effectivePanel = effectivePanelRows.Select(a => a.ReviewerId).Distinct().ToArray();
+                replacedReviewerId = replacingId;
+            }
+            else if (!fixedPanel.Contains(reviewer.Id) && fixedPanel.Length >= 2)
+            {
                 throw new ConflictException("Gate 1–3 use the same two evaluators for this project.", "GATE_FIXED_PANEL_CONFLICT");
+            }
+
+            // Hard per-gate cap: each Gate 1-3 may have at most 2 active distinct reviewers at any time.
+            var activeOtherOnTargetGate = fixedPanelRows
+                .Where(a => a.GateInstanceId == gate.Id
+                    && a.ReviewerId != reviewer.Id
+                    && (!replacedReviewerId.HasValue || a.ReviewerId != replacedReviewerId.Value))
+                .Select(a => a.ReviewerId)
+                .Distinct()
+                .Count();
+            if (activeOtherOnTargetGate >= 2)
+                throw new ConflictException("Each gate can have at most two active reviewers.", "GATE_FIXED_PANEL_CONFLICT");
 
             // QD-09: Interdisciplinary projects (IT_MKT) allow at most 1 reviewer per major/department across Gates 1–3.
-            if (scope.MajorIds.Count >= 2 && !fixedPanel.Contains(reviewer.Id))
+            if (scope.MajorIds.Count >= 2 && !effectivePanel.Contains(reviewer.Id))
             {
-                if (input.MajorId.HasValue && fixedPanelRows.Any(a => a.MajorId == input.MajorId.Value && a.ReviewerId != reviewer.Id))
+                if (input.MajorId.HasValue && effectivePanelRows.Any(a => a.MajorId == input.MajorId.Value && a.ReviewerId != reviewer.Id))
                     throw new ConflictException("Interdisciplinary projects allow at most one reviewer per major (QD-09).", WorkflowErrorCodes.GateMajorReviewerLimit);
 
-                if (reviewer.DepartmentId.HasValue && fixedPanel.Length > 0)
+                if (reviewer.DepartmentId.HasValue && effectivePanel.Length > 0)
                 {
                     var existingSameDept = await db.Users.AsNoTracking()
-                        .AnyAsync(u => fixedPanel.Contains(u.Id) && u.DepartmentId == reviewer.DepartmentId.Value, token);
+                        .AnyAsync(u => effectivePanel.Contains(u.Id) && u.DepartmentId == reviewer.DepartmentId.Value, token);
                     if (existingSameDept)
                         throw new ConflictException("Interdisciplinary projects require one reviewer from each participating department/major (QD-09).", WorkflowErrorCodes.GateMajorReviewerLimit);
                 }
@@ -1227,7 +1308,18 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             $"Bạn được phân công phản biện cổng {gate.Code} ({project.Code})",
             $"Bạn được Khoa phân công thẩm định cổng {gate.Code} cho đồ án {project.Code} - {project.Title} (Phạm vi: {input.Scope}).",
             "REVIEW_GATE_ASSIGNMENT", row.Id, [reviewer.Id], Now, enqueueEmail: true, token);
-        await audit.RecordAsync(new(Actor, "REVIEW_GATE_ASSIGNMENT_CREATED", "REVIEW_GATE_ASSIGNMENT", row.Id, new Dictionary<string, object?> { ["projectId"] = projectId, ["gateCode"] = gate.Code, ["reviewerId"] = reviewer.Id, ["scope"] = input.Scope }), token);
+        await audit.RecordAsync(new(Actor,
+            replacedReviewerId.HasValue ? "REVIEW_GATE_REVIEWER_REPLACED" : "REVIEW_GATE_ASSIGNMENT_CREATED",
+            "REVIEW_GATE_ASSIGNMENT", row.Id,
+            new Dictionary<string, object?>
+            {
+                ["projectId"] = projectId,
+                ["gateCode"] = gate.Code,
+                ["reviewerId"] = reviewer.Id,
+                ["scope"] = input.Scope,
+                ["replacingReviewerId"] = replacedReviewerId,
+                ["replacementReason"] = normalizedReplacementReason
+            }), token);
         return AssignmentDto(row, project, await LoadSubmitterNamesAsync([gate], token));
     }, ct);
 
@@ -1452,7 +1544,22 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
         ResetOverride(gate); gate.Status = "IN_REVIEW"; gate.ReviewEligibility = "READY"; gate.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(token);
-        await NotifyGateChanged(projectId, gate.Id, gate.Code, "Hồ sơ cổng kiểm duyệt đã được nộp để đánh giá.", token);
+        var assignedReviewerCount = await db.GateReviewerAssignments.AsNoTracking()
+            .Where(a => a.GateInstanceId == gate.Id && a.Status != "REVOKED")
+            .Select(a => a.ReviewerId)
+            .Distinct()
+            .CountAsync(token);
+        var needsReviewerAssignment = gate.Sequence is >= 1 and <= 3 && assignedReviewerCount < 2;
+        await NotifyGateChanged(
+            projectId,
+            gate.Id,
+            gate.Code,
+            needsReviewerAssignment
+                ? $"Hồ sơ cổng kiểm duyệt {gate.Code} đã được nộp để đánh giá (hiện mới có {assignedReviewerCount}/2 phản biện — Khoa cần bổ sung phân công)."
+                : "Hồ sơ cổng kiểm duyệt đã được nộp để đánh giá.",
+            token,
+            enqueueEmail: needsReviewerAssignment,
+            includeDepartmentStaff: needsReviewerAssignment);
         await ReopenAssignmentsForRevision(gate, token);
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_SUBMITTED_FOR_REVIEW", "PROJECT_GATE", gate.Id,
             new Dictionary<string, object?> { ["projectId"] = projectId, ["gateCode"] = gateCode, ["packageId"] = package.Id, ["roundNumber"] = package.RoundNumber, ["notes"] = input.Notes }), token);

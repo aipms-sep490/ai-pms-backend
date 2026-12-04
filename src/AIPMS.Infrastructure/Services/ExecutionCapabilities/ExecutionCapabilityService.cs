@@ -85,6 +85,7 @@ internal sealed class ExecutionCapabilityService(
             Action("delete_task", active && (structural || (memberCanEdit && isCreator)), !active ? "PROJECT_NOT_ACTIVE" : isCore ? "CORE_GATE_TASK_MANAGER_REQUIRED" : "PROJECT_MANAGER_REQUIRED"),
             Action("assign_task", active && structural && !assignmentLocked, !active ? "PROJECT_NOT_ACTIVE" : assignmentLocked ? "TASK_ASSIGNEES_LOCKED" : "PROJECT_MANAGER_REQUIRED"),
             Action("change_task_status", statusAllowed, !active ? "PROJECT_NOT_ACTIVE" : (row.Status == "DONE" || restoreCompleted) && !manager ? "PROJECT_MANAGER_REQUIRED" : !statusWriter ? "TASK_WRITER_REQUIRED" : "TASK_NOT_WRITABLE"),
+            Action("approve_task", active && manager && row.Status != "COMPLETED", !active ? "PROJECT_NOT_ACTIVE" : !manager ? "PROJECT_MANAGER_REQUIRED" : "TASK_NOT_WRITABLE"),
             Action("review_task_dependency_impact", active && manager, !active ? "PROJECT_NOT_ACTIVE" : "PROJECT_MANAGER_REQUIRED"),
             Action("manage_task_dependencies", active && structural, !active ? "PROJECT_NOT_ACTIVE" : "PROJECT_MANAGER_REQUIRED"),
             Action("manage_task_disciplines", active && writer, !active ? "PROJECT_NOT_ACTIVE" : "TASK_WRITER_REQUIRED"),

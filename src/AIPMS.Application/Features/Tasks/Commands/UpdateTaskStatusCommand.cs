@@ -69,6 +69,14 @@ public sealed class UpdateTaskStatusCommandHandler(
             {
                 throw new ForbiddenException("You are not authorized to update this task's status.");
             }
+
+            if (string.Equals(request.NewStatus, "DONE", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(request.NewStatus, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ForbiddenException(
+                    "Chỉ Trưởng nhóm hoặc Giảng viên hướng dẫn chính mới có quyền xác nhận hoàn thành (DONE) công việc. Vui lòng chuyển sang Chờ nghiệm thu (IN_REVIEW).",
+                    WorkflowErrorCodes.TaskApprovalManagerRequired);
+            }
         }
 
         var restoringCompletedTask = task.Status == "CANCELLED" && request.NewStatus != "CANCELLED"

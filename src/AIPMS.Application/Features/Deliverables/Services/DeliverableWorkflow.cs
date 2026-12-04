@@ -147,7 +147,8 @@ public sealed class DeliverableWorkflow(IDeliverableRepository repository, IFile
         RequireMutable(project);
         if (deliverable.Status is "ACCEPTED" or "CLOSED") throw new ConflictException("The deliverable is locked.", WorkflowErrorCodes.DeliverableLocked);
         var now = Now;
-        if (deliverable.DueAt.HasValue && now >= deliverable.DueAt.Value)
+        var isRevisionAfterReview = deliverable.Status == "REJECTED" && deliverable.LatestVersion >= 1;
+        if (!isRevisionAfterReview && deliverable.DueAt.HasValue && now >= deliverable.DueAt.Value)
             throw new ConflictException("The deliverable deadline has passed.", WorkflowErrorCodes.DeliverableDeadlinePassed);
         if (!await repository.HasExecutionWindowAsync(project.SemesterId, now, ct))
             throw new ConflictException("One active execution window in the current semester is required.", WorkflowErrorCodes.ExecutionWindowRequired);

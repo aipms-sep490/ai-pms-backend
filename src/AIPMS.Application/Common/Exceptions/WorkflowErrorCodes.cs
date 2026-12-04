@@ -14,6 +14,10 @@ public static class WorkflowErrorCodes
     public const string TaskAssigneesLocked = "TASK_ASSIGNEES_LOCKED";
     public const string TaskReopenReasonRequired = "TASK_REOPEN_REASON_REQUIRED";
     public const string TaskDependencyImpactPending = "TASK_DEPENDENCY_IMPACT_PENDING";
+    public const string TaskApprovalManagerRequired = "TASK_APPROVAL_MANAGER_REQUIRED";
+    public const string TaskCriteriaIncomplete = "TASK_CRITERIA_INCOMPLETE";
+    public const string LeaderReplacementRequired = "LEADER_REPLACEMENT_REQUIRED";
+    public const string ResultAlreadyExists = "RESULT_ALREADY_EXISTS";
 
     // Deliverables
     public const string ExecutionWindowRequired = "EXECUTION_WINDOW_REQUIRED";

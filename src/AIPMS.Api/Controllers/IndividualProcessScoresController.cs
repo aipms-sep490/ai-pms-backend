@@ -38,4 +38,22 @@ public sealed class IndividualProcessScoresController(IIndividualProcessScoringS
     public Task<GateIndividualProcessScoreItemDto> SaveMentorReferenceNote(
         long projectId, long gateInstanceId, long studentId, UpsertMentorReferenceNoteRequest input, CancellationToken ct) =>
         service.SaveMentorReferenceNoteAsync(projectId, gateInstanceId, studentId, input, ct);
+
+    [HttpPut("gates/{gateInstanceId:long}/individual-process-scores/batch")]
+    [ProducesResponseType<IReadOnlyList<GateIndividualProcessScoreItemDto>>(200)]
+    public Task<IReadOnlyList<GateIndividualProcessScoreItemDto>> BatchSaveDraft(
+        long projectId, long gateInstanceId, BatchUpsertIndividualProcessScoresRequest input, CancellationToken ct) =>
+        service.BatchSaveDraftAsync(projectId, gateInstanceId, input, ct);
+
+    [HttpPost("gates/{gateInstanceId:long}/individual-process-scores/batch-finalize")]
+    [ProducesResponseType<IReadOnlyList<GateIndividualProcessScoreItemDto>>(200)]
+    public Task<IReadOnlyList<GateIndividualProcessScoreItemDto>> BatchFinalize(
+        long projectId, long gateInstanceId, BatchFinalizeIndividualProcessScoresRequest? input, CancellationToken ct) =>
+        service.BatchFinalizeAsync(projectId, gateInstanceId, input ?? new BatchFinalizeIndividualProcessScoresRequest(), ct);
+
+    [HttpPost("gates/{gateInstanceId:long}/individual-process-scores/{studentId:long}/reopen")]
+    [ProducesResponseType<GateIndividualProcessScoreItemDto>(200)]
+    public Task<GateIndividualProcessScoreItemDto> ReopenScore(
+        long projectId, long gateInstanceId, long studentId, ReopenIndividualProcessScoreRequest input, CancellationToken ct) =>
+        service.ReopenAsync(projectId, gateInstanceId, studentId, input, ct);
 }

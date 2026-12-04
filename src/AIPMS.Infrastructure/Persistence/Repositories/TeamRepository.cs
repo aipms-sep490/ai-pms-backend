@@ -293,12 +293,15 @@ internal sealed class TeamRepository(AipmsDbContext context) : ITeamRepository
 
     public async Task TransferLeaderAsync(long teamId, long oldLeaderId, long newLeaderId, DateTime now, CancellationToken ct)
     {
-        var oldLeader = await context.TeamMembers.SingleAsync(
-            m => m.TeamId == teamId && m.UserId == oldLeaderId && m.LeftAt == null && m.IsLeader, ct);
-        oldLeader.IsLeader = false;
-        oldLeader.UpdatedAt = now;
-        // Two saves inside ONE transaction respect the unique active-leader index.
-        await SaveAsync(ct);
+        if (oldLeaderId > 0)
+        {
+            var oldLeader = await context.TeamMembers.SingleAsync(
+                m => m.TeamId == teamId && m.UserId == oldLeaderId && m.LeftAt == null && m.IsLeader, ct);
+            oldLeader.IsLeader = false;
+            oldLeader.UpdatedAt = now;
+            // Two saves inside ONE transaction respect the unique active-leader index.
+            await SaveAsync(ct);
+        }
         var newLeader = await context.TeamMembers.SingleAsync(m => m.TeamId == teamId && m.UserId == newLeaderId && m.LeftAt == null, ct);
         newLeader.IsLeader = true;
         newLeader.UpdatedAt = now;

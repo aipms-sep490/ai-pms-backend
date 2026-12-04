@@ -41,6 +41,9 @@ public sealed class ColdSubmissionsController(IColdSubmissionService service) : 
     [HttpPost("api/v1/projects/{projectId:long}/cold/lock")]
     [ProducesResponseType<ColdChecklistDto>(200)]
     public Task<ColdChecklistDto> Lock(long projectId, ColdTokenRequest request, CancellationToken ct) => service.Lock(projectId, request.ConcurrencyToken, ct);
+    [HttpPut("api/v1/projects/{projectId:long}/cold/deadline")]
+    [ProducesResponseType<ColdChecklistDto>(200)]
+    public Task<ColdChecklistDto> ExtendDeadline(long projectId, ExtendColdDeadlineRequest request, CancellationToken ct) => service.ExtendDeadline(projectId, request, ct);
     [HttpPost("api/v1/cold-checklist-items/{itemId:long}/draft")]
     [ProducesResponseType<ColdSubmissionDto>(200)]
     public Task<ColdSubmissionDto> Draft(long itemId, SaveColdDraftRequest request, CancellationToken ct) => service.SaveDraft(itemId, request, ct);
@@ -61,6 +64,9 @@ public sealed class ColdSubmissionsController(IColdSubmissionService service) : 
     [HttpDelete("api/v1/cold-submissions/{id:long}/files/{fileId:long}")]
     [ProducesResponseType<ColdSubmissionDto>(200)]
     public Task<ColdSubmissionDto> Remove(long id, long fileId, [FromQuery] string concurrencyToken, CancellationToken ct) => service.RemoveFile(id, fileId, concurrencyToken, ct);
+    [HttpPost("api/v1/cold-submissions/{id:long}/files/reuse")]
+    [ProducesResponseType<ColdSubmissionDto>(200)]
+    public Task<ColdSubmissionDto> ReuseFile(long id, ReuseColdFileRequest request, CancellationToken ct) => service.ReuseFile(id, request, ct);
     [HttpPost("api/v1/cold-submissions/{id:long}/submit")]
     [ProducesResponseType<ColdSubmissionDto>(200)]
     public Task<ColdSubmissionDto> Submit(long id, ColdTokenRequest request, CancellationToken ct) => service.Submit(id, request.ConcurrencyToken, ct);
