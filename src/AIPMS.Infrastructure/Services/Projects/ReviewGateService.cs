@@ -47,19 +47,37 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var recipients = await recipientsQuery.Select(u => u.Id).Distinct().ToArrayAsync(ct);
         if (recipients.Length == 0) return;
         var project = await db.Projects.AsNoTracking().Where(p => p.Id == projectId)
-            .Select(p => new { p.Code, p.Title }).FirstOrDefaultAsync(ct);
+            .Select(p => new { p.Code, p.Title, TeamCode = p.Team != null ? p.Team.Code : null, TeamName = p.Team != null ? p.Team.Name : null })
+            .FirstOrDefaultAsync(ct);
+        var gateMeta = await db.ProjectGateInstances.AsNoTracking().Where(g => g.Id == gateId)
+            .Select(g => new { g.Title, g.Status, g.SubmissionDueAt, g.RevisionDueAt, g.WindowEnd, g.OverrideReason })
+            .FirstOrDefaultAsync(ct);
         var actorName = await db.Users.AsNoTracking().Where(u => u.Id == Actor)
             .Select(u => u.FullName).FirstOrDefaultAsync(ct);
         var projectCode = project?.Code;
-        var projectFull = project is null ? null : string.IsNullOrWhiteSpace(project.Title) ? project.Code : $"{project.Code} - {project.Title}";
+        var projectFull = project is null ? null : NotificationDetailFormatter.FormatProject(project.Code, project.Title);
         var rawTitle = string.IsNullOrWhiteSpace(projectCode)
             ? $"Cập nhật cổng kiểm duyệt {gateCode}"
             : $"Cập nhật cổng kiểm duyệt {gateCode} - Đồ án {projectCode}";
-        var title = rawTitle.Length <= 255 ? rawTitle : rawTitle[..255];
-        var prefix = projectFull is null ? "" : $"Đồ án {projectFull}: ";
-        var actorSuffix = string.IsNullOrWhiteSpace(actorName) ? "" : $" (Thực hiện bởi {actorName})";
-        var content = $"{prefix}{eventName}{actorSuffix}";
+        var title = NotificationDetailFormatter.Truncate(rawTitle);
         var now = Now;
+        var gateDisplay = string.IsNullOrWhiteSpace(gateMeta?.Title) ? gateCode : $"{gateCode} – {gateMeta.Title}";
+        var nextDeadline = gateMeta?.Status == "REVISION_REQUIRED"
+            ? (gateMeta.RevisionDueAt ?? gateMeta.WindowEnd)
+            : (gateMeta?.SubmissionDueAt ?? gateMeta?.WindowEnd);
+        var lead = projectFull is null ? eventName : $"Đồ án {projectFull}: {eventName}";
+        var content = NotificationDetailFormatter.BuildBody(
+            lead,
+            [
+                ("Đồ án", projectFull),
+                ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project?.TeamCode, project?.TeamName)),
+                ("Cổng kiểm duyệt", gateDisplay),
+                ("Trạng thái hiện tại", gateMeta is null ? null : GateStatusLabel(gateMeta.Status)),
+                ("Hạn mốc liên quan", nextDeadline.HasValue ? $"{NotificationDetailFormatter.FormatVnDateTime(nextDeadline.Value)} (Việt Nam, UTC+7)" : null),
+                ("Người thực hiện", actorName),
+                ("Thời điểm cập nhật", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                ("Lý do ghi đè", eventName.Contains("ghi đè", StringComparison.OrdinalIgnoreCase) ? gateMeta?.OverrideReason : null)
+            ]);
         var notification = new AIPMS.Infrastructure.Persistence.Generated.Models.Notification
         {
             CreatedBy = Actor,
@@ -103,23 +121,33 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
         var project = await db.Projects.AsNoTracking()
             .Where(p => p.Id == gate.ProjectId)
-            .Select(p => new { p.Code, p.Title })
+            .Select(p => new { p.Code, p.Title, TeamCode = p.Team != null ? p.Team.Code : null, TeamName = p.Team != null ? p.Team.Name : null })
             .FirstOrDefaultAsync(ct);
         var projectCode = project?.Code ?? $"#{gate.ProjectId}";
         var projectLabel = project is null
             ? projectCode
-            : string.IsNullOrWhiteSpace(project.Title) ? project.Code : $"{project.Code} - {project.Title}";
+            : NotificationDetailFormatter.FormatProject(project.Code, project.Title);
         var rawTitle = $"Cổng {gate.Code} đã đạt — Mời chấm điểm quá trình 20% ({projectCode})";
-        var title = rawTitle.Length <= 255 ? rawTitle : rawTitle[..255];
+        var title = NotificationDetailFormatter.Truncate(rawTitle);
+        var gateLabel = string.IsNullOrWhiteSpace(gate.Title) ? gate.Code : $"{gate.Code} – {gate.Title}";
 
         if (primarySupervisorIds.Length > 0)
         {
+            var primaryBody = NotificationDetailFormatter.BuildBody(
+                $"Đồ án {projectLabel} vừa đạt cổng kiểm duyệt {gate.Code}. Mời GVHD Chính mở bảng điểm quá trình cá nhân (trọng số 20%) để chấm điểm cho từng sinh viên.",
+                [
+                    ("Đồ án", projectLabel),
+                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project?.TeamCode, project?.TeamName)),
+                    ("Cổng kiểm duyệt đã đạt", gateLabel),
+                    ("Hạng mục cần chấm", "Điểm quá trình cá nhân (20%)"),
+                    ("Thời điểm ghi nhận", $"{NotificationDetailFormatter.FormatVnDateTime(Now)} (Việt Nam, UTC+7)")
+                ]);
             await V4WorkflowNotificationHelper.EmitAsync(
                 db,
                 Actor,
                 "GATE_PASSED_PROCESS_SCORING_READY",
                 title,
-                $"Đồ án {projectLabel} vừa đạt cổng kiểm duyệt {gate.Code} (PASSED). Mời GVHD chính mở bảng điểm quá trình cá nhân 20% để chấm điểm cho sinh viên.",
+                primaryBody,
                 "PROJECT",
                 gate.ProjectId,
                 primarySupervisorIds,
@@ -1302,11 +1330,32 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             row.ConcurrencyToken = Guid.NewGuid();
         }
         await db.SaveChangesAsync(token);
-        var project = await db.Projects.AsNoTracking().SingleAsync(x => x.Id == projectId, token);
+        var project = await db.Projects.AsNoTracking().Include(x => x.Team).SingleAsync(x => x.Id == projectId, token);
+        var majorName = input.MajorId.HasValue
+            ? await db.Majors.AsNoTracking().Where(m => m.Id == input.MajorId.Value).Select(m => m.Name).FirstOrDefaultAsync(token)
+            : null;
+        var targetStudentName = input.StudentId.HasValue
+            ? await db.Users.AsNoTracking().Where(u => u.Id == input.StudentId.Value).Select(u => u.FullName).FirstOrDefaultAsync(token)
+            : null;
+        var assignerName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(token);
+        var assignProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+        var assignGateLabel = string.IsNullOrWhiteSpace(gate.Title) ? gate.Code : $"{gate.Code} – {gate.Title}";
+        var assignDeadline = gate.ReviewWindowEndAt ?? gate.WindowEnd;
+        var assignBody = NotificationDetailFormatter.BuildBody(
+            $"Bạn đã được phân công thẩm định cổng kiểm duyệt {gate.Code} cho đồ án {assignProjectFull}.",
+            [
+                ("Đồ án", assignProjectFull),
+                ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team?.Code, project.Team?.Name)),
+                ("Cổng kiểm duyệt", assignGateLabel),
+                ("Vai trò thẩm định", NotificationDetailFormatter.GateSessionRoleLabel(input.SessionRole)),
+                ("Phạm vi thẩm định", NotificationDetailFormatter.ScopeLabel(input.Scope, majorName, targetStudentName)),
+                ("Hạn hoàn tất thẩm định", assignDeadline.HasValue ? $"{NotificationDetailFormatter.FormatVnDateTime(assignDeadline.Value)} (Việt Nam, UTC+7)" : null),
+                ("Người phân công", assignerName)
+            ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, Actor, "REVIEW_GATE_ASSIGNED",
-            $"Bạn được phân công phản biện cổng {gate.Code} ({project.Code})",
-            $"Bạn được Khoa phân công thẩm định cổng {gate.Code} cho đồ án {project.Code} - {project.Title} (Phạm vi: {input.Scope}).",
+            NotificationDetailFormatter.Truncate($"Phân công phản biện cổng {gate.Code} - Đồ án {project.Code}"),
+            assignBody,
             "REVIEW_GATE_ASSIGNMENT", row.Id, [reviewer.Id], Now, enqueueEmail: true, token);
         await audit.RecordAsync(new(Actor,
             replacedReviewerId.HasValue ? "REVIEW_GATE_REVIEWER_REPLACED" : "REVIEW_GATE_ASSIGNMENT_CREATED",
@@ -1344,11 +1393,31 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             throw new ForbiddenException("Only lead department staff can revoke a gate session chair or secretary.", WorkflowErrorCodes.ScopeAccessDenied);
         row.Status = "REVOKED"; row.RevokedAt = Now; row.RevokedBy = Actor; row.RevocationReason = input.Reason.Trim(); row.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(token);
-        var project = await db.Projects.AsNoTracking().SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
+        var project = await db.Projects.AsNoTracking().Include(x => x.Team).SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
+        var revokeMajorName = row.MajorId.HasValue
+            ? await db.Majors.AsNoTracking().Where(m => m.Id == row.MajorId.Value).Select(m => m.Name).FirstOrDefaultAsync(token)
+            : null;
+        var revokeStudentName = row.StudentId.HasValue
+            ? await db.Users.AsNoTracking().Where(u => u.Id == row.StudentId.Value).Select(u => u.FullName).FirstOrDefaultAsync(token)
+            : null;
+        var revokerName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(token);
+        var revokeProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+        var revokeGateLabel = string.IsNullOrWhiteSpace(row.GateInstance.Title) ? row.GateInstance.Code : $"{row.GateInstance.Code} – {row.GateInstance.Title}";
+        var revokeBody = NotificationDetailFormatter.BuildBody(
+            $"Phân công thẩm định cổng {row.GateInstance.Code} của bạn cho đồ án {revokeProjectFull} đã được thu hồi.",
+            [
+                ("Đồ án", revokeProjectFull),
+                ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team?.Code, project.Team?.Name)),
+                ("Cổng kiểm duyệt", revokeGateLabel),
+                ("Phạm vi trước đó", NotificationDetailFormatter.ScopeLabel(row.Scope, revokeMajorName, revokeStudentName)),
+                ("Người thực hiện", revokerName),
+                ("Thời điểm thu hồi", $"{NotificationDetailFormatter.FormatVnDateTime(Now)} (Việt Nam, UTC+7)"),
+                ("Lý do", row.RevocationReason)
+            ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, Actor, "REVIEW_GATE_REVOKED",
-            $"Phân công phản biện cổng {row.GateInstance.Code} ({project.Code}) đã bị thu hồi",
-            $"Phân công thẩm định cổng {row.GateInstance.Code} cho đồ án {project.Code} đã được thu hồi. Lý do: {row.RevocationReason}",
+            NotificationDetailFormatter.Truncate($"Thu hồi phân công phản biện cổng {row.GateInstance.Code} - Đồ án {project.Code}"),
+            revokeBody,
             "REVIEW_GATE_ASSIGNMENT", row.Id, [row.ReviewerId], Now, enqueueEmail: true, token);
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_ASSIGNMENT_REVOKED", "REVIEW_GATE_ASSIGNMENT", row.Id,
             new Dictionary<string, object?> { ["projectId"] = row.GateInstance.ProjectId, ["reason"] = row.RevocationReason }), token);

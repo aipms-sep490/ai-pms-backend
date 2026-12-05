@@ -312,13 +312,30 @@ internal sealed class SupervisorDirectAssignmentService(
 
             // Notify assigned lecturer and all active team students (In-App + Email)
             var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(context, projectId, token);
-            var roleLabel = normalizedType == "PRIMARY" ? "Giảng viên hướng dẫn chính" : "Giảng viên hướng dẫn chuyên ngành";
+            var majorName = majorId.HasValue
+                ? await context.Majors.AsNoTracking().Where(m => m.Id == majorId.Value).Select(m => m.Name).FirstOrDefaultAsync(token)
+                : null;
+            var actorName = await context.Users.AsNoTracking().Where(u => u.Id == actor.UserId).Select(u => u.FullName).FirstOrDefaultAsync(token);
+            var teamInfo = await context.Teams.AsNoTracking().Where(t => t.Id == projectEntity.TeamId).Select(t => new { t.Code, t.Name }).FirstOrDefaultAsync(token);
+            var roleLabel = NotificationDetailFormatter.SupervisorRoleLabel(normalizedType, normalizedType == "PRIMARY", majorName);
+            var directProjectFull = NotificationDetailFormatter.FormatProject(projectEntity.Code, projectEntity.Title);
+            var teamLabel = NotificationDetailFormatter.FormatTeam(teamInfo?.Code, teamInfo?.Name);
             await V4WorkflowNotificationHelper.EmitAsync(
                 context,
                 actor.UserId,
                 "SUPERVISOR_DIRECTLY_ASSIGNED",
-                $"Khoa đã phân công {roleLabel} cho đồ án {projectEntity.Code}",
-                $"Giảng viên {profile.FullName} được phân công làm {roleLabel} cho đồ án {projectEntity.Title}. Lý do: {trimmedReason}",
+                NotificationDetailFormatter.Truncate($"Khoa đã phân công {roleLabel} cho đồ án {projectEntity.Code}"),
+                NotificationDetailFormatter.BuildBody(
+                    $"Giảng viên {profile.FullName} đã được Khoa phân công làm {roleLabel} cho đồ án {directProjectFull}.",
+                    [
+                        ("Đồ án", directProjectFull),
+                        ("Nhóm thực hiện", teamLabel),
+                        ("Giảng viên được phân công", profile.FullName),
+                        ("Vai trò hướng dẫn", roleLabel),
+                        ("Người phân công", actorName),
+                        ("Thời điểm phân công", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                        ("Lý do", trimmedReason)
+                    ]),
                 "PROJECT",
                 projectId,
                 studentIds.Append(profile.UserId),
@@ -333,8 +350,15 @@ internal sealed class SupervisorDirectAssignmentService(
                     context,
                     actor.UserId,
                     "PROJECT_ACTIVATED",
-                    $"Đồ án {projectEntity.Code} đã được kích hoạt thực hiện",
-                    $"Đồ án {projectEntity.Title} đã hoàn tất phân công hướng dẫn và chính thức chuyển sang trạng thái Đang thực hiện.",
+                    NotificationDetailFormatter.Truncate($"Đồ án {projectEntity.Code} đã được kích hoạt thực hiện"),
+                    NotificationDetailFormatter.BuildBody(
+                        $"Đồ án {directProjectFull} đã hoàn tất phân công hướng dẫn và chính thức chuyển sang giai đoạn thực hiện (ACTIVE).",
+                        [
+                            ("Đồ án", directProjectFull),
+                            ("Nhóm thực hiện", teamLabel),
+                            ("Trạng thái mới", "Đang thực hiện (ACTIVE)"),
+                            ("Thời điểm kích hoạt", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)")
+                        ]),
                     "PROJECT",
                     projectId,
                     studentIds.Concat(allSupervisorUserIds),

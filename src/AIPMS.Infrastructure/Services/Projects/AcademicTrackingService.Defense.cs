@@ -288,15 +288,22 @@ internal sealed partial class AcademicTrackingService
         var projectInfo = await db.Projects.AsNoTracking().Where(p => p.Id == row.ProjectId)
             .Select(p => new { p.Code, p.Title }).FirstOrDefaultAsync(ct);
         var projectCode = projectInfo?.Code;
-        var projectFull = projectInfo is null ? "của bạn" : string.IsNullOrWhiteSpace(projectInfo.Title) ? projectInfo.Code : $"{projectInfo.Code} - {projectInfo.Title}";
-        var startVn = DateTime.SpecifyKind(row.StartAt, DateTimeKind.Utc).AddHours(7).ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var projectFull = NotificationDetailFormatter.FormatProject(projectInfo?.Code, projectInfo?.Title);
         var rawTitle = row.Status == "SCHEDULED"
             ? (projectCode is null ? "Lịch bảo vệ đã được công bố" : $"Lịch bảo vệ đồ án {projectCode} đã được công bố")
             : (projectCode is null ? "Lịch bảo vệ đã bị hủy" : $"Lịch bảo vệ đồ án {projectCode} đã bị hủy");
-        var title = rawTitle.Length <= 255 ? rawTitle : rawTitle[..255];
-        var content = row.Status == "SCHEDULED"
-            ? $"Phiên bảo vệ của đồ án {projectFull} đã được xếp lịch vào lúc {startVn} (giờ Việt Nam) tại phòng {row.Room}. Vui lòng mở lịch bảo vệ để xem chi tiết."
-            : $"Phiên bảo vệ của đồ án {projectFull} (dự kiến lúc {startVn}, phòng {row.Room}) đã bị hủy.{(string.IsNullOrWhiteSpace(row.CancellationReason) ? "" : $" Lý do: {row.CancellationReason}")}";
+        var title = NotificationDetailFormatter.Truncate(rawTitle);
+        var details = await NotificationDetailFormatter.LoadDefenseDetailsAsync(db, row.ProjectId, row.CommitteeId, row.Id, ct);
+        if (row.Status != "SCHEDULED")
+        {
+            details.Add(("Trạng thái phiên", "Đã hủy"));
+            if (!string.IsNullOrWhiteSpace(row.CancellationReason))
+                details.Add(("Lý do hủy", row.CancellationReason));
+        }
+        var lead = row.Status == "SCHEDULED"
+            ? $"Phiên bảo vệ của đồ án {projectFull} đã được xếp lịch. Vui lòng kiểm tra thông tin chi tiết bên dưới và có mặt đúng giờ."
+            : $"Phiên bảo vệ của đồ án {projectFull} đã bị hủy. Vui lòng theo dõi thông báo tiếp theo từ Khoa/Bộ môn về lịch bảo vệ thay thế.";
+        var content = NotificationDetailFormatter.BuildBody(lead, details);
         var notification = new Persistence.Generated.Models.Notification { CreatedBy = Actor, NotificationType = "DEFENSE_" + row.Status,
             Title = title, Content = content, RelatedEntityType = "DEFENSE_SESSION", RelatedEntityId = row.Id,
             CreatedAt = Now, UpdatedAt = Now, NotificationRecipients = recipients.Select(id => new Persistence.Generated.Models.NotificationRecipient {

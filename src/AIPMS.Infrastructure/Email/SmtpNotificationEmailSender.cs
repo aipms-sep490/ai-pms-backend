@@ -123,24 +123,67 @@ internal sealed partial class SmtpNotificationEmailSender(
     {
         var lines = rawBody.Replace("\r\n", "\n").Split('\n');
         var sb = new StringBuilder();
+        var inBulletCard = false;
+
+        void CloseBulletCard()
+        {
+            if (!inBulletCard) return;
+            sb.Append("</table></div>");
+            inBulletCard = false;
+        }
+
         foreach (var rawLine in lines)
         {
             var line = rawLine.Trim();
             if (line.Length == 0)
             {
+                CloseBulletCard();
                 sb.Append("<div style=\"height:8px;\"></div>");
                 continue;
             }
-            var encoded = LinkifyUrls(line);
+
             if (line.StartsWith('•') || line.StartsWith('-'))
             {
-                sb.Append("<p style=\"margin:4px 0;padding-left:6px;color:#334155;\">").Append(encoded).Append("</p>");
+                if (!inBulletCard)
+                {
+                    sb.Append("<div style=\"margin:14px 0;padding:12px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;\">");
+                    sb.Append("<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" width=\"100%\" style=\"border-collapse:collapse;font-size:13.5px;line-height:1.55;color:#334155;\">");
+                    inBulletCard = true;
+                }
+
+                var trimmedContent = line[1..].TrimStart();
+                var colonIdx = trimmedContent.IndexOf(':');
+                var hasStructuredLabel = colonIdx > 0
+                    && colonIdx <= 48
+                    && !trimmedContent[..colonIdx].Contains("://", StringComparison.Ordinal)
+                    && !trimmedContent[..colonIdx].StartsWith("http", StringComparison.OrdinalIgnoreCase);
+
+                sb.Append("<tr><td style=\"padding:4px 0;vertical-align:top;\">");
+                if (hasStructuredLabel)
+                {
+                    var label = HtmlEscape(trimmedContent[..colonIdx].Trim());
+                    var value = LinkifyUrls(trimmedContent[(colonIdx + 1)..].Trim());
+                    sb.Append("<span style=\"color:#0f172a;font-weight:600;\">• ")
+                        .Append(label)
+                        .Append(":</span> ")
+                        .Append("<span style=\"color:#334155;\">")
+                        .Append(value)
+                        .Append("</span>");
+                }
+                else
+                {
+                    sb.Append(LinkifyUrls(line));
+                }
+                sb.Append("</td></tr>");
             }
             else
             {
-                sb.Append("<p style=\"margin:0 0 10px;\">").Append(encoded).Append("</p>");
+                CloseBulletCard();
+                sb.Append("<p style=\"margin:0 0 10px;\">").Append(LinkifyUrls(line)).Append("</p>");
             }
         }
+
+        CloseBulletCard();
         return sb.ToString();
     }
 

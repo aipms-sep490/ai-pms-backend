@@ -531,10 +531,28 @@ public sealed partial class ProjectRepository
             recipientIds.AddRange(await Services.Projects.V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(context, deptId, ct));
         recipientIds.AddRange(await Services.Projects.V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(context, project.Id, ct));
 
+        var overrideActorName = await context.Users.AsNoTracking()
+            .Where(u => u.Id == actorUserId)
+            .Select(u => u.FullName)
+            .FirstOrDefaultAsync(ct);
+        var overrideTeam = await context.Teams.AsNoTracking()
+            .Where(t => t.Id == project.TeamId)
+            .Select(t => new { t.Code, t.Name })
+            .FirstOrDefaultAsync(ct);
+        var overrideProjectFull = Services.Projects.NotificationDetailFormatter.FormatProject(project.Code, project.Title);
         await Services.Projects.V4WorkflowNotificationHelper.EmitAsync(
             context, actorUserId, "PROJECT_PROPOSAL_LEAD_OVERRIDE",
-            $"Khoa chủ trì phê duyệt vượt quyền (Lead Override): {project.Code}",
-            $"Đề tài \"{project.Title}\" đã được Khoa chủ trì phê duyệt vượt quyền (POL-02). Lý do: {trimmedReason}",
+            Services.Projects.NotificationDetailFormatter.Truncate($"Khoa chủ trì phê duyệt vượt quyền (Lead Override): {project.Code}"),
+            Services.Projects.NotificationDetailFormatter.BuildBody(
+                $"Đề tài đồ án {overrideProjectFull} đã được Khoa chủ trì phê duyệt theo cơ chế Lead Override (POL-02).",
+                [
+                    ("Đồ án", overrideProjectFull),
+                    ("Nhóm thực hiện", Services.Projects.NotificationDetailFormatter.FormatTeam(overrideTeam?.Code, overrideTeam?.Name)),
+                    ("Trạng thái mới", "Đã phê duyệt"),
+                    ("Người phê duyệt", overrideActorName),
+                    ("Thời điểm phê duyệt", $"{Services.Projects.NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                    ("Lý do", trimmedReason)
+                ]),
             "PROJECT", project.Id, recipientIds, now, enqueueEmail: true, ct);
 
         return (await GetByIdAsync(project.Id, ct))!;

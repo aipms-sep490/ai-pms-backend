@@ -562,11 +562,17 @@ internal sealed class AccountSecurityRepository(AipmsDbContext context)
             .ToArray();
         var codesText = projectCodes.Length > 0 ? string.Join(", ", projectCodes) : $"User #{targetUserId}";
         var reasonText = string.IsNullOrWhiteSpace(reason) ? "Không ghi lý do." : reason;
-        var title = $"Cảnh báo khẩn: Tài khoản {targetFullName} đã chuyển trạng thái {newStatus} khi còn {obligations.TotalCount} vai trò hoạt động";
-        var content = $"Admin đã chuyển tài khoản {targetFullName} ({targetEmail}) sang trạng thái {newStatus}. "
-            + $"Lý do: {reasonText} "
-            + $"Ảnh hưởng ({obligations.TotalCount}): Nhóm={obligations.TeamMemberships.Count}, Hướng dẫn={obligations.Supervisions.Count}, Phản biện cổng={obligations.GateReviews.Count}, Chấm/Phúc khảo={obligations.EvaluationsAndAppeals.Count}. "
-            + $"Mã đồ án/nhóm liên quan: {codesText}. Vui lòng kiểm tra và thực hiện bàn giao/thay thế kịp thời.";
+        var title = NotificationDetailFormatter.Truncate($"Cảnh báo khẩn: Tài khoản {targetFullName} chuyển trạng thái {newStatus} khi còn {obligations.TotalCount} vai trò hoạt động");
+        var content = NotificationDetailFormatter.BuildBody(
+            $"Quản trị viên đã chuyển tài khoản {targetFullName} sang trạng thái {newStatus} trong khi tài khoản vẫn còn {obligations.TotalCount} vai trò/nghĩa vụ đang hoạt động. Vui lòng kiểm tra và thực hiện bàn giao/thay thế kịp thời.",
+            [
+                ("Tài khoản bị ảnh hưởng", $"{targetFullName} ({targetEmail})"),
+                ("Trạng thái mới", newStatus),
+                ("Phạm vi ảnh hưởng", $"Tổng {obligations.TotalCount} vai trò (Nhóm: {obligations.TeamMemberships.Count}, Hướng dẫn: {obligations.Supervisions.Count}, Phản biện cổng: {obligations.GateReviews.Count}, Chấm/Phúc khảo: {obligations.EvaluationsAndAppeals.Count})"),
+                ("Đồ án / Nhóm liên quan", codesText),
+                ("Thời điểm thực hiện", $"{NotificationDetailFormatter.FormatVnDateTime(utcNow)} (Việt Nam, UTC+7)"),
+                ("Lý do", reasonText)
+            ]);
 
         var staffIds = new HashSet<long>();
         foreach (var deptId in obligations.ImpactedDepartmentIds)

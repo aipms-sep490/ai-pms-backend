@@ -219,10 +219,19 @@ internal sealed class WorkingAgreementService(AipmsDbContext db, IEvaluationDraf
                             }), ct);
                         var activatedStudents = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
                         var activatedSupervisors = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+                        var activatedTeam = await db.Teams.AsNoTracking().Where(t => t.Id == project.TeamId).Select(t => new { t.Code, t.Name }).FirstOrDefaultAsync(ct);
+                        var activatedProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
                         await V4WorkflowNotificationHelper.EmitAsync(
                             db, Actor, "PROJECT_ACTIVATED",
-                            $"Đồ án {project.Code} đã chính thức kích hoạt",
-                            $"Đồ án {project.Code} - {project.Title} đã hoàn tất cam kết nhóm và chuyển sang trạng thái ACTIVE.",
+                            NotificationDetailFormatter.Truncate($"Đồ án {project.Code} đã chính thức kích hoạt"),
+                            NotificationDetailFormatter.BuildBody(
+                                $"Đồ án {activatedProjectFull} đã hoàn tất cam kết làm việc nhóm và chính thức chuyển sang giai đoạn thực hiện (ACTIVE).",
+                                [
+                                    ("Đồ án", activatedProjectFull),
+                                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(activatedTeam?.Code, activatedTeam?.Name)),
+                                    ("Trạng thái mới", "Đang thực hiện (ACTIVE)"),
+                                    ("Thời điểm kích hoạt", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)")
+                                ]),
                             "PROJECT", projectId, activatedStudents.Concat(activatedSupervisors), now, enqueueEmail: true, ct);
                     }
                 }
@@ -303,10 +312,22 @@ internal sealed class WorkingAgreementService(AipmsDbContext db, IEvaluationDraf
 
         var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
         var supervisorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+        var forceTeam = await db.Teams.AsNoTracking().Where(t => t.Id == project.TeamId).Select(t => new { t.Code, t.Name }).FirstOrDefaultAsync(ct);
+        var forceActorName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+        var forceProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, Actor, "PROJECT_FORCE_ACTIVATED",
-            $"Khoa đã kích hoạt đồ án {project.Code}",
-            $"Khoa chủ trì đã kích hoạt đồ án \"{project.Title}\" sang trạng thái ACTIVE. Lý do: {trimmedReason}",
+            NotificationDetailFormatter.Truncate($"Khoa đã kích hoạt đồ án {project.Code}"),
+            NotificationDetailFormatter.BuildBody(
+                $"Khoa chủ trì đã kích hoạt đồ án {forceProjectFull} chuyển sang giai đoạn thực hiện (ACTIVE).",
+                [
+                    ("Đồ án", forceProjectFull),
+                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(forceTeam?.Code, forceTeam?.Name)),
+                    ("Trạng thái mới", "Đang thực hiện (ACTIVE)"),
+                    ("Người thực hiện", forceActorName),
+                    ("Thời điểm kích hoạt", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                    ("Lý do", trimmedReason)
+                ]),
             "PROJECT", projectId, studentIds.Concat(supervisorIds), now, enqueueEmail: true, ct);
 
         return new ForceActivateProjectResponse(projectId, project.Status, bypassed, trimmedReason);

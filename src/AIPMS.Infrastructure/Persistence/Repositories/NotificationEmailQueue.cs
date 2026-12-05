@@ -116,7 +116,15 @@ internal sealed class NotificationEmailQueue(
             }
         }
 
-        return source.Delivery;
+        return await NotificationEmailEnricher.EnrichAsync(
+            db,
+            source.Delivery,
+            source.UserId,
+            source.NotificationType,
+            source.RelatedEntityType,
+            source.RelatedEntityId,
+            frontendBaseUrl,
+            ct);
     }
 
     public Task MarkSentAsync(long recipientId, DateTime nowUtc, CancellationToken ct, int? expectedAttempt = null) =>

@@ -208,10 +208,29 @@ internal sealed partial class DefenseSchedulerV4Service
             ["createdAssignmentsCount"] = createdCount
         }), ct);
 
+        var swapProject = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == session.ProjectId)
+            .Select(p => new { p.Code, p.Title })
+            .FirstOrDefaultAsync(ct);
+        var swapNames = await db.Users.AsNoTracking()
+            .Where(u => u.Id == input.ReplacedUserId || u.Id == input.ReplacementUserId || u.Id == Actor)
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var swapProjectFull = NotificationDetailFormatter.FormatProject(swapProject?.Code, swapProject?.Title);
+        var swapDetails = await NotificationDetailFormatter.LoadDefenseDetailsAsync(db, session.ProjectId, committee.Id, session.Id, ct);
+        swapDetails.Add(("Thành viên được thay thế", swapNames.GetValueOrDefault(input.ReplacedUserId)));
+        swapDetails.Add(("Giám khảo thay thế (dự bị)", swapNames.GetValueOrDefault(input.ReplacementUserId)));
+        swapDetails.Add(("Thực hiện bởi", swapNames.GetValueOrDefault(Actor)));
+        swapDetails.Add(("Lý do hoán đổi", input.Reason.Trim()));
+        var swapTitle = NotificationDetailFormatter.Truncate(
+            $"Hoán đổi thành viên hội đồng bảo vệ{(string.IsNullOrWhiteSpace(swapProject?.Code) ? "" : $" - Đồ án {swapProject.Code}")}");
+        var swapContent = NotificationDetailFormatter.BuildBody(
+            $"Khoa đã thực hiện hoán đổi thành viên hội đồng bảo vệ cho đồ án {swapProjectFull} bằng giám khảo dự bị.",
+            swapDetails);
+
         await V4WorkflowNotificationHelper.EmitAsync(
             db, Actor, "DEFENSE_STANDBY_SWAPPED",
-            $"Hoán đổi thành viên hội đồng bảo vệ (Phiên #{session.Id})",
-            $"Thành viên hội đồng cho đồ án #{session.ProjectId} đã được hoán đổi từ giám khảo dự bị. Lý do: {input.Reason.Trim()}",
+            swapTitle,
+            swapContent,
             "DEFENSE_SESSION", session.Id, [input.ReplacedUserId, input.ReplacementUserId], Now, enqueueEmail: true, ct);
 
         await tx.CommitAsync(ct);

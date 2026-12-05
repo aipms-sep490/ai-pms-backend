@@ -607,10 +607,40 @@ internal sealed class IndividualProcessScoringService(
                 new Dictionary<string, object?> { ["projectId"] = projectId, ["gateNumber"] = gate.Sequence, ["studentId"] = studentId, ["previousScore"] = previousScore, ["reason"] = reason }), ct);
 
             var primaryIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+            var projInfo = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Code, p.Title })
+                .FirstOrDefaultAsync(ct);
+            var studentInfo = await db.Users.AsNoTracking()
+                .Where(u => u.Id == studentId)
+                .Select(u => new { u.FullName, u.StudentCode })
+                .FirstOrDefaultAsync(ct);
+            var actorName = await db.Users.AsNoTracking()
+                .Where(u => u.Id == Actor)
+                .Select(u => u.FullName)
+                .FirstOrDefaultAsync(ct);
+            var studentLabel = studentInfo is null
+                ? $"Sinh viên #{studentId}"
+                : string.IsNullOrWhiteSpace(studentInfo.StudentCode)
+                    ? studentInfo.FullName
+                    : $"{studentInfo.FullName} ({studentInfo.StudentCode})";
+            var projectFull = NotificationDetailFormatter.FormatProject(projInfo?.Code, projInfo?.Title);
+            var reopenTitle = NotificationDetailFormatter.Truncate(
+                $"Mở khóa điểm quá trình {gate.Code} để chỉnh sửa{(string.IsNullOrWhiteSpace(projInfo?.Code) ? "" : $" ({projInfo.Code})")}");
+            var reopenContent = NotificationDetailFormatter.BuildBody(
+                $"Khoa chủ trì đã mở khóa điểm quá trình 20% tại cổng {gate.Code} để GVHD Chính cập nhật lại trước khi chốt điểm.",
+                [
+                    ("Đồ án", projectFull),
+                    ("Cổng kiểm duyệt", gate.Code),
+                    ("Sinh viên", studentLabel),
+                    ("Người thực hiện", actorName),
+                    ("Thời điểm mở khóa", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                    ("Lý do", reason)
+                ]);
             await V4WorkflowNotificationHelper.EmitAsync(
                 db, Actor, "GATE_INDIVIDUAL_PROCESS_SCORE_REOPENED",
-                $"Khoa đã mở lại điểm quá trình {gate.Code} để chỉnh sửa",
-                $"Khoa chủ trì đã mở khóa điểm quá trình 20% của SV #{studentId} tại cổng {gate.Code} để GVHD Chính cập nhật lại trước khi chốt điểm. Lý do: {reason}",
+                reopenTitle,
+                reopenContent,
                 "PROJECT", projectId, primaryIds, now, enqueueEmail: true, ct);
 
             return Map(existing, gate.Sequence, false);

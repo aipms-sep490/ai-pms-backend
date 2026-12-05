@@ -189,10 +189,40 @@ internal sealed class TeamLeaderChangeRequestRepository(AipmsDbContext context)
                 .GetActiveSupervisorAndMentorIdsAsync(context, projectId.Value, primaryOnly: false, ct);
             foreach (var id in supIds) recipients.Add(id);
         }
+        var teamInfo = await context.Teams.AsNoTracking()
+            .Where(t => t.Id == teamId)
+            .Select(t => new { t.Code, t.Name })
+            .FirstOrDefaultAsync(ct);
+        var projectInfo = projectId.HasValue
+            ? await context.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId.Value)
+                .Select(p => new { p.Code, p.Title })
+                .FirstOrDefaultAsync(ct)
+            : null;
+        var userNames = await context.Users.AsNoTracking()
+            .Where(u => u.Id == oldLeaderUserId || u.Id == newLeaderUserId || u.Id == actorUserId)
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var teamLabel = AIPMS.Infrastructure.Services.Projects.NotificationDetailFormatter.FormatTeam(teamInfo?.Code, teamInfo?.Name) ?? $"Nhóm #{teamId}";
+        var projectFull = projectInfo is null
+            ? null
+            : AIPMS.Infrastructure.Services.Projects.NotificationDetailFormatter.FormatProject(projectInfo.Code, projectInfo.Title);
+        var forcedTitle = AIPMS.Infrastructure.Services.Projects.NotificationDetailFormatter.Truncate(
+            $"Khoa chủ trì đã chuyển quyền Trưởng nhóm {teamLabel}");
+        var forcedContent = AIPMS.Infrastructure.Services.Projects.NotificationDetailFormatter.BuildBody(
+            $"Khoa chủ trì đã thực hiện chuyển quyền Trưởng nhóm cho {teamLabel}.",
+            [
+                ("Nhóm thực hiện", teamLabel),
+                ("Đồ án", projectFull),
+                ("Trưởng nhóm cũ", userNames.GetValueOrDefault(oldLeaderUserId)),
+                ("Trưởng nhóm mới", userNames.GetValueOrDefault(newLeaderUserId)),
+                ("Thực hiện bởi", userNames.GetValueOrDefault(actorUserId)),
+                ("Thời điểm hiệu lực", $"{AIPMS.Infrastructure.Services.Projects.NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                ("Lý do", reason)
+            ]);
         await AIPMS.Infrastructure.Services.Projects.V4WorkflowNotificationHelper.EmitAsync(
             context, actorUserId, "TEAM_LEADER_FORCED",
-            "Khoa chủ trì đã chuyển quyền Trưởng nhóm",
-            $"Khoa chủ trì đã thực hiện chuyển quyền Trưởng nhóm. Lý do: {reason}",
+            forcedTitle,
+            forcedContent,
             "TEAM", teamId, recipients, now, enqueueEmail: true, ct);
     }
 

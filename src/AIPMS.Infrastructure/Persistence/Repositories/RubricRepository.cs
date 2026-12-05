@@ -466,12 +466,23 @@ internal sealed class RubricRepository(AipmsDbContext context) : IRubricReposito
 
         if (staffIds.Count > 0)
         {
+            var submitterName = await context.Users.AsNoTracking()
+                .Where(u => u.Id == actorId)
+                .Select(u => u.FullName)
+                .FirstOrDefaultAsync(ct);
             await V4WorkflowNotificationHelper.EmitAsync(
                 context,
                 actorId,
                 "RUBRIC_APPROVAL_REQUESTED",
-                $"Bộ tiêu chí {rubricCode} đang chờ phê duyệt",
-                $"Bộ tiêu chí \"{rubricName}\" ({rubricCode}) đã được trình duyệt. Vui lòng kiểm tra và phê duyệt hoặc yêu cầu chỉnh sửa.",
+                NotificationDetailFormatter.Truncate($"Bộ tiêu chí {rubricCode} đang chờ phê duyệt"),
+                NotificationDetailFormatter.BuildBody(
+                    $"Bộ tiêu chí đánh giá \"{rubricName}\" ({rubricCode}) đã được trình duyệt. Vui lòng kiểm tra và phê duyệt hoặc gửi yêu cầu chỉnh sửa.",
+                    [
+                        ("Mã bộ tiêu chí", rubricCode),
+                        ("Tên bộ tiêu chí", rubricName),
+                        ("Người trình duyệt", submitterName),
+                        ("Thời điểm trình duyệt", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)")
+                    ]),
                 "RUBRIC",
                 rubricId,
                 staffIds,

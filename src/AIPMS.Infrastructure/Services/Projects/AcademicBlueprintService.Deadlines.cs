@@ -347,18 +347,39 @@ internal sealed partial class AcademicBlueprintService
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "GATE_DEADLINE_CHANGE_REVIEWED", "PROJECT_GATE_INSTANCE", gate.Id,
             new Dictionary<string, object?> { ["requestId"] = entity.Id, ["decision"] = decision, ["gateCode"] = gate.Code }), ct);
 
-        var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
-        var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
-        var recipients = studentIds.Concat(supervisorAndMentorIds).Append(entity.RequestedBy).Distinct();
-        await V4WorkflowNotificationHelper.EmitAsync(
-            db, ActorId, "GATE_DEADLINE_CHANGE_DECIDED",
-            $"Khoa đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng {gate.Code} ({project.Code})",
-            string.IsNullOrWhiteSpace(entity.ReviewNotes) ? $"Kết quả xử lý đề nghị dời hạn cổng {gate.Code}: {(decision == "APPROVED" ? "Đã chấp thuận" : "Đã từ chối")}." : entity.ReviewNotes,
-            "PROJECT_GATE", gate.Id, recipients, now, enqueueEmail: true, ct);
-
         var names = await db.Users.AsNoTracking()
             .Where(u => u.Id == entity.RequestedBy || u.Id == ActorId)
             .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
+        var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+        var recipients = studentIds.Concat(supervisorAndMentorIds).Append(entity.RequestedBy).Distinct();
+        var deadlineProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+        var decisionLabel = decision == "APPROVED" ? "Đã chấp thuận" : "Đã từ chối";
+        var deadlineDetails = new List<(string Label, string? Value)>
+        {
+            ("Đồ án", deadlineProjectFull),
+            ("Cổng kiểm duyệt", string.IsNullOrWhiteSpace(gate.Title) ? gate.Code : $"{gate.Code} – {gate.Title}"),
+            ("Quyết định của Khoa", decisionLabel),
+            ("Người đề nghị", names.GetValueOrDefault(entity.RequestedBy)),
+            ("Người phê duyệt", names.GetValueOrDefault(ActorId))
+        };
+        if (decision == "APPROVED")
+        {
+            deadlineDetails.Add(("Hạn nộp hồ sơ mới", $"{NotificationDetailFormatter.FormatVnDateTime(entity.RequestedSubmissionDueAt)} (Việt Nam, UTC+7)"));
+            deadlineDetails.Add(("Hạn kết thúc thẩm định mới", $"{NotificationDetailFormatter.FormatVnDateTime(entity.RequestedReviewEndAt)} (Việt Nam, UTC+7)"));
+            deadlineDetails.Add(("Hạn chỉnh sửa mới", $"{NotificationDetailFormatter.FormatVnDateTime(entity.RequestedRevisionDueAt)} (Việt Nam, UTC+7)"));
+        }
+        if (!string.IsNullOrWhiteSpace(entity.ReviewNotes))
+            deadlineDetails.Add(("Ghi chú của Khoa", entity.ReviewNotes));
+        var deadlineBody = NotificationDetailFormatter.BuildBody(
+            $"Khoa chủ trì đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng kiểm duyệt {gate.Code} của đồ án {deadlineProjectFull}.",
+            deadlineDetails);
+        await V4WorkflowNotificationHelper.EmitAsync(
+            db, ActorId, "GATE_DEADLINE_CHANGE_DECIDED",
+            NotificationDetailFormatter.Truncate($"Khoa đã {(decision == "APPROVED" ? "chấp thuận" : "từ chối")} đề nghị dời hạn cổng {gate.Code} ({project.Code})"),
+            deadlineBody,
+            "PROJECT_GATE", gate.Id, recipients, now, enqueueEmail: true, ct);
 
         return new GateDeadlineChangeRequestDto(
             entity.Id, entity.ProjectId, entity.GateInstanceId, gate.Code,

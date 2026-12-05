@@ -184,10 +184,38 @@ internal sealed partial class ProjectChecklistService
         {
             var notifyIds = (await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct))
                 .Concat(await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct));
+            var withdrawProject = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Code, p.Title, TeamCode = p.Team != null ? p.Team.Code : null, TeamName = p.Team != null ? p.Team.Name : null })
+                .FirstOrDefaultAsync(ct);
+            var withdrawNames = await db.Users.AsNoTracking()
+                .Where(u => u.Id == request.StudentUserId || u.Id == replacementLeader.UserId || u.Id == ActorId)
+                .Select(u => new { u.Id, u.FullName, u.StudentCode })
+                .ToDictionaryAsync(u => u.Id, ct);
+            var oldLeaderLabel = withdrawNames.TryGetValue(request.StudentUserId, out var ol)
+                ? (string.IsNullOrWhiteSpace(ol.StudentCode) ? ol.FullName : $"{ol.FullName} ({ol.StudentCode})")
+                : $"Sinh viên #{request.StudentUserId}";
+            var newLeaderLabel = withdrawNames.TryGetValue(replacementLeader.UserId, out var nl)
+                ? (string.IsNullOrWhiteSpace(nl.StudentCode) ? nl.FullName : $"{nl.FullName} ({nl.StudentCode})")
+                : $"Sinh viên #{replacementLeader.UserId}";
+            var withdrawProjectFull = NotificationDetailFormatter.FormatProject(withdrawProject?.Code, withdrawProject?.Title);
+            var withdrawTitle = NotificationDetailFormatter.Truncate(
+                $"Cập nhật Trưởng nhóm sau khi thành viên rút học{(string.IsNullOrWhiteSpace(withdrawProject?.Code) ? "" : $" ({withdrawProject.Code})")}");
+            var withdrawContent = NotificationDetailFormatter.BuildBody(
+                $"Khoa chủ trì đã ghi nhận thành viên rút học giữa kỳ và chuyển giao quyền Trưởng nhóm cho đồ án {withdrawProjectFull}.",
+                [
+                    ("Đồ án", withdrawProjectFull),
+                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(withdrawProject?.TeamCode, withdrawProject?.TeamName)),
+                    ("Trưởng nhóm cũ (rút học)", oldLeaderLabel),
+                    ("Trưởng nhóm kế nhiệm", newLeaderLabel),
+                    ("Người thực hiện", withdrawNames.TryGetValue(ActorId, out var act) ? act.FullName : null),
+                    ("Thời điểm cập nhật", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                    ("Lý do", request.Reason.Trim())
+                ]);
             await V4WorkflowNotificationHelper.EmitAsync(
                 db, ActorId, "TEAM_LEADER_TRANSFERRED_ON_WITHDRAWAL",
-                $"Cập nhật Trưởng nhóm sau khi thành viên rút học (Đồ án #{projectId})",
-                $"Trưởng nhóm cũ đã rút học giữa kỳ. Khoa chủ trì đã bàn giao quyền Trưởng nhóm cho thành viên #{replacementLeader.UserId}. Lý do: {request.Reason.Trim()}",
+                withdrawTitle,
+                withdrawContent,
                 "PROJECT", projectId, notifyIds, now, enqueueEmail: true, ct);
         }
 
@@ -501,10 +529,22 @@ internal sealed partial class ProjectChecklistService
             new Dictionary<string, object?> { ["draftId"] = draft.Id }), ct);
 
         var primarySupervisors = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+        var reqActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+        var reqProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+        var reqTitle = NotificationDetailFormatter.Truncate($"Yêu cầu ký khóa hồ sơ Tiền-Defense - Đồ án {project.Code}");
+        var reqContent = NotificationDetailFormatter.BuildBody(
+            $"Trưởng nhóm đã hoàn tất gói hồ sơ Tiền-Defense của đồ án {reqProjectFull} và gửi yêu cầu GVHD Chính kiểm tra, ký khóa (Bước 2).",
+            [
+                ("Đồ án", reqProjectFull),
+                ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team.Code, project.Team.Name)),
+                ("Người gửi yêu cầu", reqActorName),
+                ("Thời điểm gửi", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                ("Trạng thái hồ sơ", "Chờ GVHD Chính kiểm tra và ký khóa")
+            ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_LOCK_REQUESTED",
-            $"Nhóm đã gửi yêu cầu ký khóa hồ sơ Tiền-Defense (Đồ án #{projectId})",
-            "Trưởng nhóm đã hoàn tất hồ sơ Tiền-Defense và gửi yêu cầu GVHD Chính kiểm tra, ký khóa (Bước 2).",
+            reqTitle,
+            reqContent,
             "PROJECT", projectId, primarySupervisors, now, enqueueEmail: true, ct);
 
         var coldPkgId = await db.Set<ColdPackage>().AsNoTracking().Where(c => c.ProjectId == projectId).Select(c => (long?)c.Id).SingleOrDefaultAsync(ct);
@@ -549,13 +589,25 @@ internal sealed partial class ProjectChecklistService
                 new Dictionary<string, object?> { ["draftId"] = draft.Id, ["notes"] = request.Notes.Trim() }), ct);
 
             var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
+            var proj = await db.Projects.AsNoTracking().Include(p => p.Team).SingleAsync(p => p.Id == projectId, ct);
+            var returnActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+            var returnProjectFull = NotificationDetailFormatter.FormatProject(proj.Code, proj.Title);
+            var returnTitle = NotificationDetailFormatter.Truncate($"Mở lại hồ sơ Tiền-Defense để chỉnh sửa - Đồ án {proj.Code}");
+            var returnContent = NotificationDetailFormatter.BuildBody(
+                $"GVHD Chính đã mở lại gói hồ sơ Tiền-Defense của đồ án {returnProjectFull} để nhóm bổ sung và hoàn thiện trước khi ký khóa.",
+                [
+                    ("Đồ án", returnProjectFull),
+                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(proj.Team?.Code, proj.Team?.Name)),
+                    ("Giảng viên hướng dẫn", returnActorName),
+                    ("Thời điểm phản hồi", $"{NotificationDetailFormatter.FormatVnDateTime(Now)} (Việt Nam, UTC+7)"),
+                    ("Yêu cầu chỉnh sửa", request.Notes!.Trim())
+                ]);
             await V4WorkflowNotificationHelper.EmitAsync(
                 db, ActorId, "FINAL_LOCK_RETURNED",
-                $"GVHD Chính đã mở lại hồ sơ Tiền-Defense để chỉnh sửa (Đồ án #{projectId})",
-                $"GVHD Chính trả lại hồ sơ Tiền-Defense: {request.Notes.Trim()}",
+                returnTitle,
+                returnContent,
                 "PROJECT", projectId, studentIds, Now, enqueueEmail: true, ct);
 
-            var proj = await db.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId, ct);
             var coldPkgId = await db.Set<ColdPackage>().AsNoTracking().Where(c => c.ProjectId == projectId).Select(c => (long?)c.Id).SingleOrDefaultAsync(ct);
             return new PreDefenseLockStatusDto(projectId, proj.Status, draft.LockWorkflowStatus,
                 draft.LockRequestedBy, draft.LockRequestedAt, null, null, null, null, null, coldPkgId,
@@ -787,12 +839,28 @@ internal sealed partial class ProjectChecklistService
         foreach (var deptId in lockScope.DepartmentIds.Distinct())
             deptStaffIds.AddRange(await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, deptId, ct));
         var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+        var lockActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+        var lockTeam = await db.Teams.AsNoTracking().Where(t => t.Id == project.TeamId).Select(t => new { t.Code, t.Name }).FirstOrDefaultAsync(ct);
+        var lockProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+        var lockTitle = NotificationDetailFormatter.Truncate($"Hồ sơ bàn giao cuối kỳ đã được khóa - Đồ án {project.Code}");
+        var lockLead = forceLockedBy.HasValue
+            ? $"Khoa chủ trì đã thực hiện khóa cưỡng chế gói bàn giao cuối kỳ và hồ sơ chấm nguội của đồ án {lockProjectFull}."
+            : $"GVHD Chính đã kiểm tra và ký khóa gói bàn giao cuối kỳ cùng hồ sơ chấm nguội (Bước 2) của đồ án {lockProjectFull}. Đồ án đã sẵn sàng cho giai đoạn chấm điểm.";
+        var lockContent = NotificationDetailFormatter.BuildBody(
+            lockLead,
+            [
+                ("Đồ án", lockProjectFull),
+                ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(lockTeam?.Code, lockTeam?.Name)),
+                ("Hình thức khóa", forceLockedBy.HasValue ? "Khóa cưỡng chế bởi Khoa chủ trì" : "Ký khóa xác nhận bởi GVHD Chính"),
+                ("Người thực hiện", lockActorName),
+                ("Số hạng mục đã khóa", $"{existingSub.Items.Count} hạng mục bàn giao"),
+                ("Thời điểm khóa", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                ("Lý do", forceLockedBy.HasValue ? forceReason : null)
+            ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_SUBMISSION_LOCKED",
-            $"Hồ sơ bàn giao cuối kỳ đã được khóa (Đồ án #{projectId})",
-            forceLockedBy.HasValue
-                ? $"Khoa đã thực hiện khóa cưỡng chế gói bàn giao cuối kỳ & hồ sơ chấm nguội. Lý do: {forceReason}"
-                : "GVHD Chính đã ký khóa gói bàn giao cuối kỳ & hồ sơ chấm nguội (Bước 2). Đồ án đã sẵn sàng chấm điểm.",
+            lockTitle,
+            lockContent,
             "PROJECT", projectId, studentIds.Concat(deptStaffIds).Concat(supervisorAndMentorIds), now, enqueueEmail: true, ct);
 
         if (tx is not null) await tx.CommitAsync(ct);
@@ -902,10 +970,24 @@ internal sealed partial class ProjectChecklistService
         foreach (var deptId in scope.DepartmentIds.Distinct())
             deptStaffIds.AddRange(await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, deptId, ct));
         var supervisorAndMentorIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
+        var reopenActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+        var reopenTeam = await db.Teams.AsNoTracking().Where(t => t.Id == project.TeamId).Select(t => new { t.Code, t.Name }).FirstOrDefaultAsync(ct);
+        var reopenProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+        var reopenTitle = NotificationDetailFormatter.Truncate($"Mở lại hồ sơ bàn giao cuối kỳ - Đồ án {project.Code}");
+        var reopenContent = NotificationDetailFormatter.BuildBody(
+            $"Khoa chủ trì đã mở khóa lại hồ sơ bàn giao cuối kỳ của đồ án {reopenProjectFull} để nhóm bổ sung trước khi bắt đầu chấm điểm.",
+            [
+                ("Đồ án", reopenProjectFull),
+                ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(reopenTeam?.Code, reopenTeam?.Name)),
+                ("Trạng thái mới", "Đang thực hiện (Mở chỉnh sửa hồ sơ cuối kỳ)"),
+                ("Người thực hiện", reopenActorName),
+                ("Thời điểm mở lại", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                ("Lý do", reason)
+            ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_SUBMISSION_REOPENED",
-            $"Khoa đã mở lại hồ sơ bàn giao cuối kỳ (Đồ án #{projectId})",
-            $"Khoa chủ trì đã mở khóa lại hồ sơ bàn giao cuối kỳ để bổ sung trước khi bắt đầu chấm điểm. Lý do: {reason}",
+            reopenTitle,
+            reopenContent,
             "PROJECT", projectId, studentIds.Concat(deptStaffIds).Concat(supervisorAndMentorIds), now, enqueueEmail: true, ct);
 
         if (tx is not null) await tx.CommitAsync(ct);

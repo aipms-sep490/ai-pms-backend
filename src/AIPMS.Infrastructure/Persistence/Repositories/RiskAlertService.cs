@@ -129,10 +129,19 @@ internal sealed class RiskAlertService(
         if (occurrence is null)
         {
             var riskLevelLabel = RiskLevelLabel(riskLevel);
-            var projectLabel = string.IsNullOrWhiteSpace(project.Title) ? project.Code : $"{project.Code} - {project.Title}";
+            var projectLabel = Services.Projects.NotificationDetailFormatter.FormatProject(project.Code, project.Title);
             var rawTitle = $"Cảnh báo rủi ro tiến độ đồ án {project.Code}: Mức độ {riskLevelLabel}";
-            var title = rawTitle.Length <= 255 ? rawTitle : rawTitle[..255];
-            var content = $"Đồ án {projectLabel} hiện ở trạng thái Health Pulse {pulse.Status} (Task BLOCKED > 48h: {blockedTasks}, Báo cáo 14 ngày: {pulse.Signals.WeeklyReportsLast14Days}). {pulse.Summary}";
+            var title = Services.Projects.NotificationDetailFormatter.Truncate(rawTitle);
+            var content = Services.Projects.NotificationDetailFormatter.BuildBody(
+                $"Đồ án {projectLabel} đang có cảnh báo rủi ro tiến độ ở mức {riskLevelLabel}. Vui lòng kiểm tra nguyên nhân và có biện pháp hỗ trợ kịp thời.",
+                [
+                    ("Đồ án", projectLabel),
+                    ("Mức độ rủi ro", $"{riskLevelLabel} (Health Pulse: {pulse.Status})"),
+                    ("Công việc bị chặn > 48 giờ", $"{blockedTasks} công việc"),
+                    ("Báo cáo tiến độ 14 ngày gần nhất", $"{pulse.Signals.WeeklyReportsLast14Days} báo cáo"),
+                    ("Tóm tắt đánh giá", pulse.Summary),
+                    ("Thời điểm ghi nhận", $"{Services.Projects.NotificationDetailFormatter.FormatVnDateTime(nowUtc)} (Việt Nam, UTC+7)")
+                ]);
             occurrence = new ScheduledNotificationOccurrence
             {
                 ProjectId = projectId,

@@ -20,14 +20,21 @@ internal static class ScheduleNotificationQueue
         var project = await db.Projects.AsNoTracking().Where(p => p.Id == projectId)
             .Select(p => new { p.Code, p.Title }).FirstOrDefaultAsync(ct);
         var codeSuffix = string.IsNullOrWhiteSpace(project?.Code) ? "" : $" đồ án {project.Code}";
-        var projectFull = project is null ? "của đồ án" : string.IsNullOrWhiteSpace(project.Title) ? $"của đồ án {project.Code}" : $"của đồ án {project.Code} - {project.Title}";
+        var projectFull = project is null ? "của đồ án" : $"của đồ án {NotificationDetailFormatter.FormatProject(project.Code, project.Title)}";
         var rawTitle = changed
             ? $"Lịch Cổng kiểm duyệt 3 (G3){codeSuffix} đã thay đổi"
             : $"Lịch Cổng kiểm duyệt 3 (G3){codeSuffix} đã được công bố";
+        var lead = changed
+            ? $"Lịch Cổng kiểm duyệt 3 (G3) {projectFull} vừa được cập nhật. Vui lòng kiểm tra thời gian và địa điểm mới bên dưới."
+            : $"Lịch Cổng kiểm duyệt 3 (G3) {projectFull} đã được công bố. Vui lòng chuẩn bị đầy đủ tài liệu và tham dự đúng giờ.";
+        var details = await NotificationDetailFormatter.LoadGate3DetailsAsync(db, projectId, gateId, scriptId, ct);
+        var content = details.Count > 0
+            ? NotificationDetailFormatter.BuildBody(lead, details)
+            : lead;
         await Queue(db, actor, students.Concat(reviewers).Concat(supervisors).Distinct().ToArray(),
             changed ? "REVIEW_GATE_3_SCHEDULE_CHANGED" : "REVIEW_GATE_3_SCHEDULED",
-            rawTitle.Length <= 255 ? rawTitle : rawTitle[..255],
-            $"Xem lịch Cổng kiểm duyệt 3 (G3) {projectFull} trên hệ thống để biết thời gian và phòng cụ thể.", "GATE_SESSION_SCRIPT",
+            NotificationDetailFormatter.Truncate(rawTitle),
+            content, "GATE_SESSION_SCRIPT",
             scriptId, now, ct);
     }
 
@@ -43,14 +50,21 @@ internal static class ScheduleNotificationQueue
         var project = await db.Projects.AsNoTracking().Where(p => p.Id == projectId)
             .Select(p => new { p.Code, p.Title }).FirstOrDefaultAsync(ct);
         var codeSuffix = string.IsNullOrWhiteSpace(project?.Code) ? "" : $" đồ án {project.Code}";
-        var projectFull = project is null ? "của đồ án" : string.IsNullOrWhiteSpace(project.Title) ? $"của đồ án {project.Code}" : $"của đồ án {project.Code} - {project.Title}";
+        var projectFull = project is null ? "của đồ án" : $"của đồ án {NotificationDetailFormatter.FormatProject(project.Code, project.Title)}";
         var rawTitle = changed
             ? $"Lịch bảo vệ{codeSuffix} đã thay đổi"
             : $"Lịch bảo vệ{codeSuffix} đã được công bố";
+        var lead = changed
+            ? $"Lịch bảo vệ {projectFull} vừa được cập nhật. Vui lòng kiểm tra thời gian, phòng bảo vệ và hội đồng mới bên dưới."
+            : $"Lịch bảo vệ {projectFull} đã được công bố. Vui lòng chuẩn bị slide, sản phẩm demo và có mặt trước giờ bảo vệ ít nhất 15 phút.";
+        var details = await NotificationDetailFormatter.LoadDefenseDetailsAsync(db, projectId, committeeId, sessionId, ct);
+        var content = details.Count > 0
+            ? NotificationDetailFormatter.BuildBody(lead, details)
+            : lead;
         await Queue(db, actor, students.Concat(members).Concat(supervisors).Distinct().ToArray(),
             changed ? "DEFENSE_SCHEDULE_CHANGED" : "DEFENSE_SCHEDULED",
-            rawTitle.Length <= 255 ? rawTitle : rawTitle[..255],
-            $"Xem lịch bảo vệ {projectFull} trên hệ thống để biết thời gian và phòng cụ thể.", "DEFENSE_SESSION",
+            NotificationDetailFormatter.Truncate(rawTitle),
+            content, "DEFENSE_SESSION",
             sessionId, now, ct);
     }
 

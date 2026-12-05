@@ -61,9 +61,9 @@ internal sealed class ScheduledNotificationService(
             && t.Milestone.Status != "CANCELLED" && t.Milestone.Status != "COMPLETED"
             && (t.Status == "TODO" || t.Status == "IN_PROGRESS" || t.Status == "BLOCKED" || t.Status == "IN_REVIEW")
             && t.DueAt != null && t.DueAt <= horizon)
-            .Select(t => new { t.Id, t.Title, DueAt = t.DueAt!.Value }).ToListAsync(ct);
+            .Select(t => new { t.Id, t.Title, MilestoneTitle = t.Milestone.Title, DueAt = t.DueAt!.Value }).ToListAsync(ct);
         foreach (var task in tasks)
-            await DeadlineAsync(project, "TASK", task.Id, task.Title, task.DueAt, task.DueAt < nowUtc,
+            await DeadlineAsync(project, "TASK", task.Id, task.Title, task.MilestoneTitle, task.DueAt, task.DueAt < nowUtc,
                 students, warningRecipients, nowUtc, ct);
 
         var deliverables = await db.Deliverables.AsNoTracking().Where(d => d.ProjectId == projectId
@@ -71,9 +71,9 @@ internal sealed class ScheduledNotificationService(
             && (d.Milestone == null || (d.Milestone.Status != "CANCELLED" && d.Milestone.Status != "COMPLETED"))
             && d.DueAt != null && d.DueAt <= horizon
             && !d.DeliverableVersions.Any(v => v.Status == "SUBMITTED" || v.Status == "ACCEPTED"))
-            .Select(d => new { d.Id, d.Title, DueAt = d.DueAt!.Value }).ToListAsync(ct);
+            .Select(d => new { d.Id, d.Title, MilestoneTitle = d.Milestone != null ? d.Milestone.Title : null, DueAt = d.DueAt!.Value }).ToListAsync(ct);
         foreach (var deliverable in deliverables)
-            await DeadlineAsync(project, "DELIVERABLE", deliverable.Id, deliverable.Title, deliverable.DueAt, deliverable.DueAt < nowUtc,
+            await DeadlineAsync(project, "DELIVERABLE", deliverable.Id, deliverable.Title, deliverable.MilestoneTitle, deliverable.DueAt, deliverable.DueAt < nowUtc,
                 students, warningRecipients, nowUtc, ct);
 
         if (!await db.Set<FinalSubmission>().AnyAsync(s => s.ProjectId == projectId, ct))
@@ -85,7 +85,7 @@ internal sealed class ScheduledNotificationService(
             // Never guess a deadline when active submission windows overlap.
             var period = open.Length == 1 ? open[0] : open.Length == 0 ? periods.FirstOrDefault() : null;
             if (period is not null && period.EndAt <= horizon)
-                await DeadlineAsync(project, "FINAL_SUBMISSION", period.Id, null, period.EndAt, period.EndAt <= nowUtc,
+                await DeadlineAsync(project, "FINAL_SUBMISSION", period.Id, period.Name, null, period.EndAt, period.EndAt <= nowUtc,
                     students, warningRecipients, nowUtc, ct);
         }
 
@@ -113,40 +113,59 @@ internal sealed class ScheduledNotificationService(
         await db.SaveChangesAsync(ct);
     }
 
-    private Task DeadlineAsync(M.Project project, string entity, long sourceId, string? entityTitle, DateTime deadline, bool overdue,
+    private Task DeadlineAsync(M.Project project, string entity, long sourceId, string? entityTitle, string? milestoneTitle, DateTime deadline, bool overdue,
         IReadOnlyList<long> students, IReadOnlyList<long> warningRecipients, DateTime now, CancellationToken ct)
     {
         var type = entity + (overdue ? "_OVERDUE" : "_DEADLINE_REMINDER");
         var key = FormattableString.Invariant($"{type}:{sourceId}:{deadline.Ticks}");
-        var dueVn = DateTime.SpecifyKind(deadline, DateTimeKind.Utc).AddHours(7).ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
+        var dueVn = Services.Projects.NotificationDetailFormatter.FormatVnDateTime(deadline);
         var projectFull = FormatProject(project);
-        var cleanTitle = string.IsNullOrWhiteSpace(entityTitle) ? null : entityTitle.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        var (title, content) = entity switch
+        var cleanTitle = Services.Projects.NotificationDetailFormatter.CleanInline(entityTitle);
+        if (cleanTitle.Length == 0) cleanTitle = null;
+        var cleanMilestone = Services.Projects.NotificationDetailFormatter.CleanInline(milestoneTitle);
+        if (cleanMilestone.Length == 0) cleanMilestone = null;
+        var statusLabel = overdue ? "Đã quá hạn" : "Sắp đến hạn";
+        var (title, lead, itemLabel) = entity switch
         {
             "TASK" => overdue
                 ? (cleanTitle is null ? $"Công việc quá hạn ({project.Code})" : $"Công việc quá hạn ({project.Code}): {cleanTitle}",
                     cleanTitle is null
-                        ? $"Một công việc trong đồ án {projectFull} đã quá hạn (hạn chót: {dueVn}, giờ Việt Nam)."
-                        : $"Công việc \"{cleanTitle}\" trong đồ án {projectFull} đã quá hạn (hạn chót: {dueVn}, giờ Việt Nam).")
+                        ? $"Một công việc trong đồ án {projectFull} đã quá hạn hoàn thành. Vui lòng cập nhật tiến độ hoặc trao đổi ngay với nhóm và GVHD."
+                        : $"Công việc \"{cleanTitle}\" trong đồ án {projectFull} đã quá hạn hoàn thành. Vui lòng cập nhật tiến độ hoặc trao đổi ngay với nhóm và GVHD.",
+                    "Công việc")
                 : (cleanTitle is null ? $"Công việc sắp đến hạn ({project.Code})" : $"Công việc sắp đến hạn ({project.Code}): {cleanTitle}",
                     cleanTitle is null
-                        ? $"Một công việc trong đồ án {projectFull} sắp đến hạn (hạn chót: {dueVn}, giờ Việt Nam)."
-                        : $"Công việc \"{cleanTitle}\" trong đồ án {projectFull} sắp đến hạn (hạn chót: {dueVn}, giờ Việt Nam)."),
+                        ? $"Một công việc trong đồ án {projectFull} sắp đến hạn hoàn thành. Vui lòng kiểm tra và hoàn tất đúng tiến độ."
+                        : $"Công việc \"{cleanTitle}\" trong đồ án {projectFull} sắp đến hạn hoàn thành. Vui lòng kiểm tra và hoàn tất đúng tiến độ.",
+                    "Công việc"),
             "DELIVERABLE" => overdue
                 ? (cleanTitle is null ? $"Sản phẩm bàn giao quá hạn ({project.Code})" : $"Sản phẩm bàn giao quá hạn ({project.Code}): {cleanTitle}",
                     cleanTitle is null
-                        ? $"Một sản phẩm bàn giao của đồ án {projectFull} đã quá hạn nộp (hạn chót: {dueVn}, giờ Việt Nam)."
-                        : $"Sản phẩm bàn giao \"{cleanTitle}\" của đồ án {projectFull} đã quá hạn nộp (hạn chót: {dueVn}, giờ Việt Nam).")
+                        ? $"Một sản phẩm bàn giao của đồ án {projectFull} đã quá hạn nộp. Vui lòng hoàn thiện và nộp bổ sung sớm nhất."
+                        : $"Sản phẩm bàn giao \"{cleanTitle}\" của đồ án {projectFull} đã quá hạn nộp. Vui lòng hoàn thiện và nộp bổ sung sớm nhất.",
+                    "Sản phẩm bàn giao")
                 : (cleanTitle is null ? $"Sản phẩm bàn giao sắp đến hạn ({project.Code})" : $"Sản phẩm bàn giao sắp đến hạn ({project.Code}): {cleanTitle}",
                     cleanTitle is null
-                        ? $"Một sản phẩm bàn giao của đồ án {projectFull} sắp đến hạn nộp (hạn chót: {dueVn}, giờ Việt Nam)."
-                        : $"Sản phẩm bàn giao \"{cleanTitle}\" của đồ án {projectFull} sắp đến hạn nộp (hạn chót: {dueVn}, giờ Việt Nam)."),
+                        ? $"Một sản phẩm bàn giao của đồ án {projectFull} sắp đến hạn nộp. Vui lòng hoàn tất và tải lên hệ thống trước hạn."
+                        : $"Sản phẩm bàn giao \"{cleanTitle}\" của đồ án {projectFull} sắp đến hạn nộp. Vui lòng hoàn tất và tải lên hệ thống trước hạn.",
+                    "Sản phẩm bàn giao"),
             _ => overdue
                 ? ($"Hồ sơ bàn giao cuối kỳ quá hạn ({project.Code})",
-                    $"Hạn nộp hồ sơ bàn giao cuối kỳ của đồ án {projectFull} đã qua (hạn chót: {dueVn}, giờ Việt Nam).")
+                    $"Hạn nộp hồ sơ bàn giao cuối kỳ của đồ án {projectFull} đã qua. Vui lòng liên hệ ngay GVHD và Khoa/Bộ môn nếu cần hỗ trợ.",
+                    "Đợt bàn giao")
                 : ($"Hồ sơ bàn giao cuối kỳ sắp đến hạn ({project.Code})",
-                    $"Hồ sơ bàn giao cuối kỳ của đồ án {projectFull} sắp đến hạn nộp (hạn chót: {dueVn}, giờ Việt Nam).")
+                    $"Hồ sơ bàn giao cuối kỳ của đồ án {projectFull} sắp đến hạn nộp. Vui lòng rà soát đầy đủ tài liệu và đề nghị GVHD ký khóa trước hạn.",
+                    "Đợt bàn giao")
         };
+        var content = Services.Projects.NotificationDetailFormatter.BuildBody(
+            lead,
+            [
+                ("Đồ án", projectFull),
+                (itemLabel, cleanTitle),
+                ("Mốc tiến độ", cleanMilestone),
+                ("Hạn chót", $"{dueVn} (Việt Nam, UTC+7)"),
+                ("Trạng thái", statusLabel)
+            ]);
         return PublishAsync(project.Id, key, type, Truncate(title), content, entity == "FINAL_SUBMISSION" ? "PROJECT" : entity,
             entity == "FINAL_SUBMISSION" ? project.Id : sourceId, overdue ? warningRecipients : students, now, ct);
     }

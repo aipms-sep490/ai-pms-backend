@@ -977,26 +977,32 @@ internal sealed partial class AcademicBlueprintService
             if (appliedRecipients.Length > 0)
             {
                 var firstGate = trackedGates.OrderBy(g => g.Sequence).FirstOrDefault();
-                var firstGateHint = firstGate?.SubmissionDueAt.HasValue == true
-                    ? $" Hạn nộp cổng đầu tiên ({firstGate.Code}): {firstGate.SubmissionDueAt.Value.AddHours(7):dd/MM/yyyy} (giờ VN)."
-                    : "";
+                var firstGateDetail = firstGate?.SubmissionDueAt.HasValue == true
+                    ? $"{firstGate.Code} – hạn nộp {NotificationDetailFormatter.FormatVnDateTime(firstGate.SubmissionDueAt.Value)} (Việt Nam, UTC+7)"
+                    : null;
                 var intCodes = (config.IntegrationDeliverables ?? [])
                     .Where(d => !string.IsNullOrWhiteSpace(d.Code))
                     .Select(d => d.Code.Trim().ToUpperInvariant())
                     .Distinct()
                     .ToArray();
-                var intHint = intCodes.Length > 0
-                    ? $" Sản phẩm tích hợp liên ngành bắt buộc: {string.Join(", ", intCodes)}."
-                    : "";
                 var projectLabel = string.IsNullOrWhiteSpace(project.Code) ? project.Title : project.Code;
+                var projectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+                var bpBody = NotificationDetailFormatter.BuildBody(
+                    $"Đồ án {projectFull} vừa được tự động khởi tạo lộ trình thực hiện từ khung kế hoạch học vụ.",
+                    [
+                        ("Đồ án", projectFull),
+                        ("Khung kế hoạch áp dụng", $"{bp.Name} (Phiên bản v{bp.Version} – {TrackDisplayName(bp.TrackCode)})"),
+                        ("Cấu trúc lộ trình", $"{gatesCreated} cổng kiểm duyệt, {sprintsCreated} đợt Sprint, {milestonesCreated} mốc tiến độ, {tasksCreated} công việc lõi"),
+                        ("Cổng kiểm duyệt đầu tiên", firstGateDetail),
+                        ("Sản phẩm tích hợp bắt buộc", intCodes.Length > 0 ? string.Join(", ", intCodes) : null)
+                    ],
+                    "Lưu ý: Công việc lõi gắn cổng không thể xóa; nếu cần điều chỉnh hạn cổng, nhóm gửi Đề nghị dời hạn để Khoa chủ trì xem xét.");
                 await V4WorkflowNotificationHelper.EmitAsync(
                     db,
                     actorUserId,
                     "ACADEMIC_BLUEPRINT_APPLIED",
-                    TruncateNotificationText($"Đã khởi tạo lộ trình 4 tháng từ khung kế hoạch cho đồ án {projectLabel}", 255),
-                    TruncateNotificationText(
-                        $"Đồ án \"{project.Title}\" vừa được tự động áp dụng khung \"{bp.Name}\" (phiên bản {bp.Version} — {TrackDisplayName(bp.TrackCode)}), tạo {gatesCreated} cổng kiểm duyệt, {sprintsCreated} đợt Sprint, {milestonesCreated} mốc tiến độ và {tasksCreated} công việc lõi.{firstGateHint}{intHint} Lưu ý: công việc lõi gắn cổng không thể xóa; nếu cần dời hạn cổng, nhóm gửi Đề nghị dời hạn để Khoa chủ trì duyệt.",
-                        750),
+                    NotificationDetailFormatter.Truncate($"Đã khởi tạo lộ trình thực hiện cho đồ án {projectLabel}"),
+                    bpBody,
                     "PROJECT",
                     projectId,
                     appliedRecipients,

@@ -259,10 +259,28 @@ internal sealed partial class ColdSubmissionService
 
             var recipients = (await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct))
                 .Concat(await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct));
+            var projectInfo = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Code, p.Title, TeamCode = p.Team != null ? p.Team.Code : null, TeamName = p.Team != null ? p.Team.Name : null })
+                .FirstOrDefaultAsync(ct);
+            var actorName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+            var projectFull = NotificationDetailFormatter.FormatProject(projectInfo?.Code, projectInfo?.Title);
+            var coldTitle = NotificationDetailFormatter.Truncate(
+                $"Gia hạn nộp hồ sơ Chấm nguội{(string.IsNullOrWhiteSpace(projectInfo?.Code) ? "" : $" - Đồ án {projectInfo.Code}")}");
+            var coldContent = NotificationDetailFormatter.BuildBody(
+                $"Khoa chủ trì đã gia hạn thời gian nộp gói hồ sơ Chấm nguội cho đồ án {projectFull}.",
+                [
+                    ("Đồ án", projectFull),
+                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(projectInfo?.TeamCode, projectInfo?.TeamName)),
+                    ("Hạn nộp cũ", previousDeadline.HasValue ? $"{NotificationDetailFormatter.FormatVnDateTime(previousDeadline.Value)} (Việt Nam, UTC+7)" : null),
+                    ("Hạn nộp mới", $"{NotificationDetailFormatter.FormatVnDateTime(newDeadline)} (Việt Nam, UTC+7)"),
+                    ("Người thực hiện", actorName),
+                    ("Lý do gia hạn", reason)
+                ]);
             await V4WorkflowNotificationHelper.EmitAsync(
                 db, Actor, "COLD_DEADLINE_EXTENDED",
-                $"Khoa đã gia hạn hạn nộp hồ sơ Chấm nguội (Đồ án #{projectId})",
-                $"Hạn nộp gói hồ sơ Chấm nguội đã được gia hạn đến {newDeadline:dd/MM/yyyy HH:mm} UTC. Lý do: {reason}",
+                coldTitle,
+                coldContent,
                 "PROJECT", projectId, recipients, Now, enqueueEmail: true, ct);
 
             return await ChecklistDto(package, access, ct);

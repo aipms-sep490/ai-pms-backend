@@ -62,14 +62,24 @@ internal sealed class DualDeptSlaService(AipmsDbContext db, TimeProvider clock) 
                 .Where(s => latestSnapshotIds.Contains(s.Id))
                 .ToList();
 
-            var projectStatuses = await db.Projects.AsNoTracking()
+            var projectInfoMap = await db.Projects.AsNoTracking()
                 .Where(p => snapProjectIds.Contains(p.Id))
-                .ToDictionaryAsync(p => p.Id, p => p.Status, ct);
+                .Select(p => new { p.Id, p.Status, p.Code, p.Title })
+                .ToDictionaryAsync(p => p.Id, ct);
+            var snapDeptIds = latestPendingSnapshots
+                .SelectMany(s => s.Decisions.Select(d => d.DepartmentId).Append(s.LeadDepartmentId))
+                .Distinct()
+                .ToArray();
+            var deptNameMap = snapDeptIds.Length == 0
+                ? new Dictionary<long, string>()
+                : await db.Departments.AsNoTracking()
+                    .Where(d => snapDeptIds.Contains(d.Id))
+                    .ToDictionaryAsync(d => d.Id, d => d.Name, ct);
 
             foreach (var snap in latestPendingSnapshots)
             {
-                if (!projectStatuses.TryGetValue(snap.ProjectId, out var status)
-                    || status is not ("SUBMITTED" or "UNDER_REVIEW"))
+                if (!projectInfoMap.TryGetValue(snap.ProjectId, out var projInfo)
+                    || projInfo.Status is not ("SUBMITTED" or "UNDER_REVIEW"))
                     continue;
 
                 var (mask, holidays) = await LoadCalendarAsync(snap.ProjectPeriodId);
@@ -79,20 +89,38 @@ internal sealed class DualDeptSlaService(AipmsDbContext db, TimeProvider clock) 
                 var escalationDue = WorkingDayMath.AddElapsedWorkingDays(submittedVn, 3, mask, holidays);
                 if (nowVn < reminderDue) continue;
 
+                var projFull = NotificationDetailFormatter.FormatProject(projInfo.Code, projInfo.Title);
+                var submittedLabel = $"{NotificationDetailFormatter.FormatVnDateTime(snap.SubmittedAt)} (Việt Nam, UTC+7)";
+
                 foreach (var dec in snap.Decisions.Where(d => d.Decision == "PENDING"))
                 {
+                    var pendingDeptName = deptNameMap.GetValueOrDefault(dec.DepartmentId) ?? $"Khoa #{dec.DepartmentId}";
                     await TryEmitSlaAsync(
                         "PROJECT_REVIEW", snap.Id, 1, dec.DepartmentId, "REMINDER_48H",
-                        $"Nhắc SLA 2 ngày làm việc: Hồ sơ dự án #{snap.ProjectId} chờ thẩm định",
-                        $"Khoa của bạn có hồ sơ dự án #{snap.ProjectId} chờ duyệt quá 2 ngày làm việc.",
+                        NotificationDetailFormatter.Truncate($"Nhắc SLA 2 ngày làm việc: Hồ sơ đồ án {projInfo.Code} chờ thẩm định"),
+                        NotificationDetailFormatter.BuildBody(
+                            $"Khoa của bạn có hồ sơ đề cương đồ án {projFull} đã chờ thẩm định quá 2 ngày làm việc.",
+                            [
+                                ("Đồ án", projFull),
+                                ("Đơn vị chờ phản hồi", pendingDeptName),
+                                ("Thời điểm nộp hồ sơ", submittedLabel),
+                                ("Mức cảnh báo SLA", "Nhắc hạn 2 ngày làm việc (48 giờ làm việc)")
+                            ]),
                         actorUserId, nowUtc, events, ct);
 
                     if (nowVn >= escalationDue)
                     {
                         await TryEmitSlaAsync(
                             "PROJECT_REVIEW", snap.Id, 1, snap.LeadDepartmentId, "ESCALATION_72H",
-                            $"Leo thang SLA 3 ngày làm việc: Hồ sơ dự án #{snap.ProjectId} quá hạn đồng duyệt",
-                            $"Đơn vị phối hợp (#{dec.DepartmentId}) chưa phản hồi dự án #{snap.ProjectId} quá 3 ngày làm việc; Khoa chủ trì có thể kích hoạt Lead Override.",
+                            NotificationDetailFormatter.Truncate($"Leo thang SLA 3 ngày làm việc: Hồ sơ đồ án {projInfo.Code} quá hạn đồng duyệt"),
+                            NotificationDetailFormatter.BuildBody(
+                                $"Đơn vị phối hợp chưa phản hồi hồ sơ đề cương đồ án {projFull} quá 3 ngày làm việc. Khoa chủ trì có thể xem xét kích hoạt quyền phê duyệt vượt quyền (Lead Override).",
+                                [
+                                    ("Đồ án", projFull),
+                                    ("Đơn vị phối hợp chưa phản hồi", pendingDeptName),
+                                    ("Thời điểm nộp hồ sơ", submittedLabel),
+                                    ("Mức cảnh báo SLA", "Leo thang quá hạn 3 ngày làm việc (72 giờ làm việc)")
+                                ]),
                             actorUserId, nowUtc, events, ct);
                     }
                 }
@@ -124,6 +152,11 @@ internal sealed class DualDeptSlaService(AipmsDbContext db, TimeProvider clock) 
                 })
                 .ToDictionaryAsync(x => x.ProjectId, x => x.PeriodId, ct);
 
+            var gateProjects = await db.Projects.AsNoTracking()
+                .Where(p => gateProjectIds.Contains(p.Id))
+                .Select(p => new { p.Id, p.Code, p.Title })
+                .ToDictionaryAsync(p => p.Id, ct);
+
             foreach (var entry in latestPackages)
             {
                 var periodId = latestProjectPeriods.GetValueOrDefault(entry.Gate.ProjectId);
@@ -153,20 +186,41 @@ internal sealed class DualDeptSlaService(AipmsDbContext db, TimeProvider clock) 
                 }
                 if (targetDepts.Count == 0) targetDepts.Add(projScope.LeadDepartmentId.Value);
 
+                var gateProj = gateProjects.GetValueOrDefault(entry.Gate.ProjectId);
+                var gateProjCode = gateProj?.Code ?? $"#{entry.Gate.ProjectId}";
+                var gateProjFull = NotificationDetailFormatter.FormatProject(gateProj?.Code, gateProj?.Title, $"Đồ án #{entry.Gate.ProjectId}");
+                var gateSubmittedLabel = $"{NotificationDetailFormatter.FormatVnDateTime(entry.Package.SubmittedAt)} (Việt Nam, UTC+7)";
+
                 foreach (var deptId in targetDepts)
                 {
                     await TryEmitSlaAsync(
                         "REVIEW_GATE", entry.Gate.Id, entry.Package.RoundNumber, deptId, "REMINDER_48H",
-                        $"Nhắc SLA 2 ngày làm việc: Cổng {entry.Gate.Code} dự án #{entry.Gate.ProjectId}",
-                        $"Gói nộp vòng {entry.Package.RoundNumber} của cổng {entry.Gate.Code} đang chờ phản hồi quá 2 ngày làm việc.",
+                        NotificationDetailFormatter.Truncate($"Nhắc SLA 2 ngày làm việc: Cổng {entry.Gate.Code} - Đồ án {gateProjCode}"),
+                        NotificationDetailFormatter.BuildBody(
+                            $"Hồ sơ cổng kiểm duyệt {entry.Gate.Code} (vòng nộp {entry.Package.RoundNumber}) của đồ án {gateProjFull} đang chờ phản hồi quá 2 ngày làm việc.",
+                            [
+                                ("Đồ án", gateProjFull),
+                                ("Cổng kiểm duyệt", string.IsNullOrWhiteSpace(entry.Gate.Title) ? entry.Gate.Code : $"{entry.Gate.Code} – {entry.Gate.Title}"),
+                                ("Vòng nộp", $"Vòng {entry.Package.RoundNumber}"),
+                                ("Thời điểm nộp", gateSubmittedLabel),
+                                ("Mức cảnh báo SLA", "Nhắc hạn 2 ngày làm việc (48 giờ làm việc)")
+                            ]),
                         actorUserId, nowUtc, events, ct);
 
                     if (nowVn >= escalationDue)
                     {
                         await TryEmitSlaAsync(
                             "REVIEW_GATE", entry.Gate.Id, entry.Package.RoundNumber, projScope.LeadDepartmentId.Value, "ESCALATION_72H",
-                            $"Leo thang SLA 3 ngày làm việc: Cổng {entry.Gate.Code} dự án #{entry.Gate.ProjectId}",
-                            $"Cổng {entry.Gate.Code} vòng {entry.Package.RoundNumber} quá 3 ngày làm việc chưa đủ đồng thuận 2 Khoa; đề nghị LeadScope xử lý.",
+                            NotificationDetailFormatter.Truncate($"Leo thang SLA 3 ngày làm việc: Cổng {entry.Gate.Code} - Đồ án {gateProjCode}"),
+                            NotificationDetailFormatter.BuildBody(
+                                $"Cổng kiểm duyệt {entry.Gate.Code} (vòng nộp {entry.Package.RoundNumber}) của đồ án {gateProjFull} đã quá 3 ngày làm việc chưa đủ đồng thuận giữa các Khoa; đề nghị Khoa chủ trì kiểm tra và xử lý.",
+                                [
+                                    ("Đồ án", gateProjFull),
+                                    ("Cổng kiểm duyệt", string.IsNullOrWhiteSpace(entry.Gate.Title) ? entry.Gate.Code : $"{entry.Gate.Code} – {entry.Gate.Title}"),
+                                    ("Vòng nộp", $"Vòng {entry.Package.RoundNumber}"),
+                                    ("Thời điểm nộp", gateSubmittedLabel),
+                                    ("Mức cảnh báo SLA", "Leo thang quá hạn 3 ngày làm việc (72 giờ làm việc)")
+                                ]),
                             actorUserId, nowUtc, events, ct);
                     }
                 }
