@@ -10,7 +10,6 @@ using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Features.AccountSecurity.Commands;
 using AIPMS.Application.Features.StudentRosters;
 using AIPMS.Application.Features.StudentRosters.Abstractions;
-using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Generated.Models;
 using AIPMS.Infrastructure.Persistence.Models;
@@ -101,27 +100,6 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
             }
             var role = await db.Roles.SingleOrDefaultAsync(x => x.Code == "STUDENT", ct) ?? throw new ConflictException("Student role is not configured.");
             var departmentId = await db.Majors.Where(x => x.Id == request.MajorId).Select(x => x.DepartmentId).SingleAsync(ct);
-            if (request.MarkProfilesVerified)
-            {
-                var hasDeptStaffAuthority = await db.Users.AsNoTracking().AnyAsync(
-                    u => u.Id == actor
-                        && u.Status == "ACTIVE"
-                        && u.DepartmentId == departmentId
-                        && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"),
-                    ct);
-                if (!hasDeptStaffAuthority)
-                {
-                    throw new ForbiddenException(
-                        "Platform administrators without DEPARTMENT_STAFF authority in this department cannot mark imported student profiles as VERIFIED.",
-                        WorkflowErrorCodes.AdminNotAcademicAuthority);
-                }
-                if (string.IsNullOrWhiteSpace(request.OfficialRosterReference))
-                {
-                    throw new DomainException(
-                        "An official roster reference is required when marking imported student profiles as VERIFIED.",
-                        WorkflowErrorCodes.OfficialRosterReferenceRequired);
-                }
-            }
             var specs = await db.DepartmentSpecializations.AsNoTracking()
                 .Where(s => s.DepartmentId == departmentId && s.IsActive && (s.MajorId == null || s.MajorId == request.MajorId))
                 .Select(s => new { s.Id, s.Code, s.Name }).ToArrayAsync(ct);

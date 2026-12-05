@@ -58,9 +58,33 @@ internal static class CurriculumFileReader
 
     internal static List<string[]> ReadCsv(byte[] bytes)
     {
-        using var reader = new StringReader(new UTF8Encoding(false, true).GetString(bytes));
+        var text = new UTF8Encoding(false, true).GetString(bytes);
+        var trimmedStart = text.TrimStart('\uFEFF');
+        string delimiter = ",";
+
+        // Support Excel's optional "sep=;" / "sep=," first-line directive and Vietnamese/EU semicolon CSVs.
+        using (var probe = new StringReader(trimmedStart))
+        {
+            var firstLine = probe.ReadLine();
+            if (firstLine is not null)
+            {
+                var trimmedFirst = firstLine.Trim();
+                if (trimmedFirst.StartsWith("sep=", StringComparison.OrdinalIgnoreCase) && trimmedFirst.Length == 5
+                    && trimmedFirst[4] is ',' or ';')
+                {
+                    delimiter = trimmedFirst[4].ToString();
+                    text = probe.ReadToEnd();
+                }
+                else if (firstLine.Contains(';') && !firstLine.Contains(','))
+                {
+                    delimiter = ";";
+                }
+            }
+        }
+
+        using var reader = new StringReader(text);
         using var parser = new TextFieldParser(reader) { HasFieldsEnclosedInQuotes = true, TrimWhiteSpace = false };
-        parser.SetDelimiters(",");
+        parser.SetDelimiters(delimiter);
         var rows = new List<string[]>();
         while (!parser.EndOfData)
         {

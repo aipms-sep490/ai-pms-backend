@@ -15,7 +15,7 @@ public sealed record StudentAccountImportCommit(
     long MajorId,
     IReadOnlyList<StudentAccountImportRow> Rows,
     bool RequireGoogleSso = true,
-    bool MarkProfilesVerified = false,
+    bool MarkProfilesVerified = true,
     string? OfficialRosterReference = null);
 
 public sealed record StudentAccountImportResult(

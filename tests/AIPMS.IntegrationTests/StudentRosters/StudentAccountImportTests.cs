@@ -38,7 +38,9 @@ public sealed class StudentAccountImportTests(TeamDatabaseFixture database) : IC
         Assert.Equal(1, (await response.Content.ReadFromJsonAsync<StudentAccountImportResult>())!.Created);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(Root + "commit", request)).StatusCode);
         var user = await db.Users.Include(x => x.UserRoleUsers).ThenInclude(x => x.Role).SingleAsync(x => x.Email == input.Email);
-        Assert.True(user.GoogleEnrollmentPending); Assert.Equal("ACTIVE", user.Status); Assert.Equal("PENDING", user.AcademicProfileStatus);
+        Assert.True(user.GoogleEnrollmentPending); Assert.Equal("ACTIVE", user.Status); Assert.Equal("VERIFIED", user.AcademicProfileStatus);
+        Assert.Equal(admin, user.AcademicProfileReviewedBy);
+        Assert.True(await db.AcademicProfileVerifications.AnyAsync(v => v.UserId == user.Id && v.Status == "VERIFIED" && v.ReviewedBy == admin));
         Assert.Equal("STUDENT", Assert.Single(user.UserRoleUsers).Role.Code); Assert.Equal(scenario.SeMajorId, user.MajorId);
         Assert.Equal("0123456789", user.Phone); Assert.Equal("BIT_SE", user.CurriculumCode);
         Assert.False(string.IsNullOrWhiteSpace(user.PasswordHash));
@@ -103,17 +105,58 @@ public sealed class StudentAccountImportTests(TeamDatabaseFixture database) : IC
     }
 
     [Fact]
-    public async Task Commit_rejects_mark_profiles_verified_for_pure_admin()
+    public async Task Commit_auto_verifies_profiles_for_admin_import_and_supports_explicit_pending_mode()
     {
         var scenario = await database.SeedAsync(); var admin = await CurriculumImportTests.SeedAdmin(database, scenario);
         using var app = new TeamTestFactory(database, scenario); using var client = app.CreateAuthenticatedClient(admin, roles: ["ADMIN"]);
-        var input = Row(); var preview = await Preview(client, scenario.SeMajorId, input);
+
+        // 1. Admin commit with MarkProfilesVerified=true succeeds without requiring DEPARTMENT_STAFF or OfficialRosterReference
+        var verifiedInput = Row(); var preview1 = await Preview(client, scenario.SeMajorId, verifiedInput);
+        Assert.True(preview1.CanCommit);
+        var res1 = await client.PostAsJsonAsync(Root + "commit",
+            new StudentAccountImportCommit(scenario.SeMajorId, preview1.Rows.Select(x => x.Account).ToArray(), RequireGoogleSso: false, MarkProfilesVerified: true));
+        Assert.Equal(HttpStatusCode.Created, res1.StatusCode);
+        var result1 = (await res1.Content.ReadFromJsonAsync<StudentAccountImportResult>())!;
+        Assert.True(result1.ProfilesMarkedVerified);
+        Assert.NotNull(result1.InitialCredentials);
+
+        await using var db1 = database.CreateContext();
+        var verifiedUser = await db1.Users.SingleAsync(u => u.Email == verifiedInput.Email);
+        Assert.Equal("VERIFIED", verifiedUser.AcademicProfileStatus);
+        Assert.Equal(admin, verifiedUser.AcademicProfileReviewedBy);
+        Assert.True(await db1.AcademicProfileVerifications.AnyAsync(v => v.UserId == verifiedUser.Id && v.Status == "VERIFIED"));
+
+        // 2. Explicit MarkProfilesVerified=false still creates PENDING profile
+        var pendingInput = Row(); var preview2 = await Preview(client, scenario.SeMajorId, pendingInput);
+        var res2 = await client.PostAsJsonAsync(Root + "commit",
+            new StudentAccountImportCommit(scenario.SeMajorId, preview2.Rows.Select(x => x.Account).ToArray(), RequireGoogleSso: true, MarkProfilesVerified: false));
+        Assert.Equal(HttpStatusCode.Created, res2.StatusCode);
+        var result2 = (await res2.Content.ReadFromJsonAsync<StudentAccountImportResult>())!;
+        Assert.False(result2.ProfilesMarkedVerified);
+
+        await using var db2 = database.CreateContext();
+        var pendingUser = await db2.Users.SingleAsync(u => u.Email == pendingInput.Email);
+        Assert.Equal("PENDING", pendingUser.AcademicProfileStatus);
+    }
+
+    [Fact]
+    public async Task Preview_parses_semicolon_csv_and_excel_sep_directive()
+    {
+        var scenario = await database.SeedAsync(); var admin = await CurriculumImportTests.SeedAdmin(database, scenario);
+        using var app = new TeamTestFactory(database, scenario); using var client = app.CreateAuthenticatedClient(admin, roles: ["ADMIN"]);
+        var row = Row();
+        var csv = $"sep=;\r\nMSSV;Họ tên;Email;SĐT;Khung;Lớp;Chuyên ngành hẹp\r\n{row.StudentCode};{row.FullName};{row.Email};{row.Phone};{row.CurriculumCode};SE18D01;\r\n";
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(scenario.SeMajorId.ToString()), "majorId");
+        form.Add(new ByteArrayContent(new UTF8Encoding(true).GetBytes(csv)), "file", "students-vn-excel.csv");
+        var response = await client.PostAsync(Root + "preview", form);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var preview = (await response.Content.ReadFromJsonAsync<StudentAccountImportPreview>())!;
         Assert.True(preview.CanCommit);
-        var response = await client.PostAsJsonAsync(Root + "commit",
-            new StudentAccountImportCommit(scenario.SeMajorId, preview.Rows.Select(x => x.Account).ToArray(), RequireGoogleSso: true, MarkProfilesVerified: true));
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("ADMIN_NOT_ACADEMIC_AUTHORITY", body);
+        var parsed = Assert.Single(preview.Rows);
+        Assert.Equal(row.StudentCode.ToUpperInvariant(), parsed.Account.StudentCode);
+        Assert.Equal(row.Email.ToLowerInvariant(), parsed.Account.Email);
+        Assert.Equal("SE18D01", parsed.Account.ClassCode);
     }
 
     private async Task<long> SeedDualRoleAdminStaff(long departmentId)
@@ -180,79 +223,5 @@ public sealed class StudentAccountImportTests(TeamDatabaseFixture database) : IC
             .FirstAsync(a => a.ActorUserId == dualActor && a.Action == "STUDENT_ACCOUNTS_IMPORTED");
         Assert.Contains(rosterRef, audit.DetailsJson ?? "", StringComparison.Ordinal);
         Assert.Contains("officialRosterReference", audit.DetailsJson ?? "", StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Commit_rejects_mark_profiles_verified_with_422_when_official_roster_reference_missing()
-    {
-        var scenario = await database.SeedAsync();
-        long seDeptId;
-        await using (var db = database.CreateContext())
-            seDeptId = await db.Majors.Where(m => m.Id == scenario.SeMajorId).Select(m => m.DepartmentId).SingleAsync();
-
-        var dualActor = await SeedDualRoleAdminStaff(seDeptId);
-        using var app = new TeamTestFactory(database, scenario);
-        using var client = app.CreateAuthenticatedClient(dualActor, roles: ["ADMIN", "DEPARTMENT_STAFF"]);
-
-        var input = Row();
-        var preview = await Preview(client, scenario.SeMajorId, input);
-        Assert.True(preview.CanCommit);
-
-        var response = await client.PostAsJsonAsync(Root + "commit",
-            new StudentAccountImportCommit(
-                scenario.SeMajorId,
-                preview.Rows.Select(x => x.Account).ToArray(),
-                RequireGoogleSso: true,
-                MarkProfilesVerified: true,
-                OfficialRosterReference: "   "));
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("OFFICIAL_ROSTER_REFERENCE_REQUIRED", body);
-
-        await using var verifyDb = database.CreateContext();
-        Assert.False(await verifyDb.Users.AnyAsync(u => u.Email == input.Email));
-    }
-
-    [Fact]
-    public async Task Commit_rejects_mark_profiles_verified_with_403_when_dual_role_staff_in_wrong_department()
-    {
-        var scenario = await database.SeedAsync();
-        long otherDeptId;
-        await using (var db = database.CreateContext())
-        {
-            var orgId = await db.Majors.Where(m => m.Id == scenario.SeMajorId).Select(m => m.Department.OrganizationId).SingleAsync();
-            var otherDept = new AIPMS.Infrastructure.Persistence.Generated.Models.Department
-            {
-                OrganizationId = orgId,
-                Code = "MKT_" + Guid.NewGuid().ToString("N")[..5],
-                Name = "Other Department",
-                IsActive = true
-            };
-            db.Departments.Add(otherDept);
-            await db.SaveChangesAsync();
-            otherDeptId = otherDept.Id;
-        }
-
-        var wrongDeptDualActor = await SeedDualRoleAdminStaff(otherDeptId);
-        using var app = new TeamTestFactory(database, scenario);
-        using var client = app.CreateAuthenticatedClient(wrongDeptDualActor, roles: ["ADMIN", "DEPARTMENT_STAFF"]);
-
-        var input = Row();
-        var preview = await Preview(client, scenario.SeMajorId, input);
-        Assert.True(preview.CanCommit);
-
-        var response = await client.PostAsJsonAsync(Root + "commit",
-            new StudentAccountImportCommit(
-                scenario.SeMajorId,
-                preview.Rows.Select(x => x.Account).ToArray(),
-                RequireGoogleSso: true,
-                MarkProfilesVerified: true,
-                OfficialRosterReference: "QD-2026-WRONG-DEPT"));
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("ADMIN_NOT_ACADEMIC_AUTHORITY", body);
-
-        await using var verifyDb = database.CreateContext();
-        Assert.False(await verifyDb.Users.AnyAsync(u => u.Email == input.Email));
     }
 }
