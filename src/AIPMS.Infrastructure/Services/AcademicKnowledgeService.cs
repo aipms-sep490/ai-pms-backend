@@ -255,6 +255,10 @@ internal sealed partial class AcademicKnowledgeService(
             status = "FALLBACK";
             answerType = "FALLBACK";
         }
+        var taskTaxCtx = expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP"
+            ? await LoadProjectTaskTaxonomyContextAsync(request.ProjectId, ct)
+            : (AvailableLabels: (IReadOnlyList<string>)Array.Empty<string>(), ProjectMajors: (IReadOnlyList<(string Code, string Name)>)Array.Empty<(string, string)>(), IsInterdisciplinary: false);
+
         if (request.ToolMode == "PROGRESS")
         {
             answer = ProgressSummary(context!);
@@ -271,7 +275,7 @@ internal sealed partial class AcademicKnowledgeService(
             // A local provider or an empty project weekly-report request is
             // deliberately deterministic. Return the same editable draft
             // contract as the remote provider, grounded in authorized facts.
-            draft = BuildLocalDraft(expectedDraftKind, query, context);
+            draft = BuildLocalDraft(expectedDraftKind, query, context, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary);
             answer = draft.Description;
             answerType = projectWeeklyDraft || expectedDraftKind == "PROJECT_SETUP" && context is not null ? "GROUNDED" : "GENERAL";
             status = "COMPLETED";
@@ -314,8 +318,8 @@ internal sealed partial class AcademicKnowledgeService(
                 "toolMode MEETING_MINUTES: draft agenda, discussion, decisions and follow-up actions. " +
                 "toolMode WORK_PLAN: draft objectives, tasks, deliverables and proposed timeline. " +
                 "toolMode PROJECT_SETUP: design a tailored setup plan matching the project's actual title, domain, majors, members and existing milestones in projectOverview (reuse existingMilestoneId when fitting and avoid duplicating existing tasks/deliverables). " +
-                "Return draft:{kind:\"PROJECT_SETUP\",title:\"...\",description:\"...\",setupPlan:{summary:\"...\",milestones:[{tempKey:\"M1\",existingMilestoneId:null,title:\"...\",description:\"...\",startDate:\"yyyy-MM-dd\",dueDate:\"yyyy-MM-dd\"}],deliverables:[{tempKey:\"D1\",title:\"...\",description:\"...\",deliverableType:\"REPORT|DOCUMENT|SOURCE_CODE|DESIGN|SLIDE|OTHER\",milestoneRef:\"M1\",evidenceScope:\"COMMON|MAJOR_SPECIFIC\",targetMajorName:null,dueAt:null,acceptanceCriteria:[\"...\"]}],tasks:[{tempKey:\"T1\",title:\"...\",description:\"...\",priority:\"LOW|MEDIUM|HIGH|CRITICAL\",milestoneRef:\"M1\",dueAt:null,assigneeNames:[],primaryMajorName:null,acceptanceCriteria:[\"...\"],dependsOnRefs:[]}],warnings:[]}}. " +
-                "Every proposed deliverable and task should include 2-4 concrete, verifiable acceptanceCriteria tailored to the project. Only copy exact member/major names from projectOverview; leave ambiguous assignees empty. Use ISO8601 +07:00 for dueAt when dates are requested. Ensure dependsOnRefs is acyclic. Never claim data is already saved; the user will review and click Apply. " +
+                "Return draft:{kind:\"PROJECT_SETUP\",title:\"...\",description:\"...\",setupPlan:{summary:\"...\",milestones:[{tempKey:\"M1\",existingMilestoneId:null,title:\"...\",description:\"...\",startDate:\"yyyy-MM-dd\",dueDate:\"yyyy-MM-dd\"}],deliverables:[{tempKey:\"D1\",title:\"...\",description:\"...\",deliverableType:\"REPORT|DOCUMENT|SOURCE_CODE|DESIGN|SLIDE|OTHER\",milestoneRef:\"M1\",evidenceScope:\"COMMON|MAJOR_SPECIFIC\",targetMajorName:null,dueAt:null,acceptanceCriteria:[\"...\"]}],tasks:[{tempKey:\"T1\",title:\"...\",description:\"...\",priority:\"LOW|MEDIUM|HIGH|CRITICAL\",milestoneRef:\"M1\",startAt:null,dueAt:null,storyPoints:3,assigneeNames:[],primaryMajorName:null,supportingMajorNames:[],taskCategory:\"...\",disciplineSubStatus:null,handoffFlag:\"NONE|WAITING_FOR_IT|WAITING_FOR_MKT\",labels:[\"...\"],acceptanceCriteria:[\"...\"],dependsOnRefs:[]}],warnings:[]}}. " +
+                "Every proposed deliverable and task should include 2-4 concrete, verifiable acceptanceCriteria tailored to the project, PLUS complete 5-axis taxonomy (taskCategory from availableTaskTaxonomy matching primaryMajorName discipline, disciplineSubStatus or null, handoffFlag, 1-3 labels from availableTaskTaxonomy.availableLabels, storyPoints in 1|2|3|5|8|13, supportingMajorNames for interdisciplinary collaboration). Only copy exact member/major names from projectOverview; leave ambiguous assignees empty. Use ISO8601 +07:00 for startAt/dueAt when dates are requested. Ensure dependsOnRefs is acyclic. Never claim data is already saved; the user will review and click Apply. " +
                 "toolMode RUBRIC_SETUP: design an editable draft grading rubric tailored to the user's request (V4.0 QD-07: single-major rubrics are published by 1 department staff, interdisciplinary rubrics require dual-department approval; mark integration criteria with isIntegration=true and targetScope=\"PROJECT|MAJOR|STUDENT\"). Return draft:{kind:\"RUBRIC_SETUP\",title:\"...\",description:\"...\",rubricSetup:{code:\"RUBRIC_...\",name:\"...\",description:\"...\",projectMode:\"SINGLE_MAJOR|INTERDISCIPLINARY\",evaluationStage:\"ON_GOING|COLD|DEFENSE\",evaluationScope:\"COMMON|MAJOR_SPECIFIC|INDIVIDUAL\",majorName:null,criteria:[{tempKey:\"C1\",parentTempKey:null,criterionCode:\"C1\",name:\"...\",description:\"...\",weightPercent:30,maxScore:10,isRequired:true,isIntegration:false,targetScope:\"PROJECT\",learningOutcome:\"...\",evidenceGuidance:\"...\",levels:[{levelOrder:1,label:\"Xuất sắc\",descriptor:\"...\",scoreFrom:8.5,scoreTo:10}]}],warnings:[]}}. " +
                 "Root criteria weightPercent MUST sum to exactly 100. If a criterion has children, its children's weightPercent MUST sum to 100. Include 4 clear scoring levels per leaf criterion. Mark draft as needing human approval/publishing. " +
                 "toolMode REVIEW_GATE_SETUP: design an editable draft Review Gate template strictly fixed at 3 gates (G1, G2, G3; default POL-03 weights 20/35/45 = 100%) from attached syllabus/schedule or prompt, aligned with academicSetupContext.targetPeriod, publishedBlueprints (QD-01) and availableMajors. " +
@@ -334,11 +338,11 @@ internal sealed partial class AcademicKnowledgeService(
                 "For these document tools mark all unprovided dates, people and decisions [Cần bổ sung]; separate proposals from supplied facts. " +
                 "Write an editable document in answer with clear headings and bullets. The application provides download buttons; never invent download URLs. " +
                 "When expectedDraftKind is present, add draft:{kind,title,description}, kind must equal expectedDraftKind. Never execute actions or invent IDs. Otherwise omit draft. " +
-                "For TASK add draft.task:{dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName}. Copy exact ASCII names from user input or project evidence (never use fullwidth CJK brackets like 【】). Leave ambiguous fields null/empty. " +
-                "Only set a person, priority, milestone, major or deadline if explicitly requested or clearly grounded in evidence; do not silently assign your proposals. dueAt requires ISO8601 with timezone; resolve relative dates with currentTime. " +
+                "For TASK add draft.task:{startAt,dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName,supportingMajorNames,storyPoints,taskCategory,disciplineSubStatus,handoffFlag,labels,acceptanceCriteria}. Copy exact ASCII names from user input or project evidence (never use fullwidth CJK brackets like 【】). Fill taskCategory, handoffFlag, labels (from availableTaskTaxonomy.availableLabels), storyPoints (1|2|3|5|8|13), and 2-4 acceptanceCriteria tailored to the task; set disciplineSubStatus when applicable or null for default. Leave ambiguous people/dates null/empty. " +
+                "Only set a person, priority, milestone, major or deadline if explicitly requested or clearly grounded in evidence; do not silently assign your proposals. startAt/dueAt require ISO8601 with timezone; resolve relative dates with currentTime. " +
                 "For WEEKLY_REPORT description is the summary; add draft.report:{periodStart,periodEnd,completedWork,inProgressWork,blockers,risks,nextActions,plannedWork}. Period dates use yyyy-MM-dd only when user specifies the week/dates. " +
                 "For MEETING_MINUTES description is the full editable minutes. Never infer attendance, unprovided decisions, approvals or completed work. Mark missing facts [Cần bổ sung]. The user selects the actual meeting on the form. " +
-                "For WORK_PLAN add draft.tasks containing up to 8 objects {kind:TASK,title,description,task:{dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName}}. Do not assign invented people or dates to proposed tasks. User reviews and saves each task separately. " +
+                "For WORK_PLAN add draft.tasks containing up to 8 objects {kind:TASK,title,description,task:{startAt,dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName,supportingMajorNames,storyPoints,taskCategory,disciplineSubStatus,handoffFlag,labels,acceptanceCriteria}}. Do not assign invented people or dates to proposed tasks. User reviews and saves each task separately. " +
                 "For MEETING also add draft.meeting:{startAt,endAt,meetingDeliveryMode,videoChannel,location,onlineUrl,inviteAll}. " +
                 "Use only details supplied by the user; leave unknown fields null and inviteAll false unless the user explicitly asks to invite everyone. " +
                 "Resolve relative dates (e.g. tomorrow) using currentTime in Vietnam; dates must be ISO8601 with explicit +07:00 offset. Do not invent an end time. " +
@@ -372,10 +376,14 @@ internal sealed partial class AcademicKnowledgeService(
                 var attemptTimeoutSeconds = Math.Clamp(configuration.GetValue<int?>("AiAssistant:TimeoutSeconds") ?? 40, 1, 90);
                 var localTime = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7));
                 var academicSetupContext = await BuildAcademicSetupContextAsync(actor.DepartmentId, request.ProjectPeriodId, request.ToolMode, ct);
+                var availableTaskTaxonomy = expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP"
+                    ? AssistantTaskTaxonomyHelper.BuildPromptTaxonomyCatalog(taskTaxCtx.AvailableLabels, taskTaxCtx.IsInterdisciplinary)
+                    : null;
                 var prompt = JsonSerializer.Serialize(new
                 {
                     query, sources, projectSources,
                     projectOverview = projectSummaryData,
+                    availableTaskTaxonomy,
                     academicSetupContext,
                     projectContext = request.ToolMode == "WEEKLY_REPORT" ? context?.FormattedEvidenceText : null,
                     fileSources, conversationHistory = memory,
@@ -402,6 +410,17 @@ internal sealed partial class AcademicKnowledgeService(
                             activeSystem += " MANDATORY MEETING DRAFT SCHEMA: You MUST include `draft` with a non-null nested `meeting` object: " +
                                 "{\"draft\":{\"kind\":\"MEETING\",\"title\":\"...\",\"description\":\"...\",\"meeting\":{\"startAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"endAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"meetingDeliveryMode\":\"ONSITE|REMOTE|HYBRID or null\",\"videoChannel\":\"NONE|IN_APP_VIDEO|EXTERNAL_LINK or null\",\"location\":\"... or null\",\"onlineUrl\":\"https://... or null\",\"inviteAll\":true|false}}}. " +
                                 "Resolve relative Vietnam dates/times using `currentTime` (+07:00). Never omit `draft.meeting` and never flatten its fields onto `draft`.";
+                        }
+                        if (expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP")
+                        {
+                            activeSystem += " MANDATORY 5-AXIS TASK TAXONOMY & METADATA: For EVERY generated task (in `draft.task`, `draft.tasks[*].task`, or `draft.setupPlan.tasks[*]`), ALWAYS fill: " +
+                                "`taskCategory` (exact string from `availableTaskTaxonomy.itCategories` for IT majors, `mktCategories` for MKT majors, or `integrationCategories` for cross-major tasks — NEVER pair IT category with MKT major or vice versa), " +
+                                "`disciplineSubStatus` (exact value from `itSubStatuses`/`mktSubStatuses` if clearly applicable, otherwise null for default), " +
+                                "`handoffFlag` (`NONE`, `WAITING_FOR_IT`, or `WAITING_FOR_MKT`), " +
+                                "`labels` (array of 1-3 lowercase slugs strictly from `availableTaskTaxonomy.availableLabels`), " +
+                                "`storyPoints` (Fibonacci integer: 1, 2, 3, 5, 8, or 13), " +
+                                "`supportingMajorNames` (exact counterpart major name(s) from `projectOverview` when collaborating across majors, else []), " +
+                                "`acceptanceCriteria` (2-4 concise, verifiable Vietnamese criteria).";
                         }
                         var partial = new StringBuilder();
                         var raw = attempt == 0 && emit != null && provider is IAiStreamingProvider streaming
@@ -521,6 +540,20 @@ internal sealed partial class AcademicKnowledgeService(
                             draft = AssistantActionDraftParser.Parse(action, expectedDraftKind);
                             if (expectedDraftKind == "MEETING" && draft is not null)
                                 draft = draft with { Meeting = AssistantMeetingDraftParser.ParseForAssistant(action, query, localTime) };
+                            else if (expectedDraftKind == "TASK" && draft is not null)
+                                draft = AssistantTaskTaxonomyHelper.EnrichTaskDraftForAssistant(draft, action, query, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary);
+                            else if (expectedDraftKind == "WORK_PLAN" && draft?.Tasks is { Count: > 0 })
+                                draft = draft with
+                                {
+                                    Tasks = draft.Tasks
+                                        .Select(child => AssistantTaskTaxonomyHelper.EnrichTaskDraftForAssistant(child, null, null, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary))
+                                        .ToArray()
+                                };
+                            else if (expectedDraftKind == "PROJECT_SETUP" && draft?.SetupPlan is not null)
+                                draft = draft with
+                                {
+                                    SetupPlan = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(draft.SetupPlan, query, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary)
+                                };
                         }
                         if (expectedDraftKind != null && draft is null)
                             throw new JsonException("The provider did not return the requested editable draft.");
@@ -579,7 +612,7 @@ internal sealed partial class AcademicKnowledgeService(
                     // A provider outage should still leave the user with a safe,
                     // editable structure. It must not turn into a raw policy
                     // excerpt or claim that an action was saved.
-                    draft = BuildLocalDraft(expectedDraftKind, query, context);
+                    draft = BuildLocalDraft(expectedDraftKind, query, context, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary);
                     answer = draft.Description;
                     answerType = "GENERAL";
                     status = "COMPLETED";
@@ -1049,8 +1082,50 @@ internal sealed partial class AcademicKnowledgeService(
         "Trích đoạn nguồn để đối chiếu:\n" + string.Join("\n\n", citations.Select((c, i) => $"[DOC-{i + 1}] {c.Title} ({c.Version}): {c.Excerpt}")) +
         (projectEvidence.Count == 0 ? "" : "\nDữ liệu project:\n" + string.Join("\n", projectEvidence.Take(5).Select((e, i) => $"[PROJECT-{i + 1}] {e.Title}: {e.Excerpt}")));
 
-    private AssistantDraftDto BuildLocalDraft(string kind, string query, ProjectBoundedContext? context = null)
+    private async Task<(IReadOnlyList<string> AvailableLabels, IReadOnlyList<(string Code, string Name)> ProjectMajors, bool IsInterdisciplinary)> LoadProjectTaskTaxonomyContextAsync(
+        long? projectId,
+        CancellationToken ct)
     {
+        if (!projectId.HasValue)
+            return (Projects.ProjectLabelService.GetDefaultLabelSlugs(isItMkt: false), Array.Empty<(string, string)>(), false);
+
+        var trackCode = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId.Value)
+            .Select(p => p.TrackCode)
+            .SingleOrDefaultAsync(ct);
+
+        var majors = await db.ProjectMajors.AsNoTracking()
+            .Where(pm => pm.ProjectId == projectId.Value)
+            .Select(pm => new { pm.Major.Code, pm.Major.Name })
+            .ToArrayAsync(ct);
+
+        var projectMajors = majors.Select(m => (m.Code, m.Name)).ToArray();
+        var isInterdisciplinary = string.Equals(trackCode, Domain.Teams.AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase)
+            || projectMajors.Length > 1;
+
+        var customOrSeeded = await db.ProjectLabels.AsNoTracking()
+            .Where(l => l.ProjectId == projectId.Value)
+            .OrderBy(l => l.Slug)
+            .Select(l => l.Slug)
+            .ToArrayAsync(ct);
+
+        var labels = customOrSeeded.Length > 0
+            ? (IReadOnlyList<string>)customOrSeeded
+            : Projects.ProjectLabelService.GetDefaultLabelSlugs(isInterdisciplinary);
+
+        return (labels, projectMajors, isInterdisciplinary);
+    }
+
+    private AssistantDraftDto BuildLocalDraft(
+        string kind,
+        string query,
+        ProjectBoundedContext? context = null,
+        IReadOnlyList<string>? availableLabels = null,
+        IReadOnlyList<(string Code, string Name)>? projectMajors = null,
+        bool isInterdisciplinary = false)
+    {
+        var labels = availableLabels ?? Projects.ProjectLabelService.GetDefaultLabelSlugs(isInterdisciplinary);
+        var majors = projectMajors ?? Array.Empty<(string Code, string Name)>();
         const string missing = "[Cần bổ sung]";
         var title = kind switch
         {
@@ -1077,7 +1152,8 @@ internal sealed partial class AcademicKnowledgeService(
         AssistantMilestoneTemplateSetupPlanDto? milestoneTemplateSetup = null;
         if (kind == "PROJECT_SETUP")
         {
-            setupPlan = BuildLocalProjectSetup(query, context);
+            setupPlan = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(
+                BuildLocalProjectSetup(query, context), query, labels, majors, isInterdisciplinary);
         }
         else if (kind == "RUBRIC_SETUP")
         {
@@ -1114,12 +1190,15 @@ internal sealed partial class AcademicKnowledgeService(
         };
         if (!string.IsNullOrWhiteSpace(notes)) description += $"\n\nGhi chú bạn cung cấp:\n{notes}";
         var tasks = kind == "WORK_PLAN" ? Array.Empty<AssistantDraftDto>() : null;
-        return new AssistantDraftDto(kind, title, description,
+        var built = new AssistantDraftDto(kind, title, description,
             Meeting: kind == "MEETING" ? AssistantMeetingDraftParser.EnrichFromQuery(null, query, clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7))) : null,
             Task: kind == "TASK" ? new AssistantTaskDraftDto(null, null, null, Array.Empty<string>(), null) : null,
             Report: report, Tasks: tasks, SetupPlan: setupPlan, RubricSetup: rubricSetup,
             ReviewGateSetup: reviewGateSetup, TopicBatchSetup: topicBatchSetup, ColdTemplateSetup: coldTemplateSetup,
             MilestoneTemplateSetup: milestoneTemplateSetup);
+        if (kind == "TASK")
+            built = AssistantTaskTaxonomyHelper.EnrichTaskDraftForAssistant(built, null, query, labels, majors, isInterdisciplinary);
+        return built;
     }
 
     private static AssistantProjectSetupPlanDto BuildLocalProjectSetup(string query, ProjectBoundedContext? context)
@@ -1145,9 +1224,11 @@ internal sealed partial class AcademicKnowledgeService(
         var tasks = new[]
         {
             new AssistantSetupTaskDto("T1", "Phân tích yêu cầu & chốt phạm vi đồ án", $"Thực hiện theo mục tiêu: {query.Trim()}", "HIGH", msRef, null, [], null,
-                ["Liệt kê đầy đủ tác nhân và ca sử dụng chính", "Chốt phạm vi tính năng giai đoạn hiện tại với nhóm"], []),
+                ["Liệt kê đầy đủ tác nhân và ca sử dụng chính", "Chốt phạm vi tính năng giai đoạn hiện tại với nhóm"], [],
+                TaskCategory: "Requirement/SRS", DisciplineSubStatus: null, HandoffFlag: "NONE", Labels: ["documentation"], StoryPoints: 5),
             new AssistantSetupTaskDto("T2", "Thiết kế kiến trúc, cơ sở dữ liệu & hợp đồng API", "Thiết kế kỹ thuật bám sát yêu cầu đã chốt ở T1.", "HIGH", msRef, null, [], null,
-                ["Hoàn thiện sơ đồ ERD và ràng buộc dữ liệu", "Xác định rõ hợp đồng API và phân quyền theo vai trò"], ["T1"])
+                ["Hoàn thiện sơ đồ ERD và ràng buộc dữ liệu", "Xác định rõ hợp đồng API và phân quyền theo vai trò"], ["T1"],
+                TaskCategory: "Architecture/DB", DisciplineSubStatus: null, HandoffFlag: "NONE", Labels: ["documentation", "enhancement"], StoryPoints: 5)
         };
         return new($"Khung thiết lập gợi ý cục bộ cho \"{projectTitle}\". Kiểm tra, chọn lọc và chỉnh sửa trước khi bấm Áp dụng tự động.",
             milestones, deliverables, tasks,

@@ -101,7 +101,15 @@ internal sealed partial class ProjectAiSetupService(
 
             var projectMajors = await db.ProjectMajors.AsNoTracking()
                 .Where(pm => pm.ProjectId == projectId)
-                .Select(pm => new { pm.MajorId, pm.Major.Name })
+                .Select(pm => new { pm.MajorId, pm.Major.Code, pm.Major.Name })
+                .ToListAsync(ct);
+
+            var projectMajorInfos = projectMajors.Select(m => (m.Code, m.Name)).ToArray();
+
+            var projectSprints = await db.Set<Sprint>().AsNoTracking()
+                .Where(s => s.ProjectId == projectId && s.Status != "COMPLETED")
+                .OrderByDescending(s => s.Status == "ACTIVE").ThenBy(s => s.StartAt).ThenBy(s => s.Id)
+                .Select(s => new { s.Id, s.Status, s.StartAt, s.EndAt })
                 .ToListAsync(ct);
 
             // 1. Milestones
@@ -268,6 +276,68 @@ internal sealed partial class ProjectAiSetupService(
                 var priority = task.Priority?.Trim().ToUpperInvariant();
                 if (priority is not ("LOW" or "MEDIUM" or "HIGH" or "CRITICAL")) priority = "MEDIUM";
 
+                DateTime? startAtUtc = task.StartAt?.UtcDateTime;
+                DateTime? dueAtUtc = task.DueAt?.UtcDateTime;
+                if (startAtUtc.HasValue && dueAtUtc.HasValue && startAtUtc.Value > dueAtUtc.Value)
+                {
+                    warnings.Add($"Công việc \"{title}\": ngày bắt đầu sau hạn chót nên đã bỏ qua ngày bắt đầu.");
+                    startAtUtc = null;
+                }
+
+                // Resolve Primary Major first so 5-axis TaskCategory validation matches the target major cleanly
+                long? primaryMajorId = null;
+                string? primaryMajorCode = null;
+                string? primaryMajorLabel = null;
+                if (!string.IsNullOrWhiteSpace(task.PrimaryMajorName))
+                {
+                    var normPrimary = Normalize(task.PrimaryMajorName);
+                    var matchedMajors = projectMajors
+                        .Where(m => Normalize(m.Name) == normPrimary || Normalize(m.Code) == normPrimary)
+                        .ToArray();
+                    if (matchedMajors.Length == 1)
+                    {
+                        primaryMajorId = matchedMajors[0].MajorId;
+                        primaryMajorCode = matchedMajors[0].Code;
+                        primaryMajorLabel = matchedMajors[0].Name;
+                    }
+                    else
+                    {
+                        warnings.Add($"Công việc \"{title}\": chưa tự gán ngành chính \"{task.PrimaryMajorName}\" do không khớp duy nhất ngành của đồ án.");
+                    }
+                }
+
+                // Validate 5-axis taxonomy (TaskCategory, DisciplineSubStatus, HandoffFlag, Labels) + StoryPoints
+                var normalizedCategory = AssistantTaskTaxonomyHelper.NormalizeCategory(task.TaskCategory);
+                if (!string.IsNullOrWhiteSpace(task.TaskCategory) && normalizedCategory is null)
+                {
+                    warnings.Add($"Công việc \"{title}\": nhóm hạng mục \"{task.TaskCategory}\" không thuộc danh mục hợp lệ, đã bỏ qua.");
+                }
+                else if (normalizedCategory is not null
+                    && !AssistantTaskTaxonomyHelper.IsCategoryCompatibleWithMajor(normalizedCategory, primaryMajorCode, primaryMajorLabel, projectMajorInfos))
+                {
+                    warnings.Add($"Công việc \"{title}\": nhóm hạng mục \"{normalizedCategory}\" không khớp chuyên ngành chính, đã bỏ qua.");
+                    normalizedCategory = null;
+                }
+
+                var normalizedSubStatus = AssistantTaskTaxonomyHelper.NormalizeSubStatus(task.DisciplineSubStatus);
+                var normalizedHandoffFlag = AssistantTaskTaxonomyHelper.NormalizeHandoffFlag(task.HandoffFlag) ?? "NONE";
+                var normalizedLabels = AssistantTaskTaxonomyHelper.NormalizeLabels(task.Labels);
+                var normalizedStoryPoints = AssistantTaskTaxonomyHelper.NormalizeStoryPoints(task.StoryPoints);
+
+                // Auto-match sprint if task DueAt or StartAt falls inside a non-completed sprint window
+                long? matchedSprintId = null;
+                string? matchedSprintStatus = null;
+                var anchorDate = dueAtUtc ?? startAtUtc;
+                if (anchorDate.HasValue && projectSprints.Count > 0)
+                {
+                    var matchedSprint = projectSprints.FirstOrDefault(s => s.StartAt <= anchorDate.Value && s.EndAt >= anchorDate.Value);
+                    if (matchedSprint is not null)
+                    {
+                        matchedSprintId = matchedSprint.Id;
+                        matchedSprintStatus = matchedSprint.Status;
+                    }
+                }
+
                 var row = new M.Task
                 {
                     MilestoneId = msId,
@@ -275,7 +345,14 @@ internal sealed partial class ProjectAiSetupService(
                     Description = string.IsNullOrWhiteSpace(task.Description) ? null : task.Description.Trim(),
                     Status = "TODO",
                     Priority = priority,
-                    DueAt = task.DueAt?.UtcDateTime,
+                    StartAt = startAtUtc,
+                    DueAt = dueAtUtc,
+                    StoryPoints = normalizedStoryPoints,
+                    SprintId = matchedSprintId,
+                    TaskCategory = normalizedCategory,
+                    DisciplineSubStatus = normalizedSubStatus,
+                    HandoffFlag = normalizedHandoffFlag,
+                    HandoffFlaggedAt = normalizedHandoffFlag == "NONE" ? null : now,
                     CreatedBy = actorId,
                     CreatedAt = now,
                     UpdatedAt = now,
@@ -288,6 +365,20 @@ internal sealed partial class ProjectAiSetupService(
                 if (!string.IsNullOrEmpty(key)) taskMap[key] = row.Id;
                 createdItems.Add(new(key, row.Id, row.Title, "TASK"));
                 tasksCreated++;
+
+                if (matchedSprintId.HasValue && matchedSprintStatus == "ACTIVE")
+                {
+                    SprintHistory.Record(db, row, matchedSprintId.Value, "SCOPE", true, actorId, now);
+                }
+
+                // Labels (dbo.task_board_labels)
+                if (normalizedLabels is { Count: > 0 })
+                {
+                    foreach (var slug in normalizedLabels)
+                    {
+                        row.BoardLabels.Add(new TaskBoardLabel { TaskId = row.Id, Label = slug });
+                    }
+                }
 
                 // Assignees (unique exact name match among active team members)
                 var assignedIds = new HashSet<long>();
@@ -310,17 +401,32 @@ internal sealed partial class ProjectAiSetupService(
                     }
                 }
 
-                // Task Discipline
-                if (!string.IsNullOrWhiteSpace(task.PrimaryMajorName))
+                // Task Disciplines (PRIMARY + SUPPORTING)
+                var addedMajorIds = new HashSet<long>();
+                if (primaryMajorId.HasValue && addedMajorIds.Add(primaryMajorId.Value))
                 {
-                    var matchedMajors = projectMajors.Where(m => Normalize(m.Name) == Normalize(task.PrimaryMajorName)).ToArray();
-                    if (matchedMajors.Length == 1)
+                    db.TaskDisciplines.Add(new M.TaskDiscipline
+                    {
+                        TaskId = row.Id,
+                        MajorId = primaryMajorId.Value,
+                        Role = "PRIMARY",
+                        CreatedBy = actorId,
+                        CreatedAt = now
+                    });
+                }
+                foreach (var suppName in (task.SupportingMajorNames ?? []).Where(n => !string.IsNullOrWhiteSpace(n)))
+                {
+                    var normSupp = Normalize(suppName);
+                    var matchedSupp = projectMajors
+                        .Where(m => Normalize(m.Name) == normSupp || Normalize(m.Code) == normSupp)
+                        .ToArray();
+                    if (matchedSupp.Length == 1 && addedMajorIds.Add(matchedSupp[0].MajorId))
                     {
                         db.TaskDisciplines.Add(new M.TaskDiscipline
                         {
                             TaskId = row.Id,
-                            MajorId = matchedMajors[0].MajorId,
-                            Role = "PRIMARY",
+                            MajorId = matchedSupp[0].MajorId,
+                            Role = "SUPPORTING",
                             CreatedBy = actorId,
                             CreatedAt = now
                         });

@@ -195,6 +195,99 @@ public sealed class AiChatbotContextAndSetupTests
     }
 
     [Fact]
+    public async Task ProjectAiSetupService_PersistsFiveAxisTaxonomy_Labels_StoryPoints_SupportingMajors_AndSkipsMismatchedCategoryWithWarning()
+    {
+        await using var db = SeedDb();
+        var now = new FixedClock().GetUtcNow().UtcDateTime;
+        db.Majors.Add(new M.Major { Id = 2, DepartmentId = 2, Code = "MKT", Name = "Marketing", IsActive = true, CreatedAt = now, UpdatedAt = now });
+        db.ProjectMajors.Add(new M.ProjectMajor { Id = 2, ProjectId = 1, MajorId = 2, CreatedAt = now });
+        db.Milestones.Add(new M.Milestone
+        {
+            Id = 20, ProjectId = 1, Title = "Mốc 1: Khảo sát & Thiết kế", Status = "IN_PROGRESS",
+            StartDate = new DateOnly(2026, 11, 20), DueDate = new DateOnly(2026, 12, 15),
+            SortOrder = 1, CreatedBy = 1, CreatedAt = now, UpdatedAt = now, ConcurrencyToken = Guid.NewGuid()
+        });
+        db.Set<AIPMS.Infrastructure.Persistence.Models.Sprint>().Add(new AIPMS.Infrastructure.Persistence.Models.Sprint
+        {
+            Id = 5, ProjectId = 1, Name = "Sprint 1", Status = "ACTIVE",
+            StartAt = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc),
+            EndAt = new DateTime(2026, 12, 10, 23, 59, 0, DateTimeKind.Utc),
+            CreatedBy = 1, CreatedAt = now, UpdatedAt = now
+        });
+        await db.SaveChangesAsync(Ct);
+
+        var service = new ProjectAiSetupService(db, new FakeUser(1, ["STUDENT"]), new PassGuard(), new NoopSender(), new FakeAudit(), new FixedClock());
+        var req = new ApplyProjectSetupRequest(
+            Guid.NewGuid(),
+            101,
+            [new("M1", 20, "Mốc 1: Khảo sát & Thiết kế", null, "2026-11-20", "2026-12-15")],
+            [],
+            [
+                new(
+                    "T1",
+                    "Nghiên cứu thị trường & phối hợp tracking",
+                    "Thu thập insight và thống nhất tài liệu",
+                    "HIGH",
+                    "M1",
+                    new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero),
+                    ["Nguyễn Khải"],
+                    "Marketing",
+                    ["Có báo cáo khảo sát"],
+                    [],
+                    TaskCategory: "Market Research",
+                    DisciplineSubStatus: "DRAFTING",
+                    HandoffFlag: "WAITING_FOR_MKT",
+                    Labels: ["documentation", "integration"],
+                    StoryPoints: 5,
+                    SupportingMajorNames: ["Software Engineering"],
+                    StartAt: new DateTimeOffset(2026, 11, 24, 1, 0, 0, TimeSpan.Zero)),
+                new(
+                    "T2",
+                    "Task có category sai ngành vẫn tạo thành công kèm cảnh báo",
+                    "Kiểm tra fallback an toàn",
+                    "MEDIUM",
+                    "M1",
+                    null,
+                    [],
+                    "Software Engineering",
+                    [],
+                    [],
+                    TaskCategory: "Market Research",
+                    HandoffFlag: "NONE",
+                    Labels: ["enhancement"],
+                    StoryPoints: 3)
+            ]);
+
+        var result = await service.ApplyProjectSetupAsync(1, req, Ct);
+
+        Assert.Equal(2, result.TasksCreated);
+        Assert.Contains(result.Warnings, w => w.Contains("không khớp chuyên ngành chính"));
+
+        var t1Id = result.Items.Single(i => i.Kind == "TASK" && i.TempKey == "T1").Id;
+        var t1 = await db.Tasks.Include(t => t.BoardLabels).SingleAsync(t => t.Id == t1Id, Ct);
+        Assert.Equal("Market Research", t1.TaskCategory);
+        Assert.Equal("DRAFTING", t1.DisciplineSubStatus);
+        Assert.Equal("WAITING_FOR_MKT", t1.HandoffFlag);
+        Assert.NotNull(t1.HandoffFlaggedAt);
+        Assert.Equal(5, t1.StoryPoints);
+        Assert.Equal(5L, t1.SprintId);
+        Assert.NotNull(t1.StartAt);
+        Assert.Equal(["documentation", "integration"], t1.BoardLabels.Select(b => b.Label).OrderBy(x => x).ToArray());
+
+        var t1Disciplines = await db.TaskDisciplines.Where(d => d.TaskId == t1Id).ToListAsync(Ct);
+        Assert.Contains(t1Disciplines, d => d.MajorId == 2 && d.Role == "PRIMARY");
+        Assert.Contains(t1Disciplines, d => d.MajorId == 1 && d.Role == "SUPPORTING");
+
+        var t2Id = result.Items.Single(i => i.Kind == "TASK" && i.TempKey == "T2").Id;
+        var t2 = await db.Tasks.Include(t => t.BoardLabels).SingleAsync(t => t.Id == t2Id, Ct);
+        Assert.Null(t2.TaskCategory);
+        Assert.Equal("NONE", t2.HandoffFlag);
+        Assert.Null(t2.HandoffFlaggedAt);
+        Assert.Equal(3, t2.StoryPoints);
+        Assert.Equal(["enhancement"], t2.BoardLabels.Select(b => b.Label).ToArray());
+    }
+
+    [Fact]
     public async Task ProjectAiSetupService_RejectsCyclicTaskDependencies()
     {
         await using var db = SeedDb();

@@ -30,8 +30,20 @@ public sealed record AssistantTurnDto(long Id, string Query, DateTime SentAt, Ac
 public sealed record AssistantConversationDetailDto(AssistantConversationDto Conversation, IReadOnlyList<AssistantTurnDto> Turns, bool HasMore);
 public sealed record AssistantMeetingDraftDto(DateTimeOffset? StartAt, DateTimeOffset? EndAt,
     string? MeetingDeliveryMode, string? VideoChannel, string? Location, string? OnlineUrl, bool InviteAll);
-public sealed record AssistantTaskDraftDto(DateTimeOffset? DueAt, string? Priority, string? MilestoneTitle,
-    IReadOnlyList<string> AssigneeNames, string? PrimaryMajorName);
+public sealed record AssistantTaskDraftDto(
+    DateTimeOffset? DueAt,
+    string? Priority,
+    string? MilestoneTitle,
+    IReadOnlyList<string> AssigneeNames,
+    string? PrimaryMajorName,
+    string? TaskCategory = null,
+    string? DisciplineSubStatus = null,
+    string? HandoffFlag = null,
+    IReadOnlyList<string>? Labels = null,
+    int? StoryPoints = null,
+    IReadOnlyList<string>? SupportingMajorNames = null,
+    DateTimeOffset? StartAt = null,
+    IReadOnlyList<string>? AcceptanceCriteria = null);
 public sealed record AssistantReportDraftDto(string? PeriodStart, string? PeriodEnd, string? CompletedWork,
     string? InProgressWork, string? Blockers, string? Risks, string? NextActions, string? PlannedWork);
 
@@ -93,7 +105,14 @@ public sealed record AssistantSetupTaskDto(
     IReadOnlyList<string> AssigneeNames,
     string? PrimaryMajorName,
     IReadOnlyList<string> AcceptanceCriteria,
-    IReadOnlyList<string> DependsOnRefs);
+    IReadOnlyList<string> DependsOnRefs,
+    string? TaskCategory = null,
+    string? DisciplineSubStatus = null,
+    string? HandoffFlag = null,
+    IReadOnlyList<string>? Labels = null,
+    int? StoryPoints = null,
+    IReadOnlyList<string>? SupportingMajorNames = null,
+    DateTimeOffset? StartAt = null);
 
 public sealed record AssistantProjectSetupPlanDto(
     string Summary,

@@ -76,13 +76,35 @@ internal static class AssistantSetupPlanParser
                 var tempKey = Text(item, "tempKey", 40) ?? $"T{idx}";
                 var priority = Text(item, "priority", 16)?.ToUpperInvariant();
                 if (priority is null || !ValidPriorities.Contains(priority)) priority = "MEDIUM";
+                var primaryMajorName = NormalizeBrackets(Text(item, "primaryMajorName", 255));
+                var dueAt = Instant(Text(item, "dueAt", 64), isStart: false);
+                var startAt = Instant(Text(item, "startAt", 64), isStart: true);
+                if (startAt.HasValue && dueAt.HasValue && startAt.Value > dueAt.Value) startAt = null;
+                var taskCategory = AssistantTaskTaxonomyHelper.NormalizeCategory(Text(item, "taskCategory", 80));
+                var disciplineSubStatus = AssistantTaskTaxonomyHelper.NormalizeSubStatus(Text(item, "disciplineSubStatus", 40));
+                var handoffFlag = AssistantTaskTaxonomyHelper.NormalizeHandoffFlag(Text(item, "handoffFlag", 32));
+                var labels = AssistantTaskTaxonomyHelper.NormalizeLabels(StringList(item, "labels", 10, 40));
+                var storyPoints = AssistantTaskTaxonomyHelper.ParseStoryPoints(item, "storyPoints");
+                var supporting = StringList(item, "supportingMajorNames", 6, 255)
+                    .Select(n => NormalizeBrackets(n)!)
+                    .Where(n => !string.IsNullOrWhiteSpace(n)
+                        && (string.IsNullOrWhiteSpace(primaryMajorName) || !string.Equals(n, primaryMajorName, StringComparison.OrdinalIgnoreCase)))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
                 tasks.Add(new(
                     tempKey, title, Text(item, "description", 4000), priority,
-                    Text(item, "milestoneRef", 40), Instant(Text(item, "dueAt", 64)),
-                    StringList(item, "assigneeNames", 10, 255),
-                    Text(item, "primaryMajorName", 255),
+                    Text(item, "milestoneRef", 40), dueAt,
+                    StringList(item, "assigneeNames", 10, 255).Select(n => NormalizeBrackets(n)!).ToArray(),
+                    primaryMajorName,
                     StringList(item, "acceptanceCriteria", 10, 500),
-                    StringList(item, "dependsOnRefs", 5, 40)));
+                    StringList(item, "dependsOnRefs", 5, 40),
+                    TaskCategory: taskCategory,
+                    DisciplineSubStatus: disciplineSubStatus,
+                    HandoffFlag: handoffFlag,
+                    Labels: labels,
+                    StoryPoints: storyPoints,
+                    SupportingMajorNames: supporting.Length > 0 ? supporting : null,
+                    StartAt: startAt));
             }
         }
 
@@ -587,10 +609,32 @@ internal static class AssistantSetupPlanParser
         DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
             ? day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
 
-    private static DateTimeOffset? Instant(string? text) => text is not null
-        && Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$")
-        && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-            ? date.ToUniversalTime() : null;
+    private static DateTimeOffset? Instant(string? text, bool isStart = false)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$")
+            && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+            return date.ToUniversalTime();
+        if (Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$")
+            && DateTimeOffset.TryParse(text + "+07:00", CultureInfo.InvariantCulture, DateTimeStyles.None, out var localDate))
+            return localDate.ToUniversalTime();
+        if (Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}$")
+            && DateTimeOffset.TryParse(text + (isStart ? "T08:00:00+07:00" : "T23:59:00+07:00"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dayBound))
+            return dayBound.ToUniversalTime();
+        return null;
+    }
+
+    private static string? NormalizeBrackets(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return text;
+        var normalized = text
+            .Replace('【', '[').Replace('】', ']')
+            .Replace('［', '[').Replace('］', ']')
+            .Replace('（', '(').Replace('）', ')')
+            .Replace('：', ':');
+        normalized = Regex.Replace(normalized, @"\](\S)", "] $1");
+        return Regex.Replace(normalized, @"\s+", " ").Trim();
+    }
 
     internal static string? NormalizeRubricCriterionTargetScope(string? raw)
     {

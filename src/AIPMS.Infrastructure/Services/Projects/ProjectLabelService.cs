@@ -115,6 +115,13 @@ internal sealed class ProjectLabelService(
         ("pilot-data", "Pilot Data", "#0369A1", "Dữ liệu Pilot / thử nghiệm thị trường", true)
     ];
 
+    internal static IReadOnlyList<string> GetDefaultLabelSlugs(bool isItMkt) =>
+        DefaultLabels
+            .Where(item => !item.ItMktOnly || isItMkt)
+            .Select(item => item.Slug)
+            .OrderBy(slug => slug, StringComparer.Ordinal)
+            .ToArray();
+
     private long ActorId => currentUser.IsAuthenticated && currentUser.UserId.HasValue
         ? currentUser.UserId.Value
         : throw new UnauthorizedException();
