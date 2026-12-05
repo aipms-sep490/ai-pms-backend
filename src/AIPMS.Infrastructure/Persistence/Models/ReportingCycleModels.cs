@@ -23,6 +23,31 @@ public sealed class ProgressReportPeriod
     public User Creator { get; set; } = null!;
 }
 
+public sealed class ReportingCycleTemplate
+{
+    public long Id { get; set; }
+    public long ProjectPeriodId { get; set; }
+    public long DepartmentId { get; set; }
+    public string Cadence { get; set; } = "WEEKLY";
+    public byte? ReportDayOfWeek { get; set; }
+    public string DeadlineTimeVn { get; set; } = "23:59";
+    public string LatePolicy { get; set; } = "FLAG";
+    public int DeadlineOffsetDays { get; set; }
+    public bool AdjustForHolidayOrWeekend { get; set; }
+    public bool AutoApplyOnActivation { get; set; } = true;
+    public bool IsActive { get; set; } = true;
+    public Guid ConcurrencyToken { get; set; }
+    public long CreatedBy { get; set; }
+    public long UpdatedBy { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+
+    public ProjectPeriod ProjectPeriod { get; set; } = null!;
+    public Department Department { get; set; } = null!;
+    public User Creator { get; set; } = null!;
+    public User Updater { get; set; } = null!;
+}
+
 public sealed class ProjectActionItem
 {
     public long Id { get; set; }

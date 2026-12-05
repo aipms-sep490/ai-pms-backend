@@ -14,7 +14,8 @@ internal sealed class ProjectActivationService(
     AipmsDbContext db,
     IAcademicBlueprintService? blueprintService = null,
     IConfiguration? configuration = null,
-    AIPMS.Application.Features.ProjectLabels.Abstractions.IProjectLabelService? projectLabels = null) : IProjectActivationService
+    AIPMS.Application.Features.ProjectLabels.Abstractions.IProjectLabelService? projectLabels = null,
+    IBulkReportingCycleService? reportingCycleService = null) : IProjectActivationService
 {
     public async Task ApplyMilestoneTemplateAsync(long projectId, long actorUserId, DateTime activatedAt, CancellationToken cancellationToken = default)
     {
@@ -76,6 +77,10 @@ internal sealed class ProjectActivationService(
             // (blueprint applied, existing snapshot, BlueprintNotPublished, AutoApply disabled, or MilestoneTemplate fallback).
             if (projectLabels is not null)
                 await projectLabels.EnsureDefaultLabelsSeededAsync(projectId, actorUserId, cancellationToken);
+
+            // Auto-apply department's shared reporting schedule template (if configured with AutoApplyOnActivation=true).
+            if (reportingCycleService is not null)
+                await reportingCycleService.ApplyTemplateToProjectAsync(projectId, actorUserId, activatedAt, cancellationToken);
 
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         }

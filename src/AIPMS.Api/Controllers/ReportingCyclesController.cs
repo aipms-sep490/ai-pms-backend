@@ -36,6 +36,41 @@ public sealed class ReportingCyclesController(
             return Problem(statusCode: StatusCodes.Status500InternalServerError, detail: "Bulk reporting cycle service unavailable.");
         return Ok(await bulkService.GenerateForPeriodAsync(periodId, request ?? new(), cancellationToken));
     }
+
+    [HttpGet("/api/v1/project-periods/{periodId:long}/reporting-cycle-template")]
+    [ProducesResponseType<ReportingCycleTemplateViewDto>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<ReportingCycleTemplateViewDto>> GetPeriodTemplate(
+        long periodId,
+        CancellationToken cancellationToken)
+    {
+        if (bulkService is null)
+            return Problem(statusCode: StatusCodes.Status500InternalServerError, detail: "Bulk reporting cycle service unavailable.");
+        return Ok(await bulkService.GetTemplateForPeriodAsync(periodId, cancellationToken));
+    }
+
+    [HttpPut("/api/v1/project-periods/{periodId:long}/reporting-cycle-template")]
+    [ProducesResponseType<SaveReportingCycleTemplateResultDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<SaveReportingCycleTemplateResultDto>> SavePeriodTemplate(
+        long periodId,
+        [FromBody] SaveReportingCycleTemplateRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (bulkService is null)
+            return Problem(statusCode: StatusCodes.Status500InternalServerError, detail: "Bulk reporting cycle service unavailable.");
+        return Ok(await bulkService.SaveTemplateForPeriodAsync(periodId, request ?? new(), cancellationToken));
+    }
+
+    [HttpGet("/api/v1/projects/{projectId:long}/reporting-cycle-template")]
+    [ProducesResponseType<ReportingCycleTemplateViewDto>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<ReportingCycleTemplateViewDto>> GetProjectTemplate(
+        long projectId,
+        CancellationToken cancellationToken)
+    {
+        if (bulkService is null)
+            return Problem(statusCode: StatusCodes.Status500InternalServerError, detail: "Bulk reporting cycle service unavailable.");
+        return Ok(await bulkService.GetTemplateForProjectAsync(projectId, cancellationToken));
+    }
     [HttpGet]
     [ProducesResponseType<PagedResult<ReportingCycleDto>>(StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<ReportingCycleDto>>> List(

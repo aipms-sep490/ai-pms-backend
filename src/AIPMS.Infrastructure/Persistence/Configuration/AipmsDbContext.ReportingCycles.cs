@@ -8,6 +8,7 @@ namespace AIPMS.Infrastructure.Persistence.Generated;
 public partial class AipmsDbContext
 {
     public virtual DbSet<ProgressReportPeriod> ProgressReportPeriods { get; set; } = null!;
+    public virtual DbSet<ReportingCycleTemplate> ReportingCycleTemplates { get; set; } = null!;
     public virtual DbSet<ProjectActionItem> ProjectActionItems { get; set; } = null!;
 
     private static void ConfigureReportingCycles(ModelBuilder b)
@@ -35,6 +36,39 @@ public partial class AipmsDbContext
             e.HasOne(x => x.Project).WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne(x => x.ProjectPeriod).WithMany().HasForeignKey(x => x.ProjectPeriodId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        b.Entity<ReportingCycleTemplate>(e =>
+        {
+            e.ToTable("reporting_cycle_templates");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.ProjectPeriodId).HasColumnName("project_period_id");
+            e.Property(x => x.DepartmentId).HasColumnName("department_id");
+            e.Property(x => x.Cadence).HasColumnName("cadence").HasMaxLength(20);
+            e.Property(x => x.ReportDayOfWeek).HasColumnName("report_day_of_week");
+            e.Property(x => x.DeadlineTimeVn).HasColumnName("deadline_time_vn").HasMaxLength(5);
+            e.Property(x => x.LatePolicy).HasColumnName("late_policy").HasMaxLength(20);
+            e.Property(x => x.DeadlineOffsetDays).HasColumnName("deadline_offset_days");
+            e.Property(x => x.AdjustForHolidayOrWeekend).HasColumnName("adjust_for_holiday_or_weekend");
+            e.Property(x => x.AutoApplyOnActivation).HasColumnName("auto_apply_on_activation");
+            e.Property(x => x.IsActive).HasColumnName("is_active");
+            e.Property(x => x.ConcurrencyToken).HasColumnName("concurrency_token").IsConcurrencyToken();
+            e.Property(x => x.CreatedBy).HasColumnName("created_by");
+            e.Property(x => x.UpdatedBy).HasColumnName("updated_by");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at").HasPrecision(0);
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasPrecision(0);
+
+            e.HasIndex(x => new { x.ProjectPeriodId, x.DepartmentId })
+                .IsUnique()
+                .HasDatabaseName("uq_reporting_cycle_templates_period_dept");
+            e.HasIndex(x => new { x.DepartmentId, x.IsActive })
+                .HasDatabaseName("ix_reporting_cycle_templates_dept");
+
+            e.HasOne(x => x.ProjectPeriod).WithMany().HasForeignKey(x => x.ProjectPeriodId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne(x => x.Department).WithMany().HasForeignKey(x => x.DepartmentId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne(x => x.Creator).WithMany().HasForeignKey(x => x.CreatedBy).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne(x => x.Updater).WithMany().HasForeignKey(x => x.UpdatedBy).OnDelete(DeleteBehavior.NoAction);
         });
 
         b.Entity<ProjectActionItem>(e =>
