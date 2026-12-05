@@ -397,6 +397,12 @@ internal sealed partial class AcademicKnowledgeService(
                         var activeSystem = attempt == 0
                             ? system
                             : system + " CRITICAL: Return ONLY one complete, compact, valid raw JSON object matching the exact schema with no Markdown fences and no truncation.";
+                        if (expectedDraftKind == "MEETING")
+                        {
+                            activeSystem += " MANDATORY MEETING DRAFT SCHEMA: You MUST include `draft` with a non-null nested `meeting` object: " +
+                                "{\"draft\":{\"kind\":\"MEETING\",\"title\":\"...\",\"description\":\"...\",\"meeting\":{\"startAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"endAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"meetingDeliveryMode\":\"ONSITE|REMOTE|HYBRID or null\",\"videoChannel\":\"NONE|IN_APP_VIDEO|EXTERNAL_LINK or null\",\"location\":\"... or null\",\"onlineUrl\":\"https://... or null\",\"inviteAll\":true|false}}}. " +
+                                "Resolve relative Vietnam dates/times using `currentTime` (+07:00). Never omit `draft.meeting` and never flatten its fields onto `draft`.";
+                        }
                         var partial = new StringBuilder();
                         var raw = attempt == 0 && emit != null && provider is IAiStreamingProvider streaming
                             ? await streaming.GenerateStreamingAsync(activeSystem, prompt, images, async delta => {
@@ -511,7 +517,11 @@ internal sealed partial class AcademicKnowledgeService(
                         }
 
                         if (expectedDraftKind != null && result.TryGetProperty("draft", out var action))
+                        {
                             draft = AssistantActionDraftParser.Parse(action, expectedDraftKind);
+                            if (expectedDraftKind == "MEETING" && draft is not null)
+                                draft = draft with { Meeting = AssistantMeetingDraftParser.ParseForAssistant(action, query, localTime) };
+                        }
                         if (expectedDraftKind != null && draft is null)
                             throw new JsonException("The provider did not return the requested editable draft.");
 
@@ -1039,7 +1049,7 @@ internal sealed partial class AcademicKnowledgeService(
         "Trích đoạn nguồn để đối chiếu:\n" + string.Join("\n\n", citations.Select((c, i) => $"[DOC-{i + 1}] {c.Title} ({c.Version}): {c.Excerpt}")) +
         (projectEvidence.Count == 0 ? "" : "\nDữ liệu project:\n" + string.Join("\n", projectEvidence.Take(5).Select((e, i) => $"[PROJECT-{i + 1}] {e.Title}: {e.Excerpt}")));
 
-    private static AssistantDraftDto BuildLocalDraft(string kind, string query, ProjectBoundedContext? context = null)
+    private AssistantDraftDto BuildLocalDraft(string kind, string query, ProjectBoundedContext? context = null)
     {
         const string missing = "[Cần bổ sung]";
         var title = kind switch
@@ -1105,7 +1115,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (!string.IsNullOrWhiteSpace(notes)) description += $"\n\nGhi chú bạn cung cấp:\n{notes}";
         var tasks = kind == "WORK_PLAN" ? Array.Empty<AssistantDraftDto>() : null;
         return new AssistantDraftDto(kind, title, description,
-            Meeting: kind == "MEETING" ? new AssistantMeetingDraftDto(null, null, null, null, null, null, false) : null,
+            Meeting: kind == "MEETING" ? AssistantMeetingDraftParser.EnrichFromQuery(null, query, clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7))) : null,
             Task: kind == "TASK" ? new AssistantTaskDraftDto(null, null, null, Array.Empty<string>(), null) : null,
             Report: report, Tasks: tasks, SetupPlan: setupPlan, RubricSetup: rubricSetup,
             ReviewGateSetup: reviewGateSetup, TopicBatchSetup: topicBatchSetup, ColdTemplateSetup: coldTemplateSetup,
