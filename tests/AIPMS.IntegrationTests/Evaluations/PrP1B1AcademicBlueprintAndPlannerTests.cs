@@ -459,4 +459,167 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         Assert.Contains(singleModeReadiness.BlockingRequirements!, b => b.Code == WorkflowErrorCodes.BlueprintNotPublished && b.Target == AcademicTrackCodes.MktOnly);
         Assert.DoesNotContain(singleModeReadiness.BlockingRequirements!, b => b.Target == AcademicTrackCodes.ItMkt);
     }
+
+    [Fact]
+    public async Task Blueprint_planner_matches_milestone_template_from_execution_period_and_explicit_blueprint_link()
+    {
+        var s = await database.Seed(false);
+        long leadDeptId, execTemplateId, execVersionId, bpTemplateId, bpVersionId, execPeriodId;
+
+        await using (var db = database.CreateContext())
+        {
+            leadDeptId = s.Scope.Users.DepartmentId;
+            var project = await db.Projects.SingleAsync(p => p.Id == s.ProjectId);
+            project.Status = "ACTIVE";
+            project.TrackCode = AcademicTrackCodes.ItOnly;
+
+            var execTemplate = new M.MilestoneTemplate
+            {
+                Name = "Đồ án tốt nghiệp 16 tuần",
+                Description = "4 mốc chuẩn khoa",
+                Status = "ACTIVE",
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            var execVersion = new M.MilestoneTemplateVersion
+            {
+                MilestoneTemplate = execTemplate,
+                VersionNumber = 1,
+                Status = "PUBLISHED",
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now,
+                Items =
+                [
+                    new() { Title = "Khởi động và đề xuất đề tài", Description = "GĐ 1", StartOffsetDays = 0, DueOffsetDays = 21, SortOrder = 0, CreatedAt = Now, UpdatedAt = Now },
+                    new() { Title = "Phân tích và thiết kế", Description = "GĐ 2", StartOffsetDays = 22, DueOffsetDays = 56, SortOrder = 1, CreatedAt = Now, UpdatedAt = Now },
+                    new() { Title = "Hiện thực và kiểm thử", Description = "GĐ 3", StartOffsetDays = 57, DueOffsetDays = 91, SortOrder = 2, CreatedAt = Now, UpdatedAt = Now },
+                    new() { Title = "Hoàn thiện, báo cáo và chuẩn bị bảo vệ", Description = "GĐ 4", StartOffsetDays = 92, DueOffsetDays = 112, SortOrder = 3, CreatedAt = Now, UpdatedAt = Now }
+                ]
+            };
+
+            var bpTemplate = new M.MilestoneTemplate
+            {
+                Name = "Mẫu riêng Blueprint",
+                Description = "2 mốc riêng",
+                Status = "ACTIVE",
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            var bpVersion = new M.MilestoneTemplateVersion
+            {
+                MilestoneTemplate = bpTemplate,
+                VersionNumber = 1,
+                Status = "PUBLISHED",
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now,
+                Items =
+                [
+                    new() { Title = "Mốc Blueprint A", StartOffsetDays = 0, DueOffsetDays = 30, SortOrder = 1, CreatedAt = Now, UpdatedAt = Now },
+                    new() { Title = "Mốc Blueprint B", StartOffsetDays = 31, DueOffsetDays = 60, SortOrder = 2, CreatedAt = Now, UpdatedAt = Now }
+                ]
+            };
+
+            db.MilestoneTemplateVersions.AddRange(execVersion, bpVersion);
+            await db.SaveChangesAsync();
+
+            var execPeriod = new M.ProjectPeriod
+            {
+                AcademicSemesterId = s.Scope.SemesterId,
+                Code = "EXE_MT_" + Guid.NewGuid().ToString("N")[..5],
+                Name = "Execution With Template",
+                PeriodType = PeriodTypes.Execution,
+                Status = "ACTIVE",
+                StartAt = Now,
+                EndAt = Now.AddDays(120),
+                MilestoneTemplateId = execTemplate.Id,
+                MilestoneTemplateVersionId = execVersion.Id
+            };
+            db.ProjectPeriods.Add(execPeriod);
+            await db.SaveChangesAsync();
+
+            execTemplateId = execTemplate.Id;
+            execVersionId = execVersion.Id;
+            bpTemplateId = bpTemplate.Id;
+            bpVersionId = bpVersion.Id;
+            execPeriodId = execPeriod.Id;
+        }
+
+        using var app = new EvaluationFactory(database);
+        using var leadStaff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["DEPARTMENT_STAFF"]);
+
+        var defaultSingleMsConfig = new AcademicBlueprintConfig(
+            GateRules:
+            [
+                new("G1", 1, "Review 1", "Scope", 10, 3, 5, 20m, false, ["SRS"]),
+                new("G2", 2, "Review 2", "MVP", 35, 3, 5, 35m, false, ["MVP Build"]),
+                new("G3", 3, "Review 3", "Pre-Defense", 65, 3, 5, 45m, true, ["Final Report"])
+            ],
+            SprintRules: [new("SP-1", "Sprint 1", 0, 10)],
+            MilestoneRules:
+            [
+                new("MS-G1", "Hoàn thiện hồ sơ G1", "Mốc mặc định", 0, 10, 1,
+                [
+                    new("TASK-MT-G1-CORE", "Nộp gói minh chứng bắt buộc G1", "Mandatory", "HIGH", true, "G1", 10)
+                ])
+            ],
+            IntegrationDeliverables: []);
+
+        // 1. Blueprint WITHOUT explicit MilestoneTemplateId -> inherits 4 milestones from EXECUTION period's template!
+        var bpNoLink = await Body<AcademicBlueprintDto>(await leadStaff.PostAsJsonAsync("/api/v1/academic-blueprints",
+            new CreateAcademicBlueprintRequest(s.Scope.SemesterId, AcademicTrackCodes.ItOnly, "BP-IT-MT1", "BP IT Default", leadDeptId, null, defaultSingleMsConfig)));
+        await Body<AcademicBlueprintDto>(await leadStaff.PostAsync($"/api/v1/academic-blueprints/{bpNoLink.Id}/submit-review", null));
+        await Body<AcademicBlueprintDto>(await leadStaff.PostAsJsonAsync($"/api/v1/academic-blueprints/{bpNoLink.Id}/approvals",
+            new RecordBlueprintApprovalRequest(leadDeptId, "APPROVED", "OK")));
+        await Body<AcademicBlueprintDto>(await leadStaff.PostAsync($"/api/v1/academic-blueprints/{bpNoLink.Id}/publish", null));
+
+        var dryRunFromPeriod = await Body<BlueprintDryRunDiffDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/dry-run", null));
+        Assert.Equal(4, dryRunFromPeriod.Milestones.Count);
+        Assert.Equal("Khởi động và đề xuất đề tài", dryRunFromPeriod.Milestones[0].Title);
+        Assert.Equal("Hoàn thiện, báo cáo và chuẩn bị bảo vệ", dryRunFromPeriod.Milestones[3].Title);
+        Assert.Single(dryRunFromPeriod.CoreTasks);
+        Assert.Equal("TASK-MT-G1-CORE", dryRunFromPeriod.CoreTasks[0].OriginId);
+
+        // 2. Apply bpNoLink -> creates all 4 milestones from EXECUTION period, maps core task into milestone 1, and records template application!
+        var applied = await Body<ProjectBlueprintSnapshotDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/apply?blueprintId={bpNoLink.Id}", null));
+        Assert.Equal(4, applied.MilestonesCreated);
+        Assert.Equal(1, applied.TasksCreated);
+
+        await using (var db = database.CreateContext())
+        {
+            var createdMilestones = await db.Milestones.Where(m => m.ProjectId == s.ProjectId).OrderBy(m => m.SortOrder).ToListAsync();
+            Assert.Equal(4, createdMilestones.Count);
+            Assert.Equal(new[]
+            {
+                "Khởi động và đề xuất đề tài",
+                "Phân tích và thiết kế",
+                "Hiện thực và kiểm thử",
+                "Hoàn thiện, báo cáo và chuẩn bị bảo vệ"
+            }, createdMilestones.Select(m => m.Title).ToArray());
+
+            var coreTask = await db.Tasks.SingleAsync(t => t.Milestone.ProjectId == s.ProjectId && t.TemplateOriginId == "TASK-MT-G1-CORE");
+            Assert.Equal(createdMilestones[0].Id, coreTask.MilestoneId);
+            Assert.True(coreTask.IsCoreGateTask);
+
+            var templateApp = await db.ProjectMilestoneTemplateApplications.SingleAsync(a => a.ProjectId == s.ProjectId);
+            Assert.Equal(execVersionId, templateApp.MilestoneTemplateVersionId);
+            Assert.True(execTemplateId > 0 && bpVersionId > 0 && execPeriodId > 0);
+        }
+
+        // 3. Blueprint WITH explicit MilestoneTemplateId overrides EXECUTION period's template in Dry-Run!
+        var bpWithLink = await Body<AcademicBlueprintDto>(await leadStaff.PostAsJsonAsync("/api/v1/academic-blueprints",
+            new CreateAcademicBlueprintRequest(s.Scope.SemesterId, AcademicTrackCodes.ItOnly, "BP-IT-MT2", "BP IT Linked", leadDeptId, null, defaultSingleMsConfig, MilestoneTemplateId: bpTemplateId)));
+        await Body<AcademicBlueprintDto>(await leadStaff.PostAsync($"/api/v1/academic-blueprints/{bpWithLink.Id}/submit-review", null));
+        await Body<AcademicBlueprintDto>(await leadStaff.PostAsJsonAsync($"/api/v1/academic-blueprints/{bpWithLink.Id}/approvals",
+            new RecordBlueprintApprovalRequest(leadDeptId, "APPROVED", "OK")));
+        await Body<AcademicBlueprintDto>(await leadStaff.PostAsync($"/api/v1/academic-blueprints/{bpWithLink.Id}/publish", null));
+
+        var dryRunFromBpLink = await Body<BlueprintDryRunDiffDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/dry-run?blueprintId={bpWithLink.Id}", null));
+        Assert.Equal(2, dryRunFromBpLink.Milestones.Count);
+        Assert.Equal("Mốc Blueprint A", dryRunFromBpLink.Milestones[0].Title);
+        Assert.Equal("Mốc Blueprint B", dryRunFromBpLink.Milestones[1].Title);
+    }
 }

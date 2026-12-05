@@ -25,7 +25,16 @@ namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed partial class AcademicBlueprintService
 {
-    private async Task<(M.Project Project, ProjectAcademicScope Scope, AcademicBlueprint Blueprint, AcademicBlueprintConfig Config, long? ExecutionPeriodId, DateTime AnchorUtc)>
+    private sealed record ResolvedMilestoneSpec(
+        string OriginId,
+        string Title,
+        string? Description,
+        DateTime StartUtc,
+        DateTime DueUtc,
+        int SortOrder,
+        IReadOnlyList<BlueprintTaskRule> CoreTasks);
+
+    private async Task<(M.Project Project, ProjectAcademicScope Scope, AcademicBlueprint Blueprint, AcademicBlueprintConfig Config, M.ProjectPeriod? ExecutionPeriod, DateTime AnchorUtc)>
         ResolveProjectBlueprintContextAsync(long projectId, long? explicitBlueprintId, CancellationToken ct)
     {
         var project = await db.Projects.Include(p => p.Team).SingleOrDefaultAsync(p => p.Id == projectId, ct)
@@ -89,7 +98,122 @@ internal sealed partial class AcademicBlueprintService
             .FirstOrDefaultAsync(ct);
 
         var anchorUtc = execPeriod?.StartAt ?? project.ApprovedAt ?? clock.GetUtcNow().UtcDateTime;
-        return (project, scope, bp, ParseConfig(bp.ConfigJson), execPeriod?.Id, DateTime.SpecifyKind(anchorUtc, DateTimeKind.Utc));
+        return (project, scope, bp, ParseConfig(bp.ConfigJson), execPeriod, DateTime.SpecifyKind(anchorUtc, DateTimeKind.Utc));
+    }
+
+    private async Task<(IReadOnlyList<ResolvedMilestoneSpec> Milestones, long? AppliedTemplateVersionId)>
+        ResolveEffectiveMilestoneSpecsAsync(
+            AcademicBlueprint bp,
+            AcademicBlueprintConfig config,
+            M.ProjectPeriod? execPeriod,
+            DateTime anchorUtc,
+            CancellationToken ct)
+    {
+        M.MilestoneTemplateVersion? templateVersion = null;
+
+        // Priority 1: MilestoneTemplate explicitly linked on the AcademicBlueprint.
+        if (bp.MilestoneTemplateId.HasValue)
+        {
+            templateVersion = await db.MilestoneTemplateVersions.AsNoTracking()
+                .Include(v => v.Items)
+                .Where(v => v.MilestoneTemplateId == bp.MilestoneTemplateId.Value && v.Status == "PUBLISHED")
+                .OrderByDescending(v => v.VersionNumber)
+                .ThenByDescending(v => v.Id)
+                .FirstOrDefaultAsync(ct);
+            if (templateVersion is { Items.Count: 0 }) templateVersion = null;
+        }
+
+        // Priority 2: Pinned MilestoneTemplateVersion assigned to the semester's EXECUTION period.
+        if (templateVersion is null && execPeriod?.MilestoneTemplateVersionId is not null)
+        {
+            templateVersion = await db.MilestoneTemplateVersions.AsNoTracking()
+                .Include(v => v.Items)
+                .SingleOrDefaultAsync(v => v.Id == execPeriod.MilestoneTemplateVersionId.Value && v.Status == "PUBLISHED", ct);
+            if (templateVersion is { Items.Count: 0 }) templateVersion = null;
+        }
+
+        // Priority 3: Execution period linked by template id without an explicit pinned version.
+        if (templateVersion is null && execPeriod?.MilestoneTemplateId is not null)
+        {
+            templateVersion = await db.MilestoneTemplateVersions.AsNoTracking()
+                .Include(v => v.Items)
+                .Where(v => v.MilestoneTemplateId == execPeriod.MilestoneTemplateId.Value && v.Status == "PUBLISHED")
+                .OrderByDescending(v => v.VersionNumber)
+                .ThenByDescending(v => v.Id)
+                .FirstOrDefaultAsync(ct);
+            if (templateVersion is { Items.Count: 0 }) templateVersion = null;
+        }
+
+        var execPeriodId = execPeriod?.Id;
+        if (templateVersion is not null)
+        {
+            var orderedItems = templateVersion.Items
+                .OrderBy(i => i.SortOrder)
+                .ThenBy(i => i.Id)
+                .ToList();
+
+            var ranges = orderedItems.Select(item =>
+            {
+                var start = DateTime.SpecifyKind(
+                    item.StartOffsetDays.HasValue ? anchorUtc.AddDays(item.StartOffsetDays.Value) : anchorUtc,
+                    DateTimeKind.Utc);
+                var due = DateTime.SpecifyKind(
+                    item.DueOffsetDays.HasValue ? anchorUtc.AddDays(item.DueOffsetDays.Value) : start,
+                    DateTimeKind.Utc);
+                return (StartUtc: start, DueUtc: due);
+            }).ToList();
+
+            var taskBuckets = orderedItems.Select(_ => new List<BlueprintTaskRule>()).ToList();
+            foreach (var mr in (config.MilestoneRules ?? []).OrderBy(m => m.SortOrder))
+            {
+                var fallbackDue = ShiftWorkingDays(anchorUtc, mr.DueOffsetWorkingDays, execPeriodId);
+                foreach (var tr in mr.CoreTasks ?? [])
+                {
+                    var taskDue = tr.DueOffsetWorkingDays.HasValue
+                        ? ShiftWorkingDays(anchorUtc, tr.DueOffsetWorkingDays.Value, execPeriodId)
+                        : fallbackDue;
+
+                    var targetIdx = ranges.FindIndex(r => r.StartUtc.Date <= taskDue.Date && taskDue.Date <= r.DueUtc.Date);
+                    if (targetIdx < 0)
+                        targetIdx = ranges.FindIndex(r => r.DueUtc.Date >= taskDue.Date);
+                    if (targetIdx < 0)
+                        targetIdx = orderedItems.Count - 1;
+
+                    taskBuckets[targetIdx].Add(tr);
+                }
+            }
+
+            var templateSpecs = new List<ResolvedMilestoneSpec>(orderedItems.Count);
+            for (var i = 0; i < orderedItems.Count; i++)
+            {
+                var item = orderedItems[i];
+                templateSpecs.Add(new ResolvedMilestoneSpec(
+                    OriginId: $"MT-{templateVersion.Id}-ITEM-{item.Id}",
+                    Title: item.Title,
+                    Description: item.Description,
+                    StartUtc: ranges[i].StartUtc,
+                    DueUtc: ranges[i].DueUtc,
+                    SortOrder: item.SortOrder,
+                    CoreTasks: taskBuckets[i]));
+            }
+
+            return (templateSpecs, templateVersion.Id);
+        }
+
+        // Default: use inline MilestoneRules defined directly inside the AcademicBlueprint JSON.
+        var inlineSpecs = (config.MilestoneRules ?? [])
+            .OrderBy(m => m.SortOrder)
+            .Select(mr => new ResolvedMilestoneSpec(
+                OriginId: mr.OriginId,
+                Title: mr.Title,
+                Description: mr.Description,
+                StartUtc: ShiftWorkingDays(anchorUtc, mr.StartOffsetWorkingDays, execPeriodId),
+                DueUtc: ShiftWorkingDays(anchorUtc, mr.DueOffsetWorkingDays, execPeriodId),
+                SortOrder: mr.SortOrder,
+                CoreTasks: mr.CoreTasks ?? []))
+            .ToList();
+
+        return (inlineSpecs, null);
     }
 
     private DateTime ShiftWorkingDays(DateTime fromUtc, int days, long? executionPeriodId)
@@ -299,7 +423,8 @@ internal sealed partial class AcademicBlueprintService
     public async Task<BlueprintDryRunDiffDto> DryRunProjectPlanAsync(long projectId, long? blueprintId = null, CancellationToken ct = default)
     {
         var actor = await GetActorScopeAsync(ct);
-        var (_, scope, bp, config, execPeriodId, anchorUtc) = await ResolveProjectBlueprintContextAsync(projectId, blueprintId, ct);
+        var (_, scope, bp, config, execPeriod, anchorUtc) = await ResolveProjectBlueprintContextAsync(projectId, blueprintId, ct);
+        var execPeriodId = execPeriod?.Id;
 
         if (actor.IsAdmin)
         {
@@ -352,12 +477,13 @@ internal sealed partial class AcademicBlueprintService
             }
         }
 
+        var (effectiveMilestones, _) = await ResolveEffectiveMilestoneSpecsAsync(bp, config, execPeriod, anchorUtc, ct);
         var msDiffs = new List<PlannedScheduleDiffItem>();
         var taskDiffs = new List<PlannedScheduleDiffItem>();
-        foreach (var mr in (config.MilestoneRules ?? []).OrderBy(m => m.SortOrder))
+        foreach (var mr in effectiveMilestones)
         {
-            var start = ShiftWorkingDays(anchorUtc, mr.StartOffsetWorkingDays, execPeriodId);
-            var due = ShiftWorkingDays(anchorUtc, mr.DueOffsetWorkingDays, execPeriodId);
+            var start = mr.StartUtc;
+            var due = mr.DueUtc;
             var match = existingMilestones.FirstOrDefault(m => m.TemplateOriginId == mr.OriginId);
             if (match is { IsUserCustomized: true })
             {
@@ -370,7 +496,7 @@ internal sealed partial class AcademicBlueprintService
                 msDiffs.Add(new PlannedScheduleDiffItem("MILESTONE", mr.OriginId, mr.Title, match is null ? "CREATE" : "UPDATE", start, due));
             }
 
-            foreach (var tr in mr.CoreTasks ?? [])
+            foreach (var tr in mr.CoreTasks)
             {
                 var taskDue = tr.DueOffsetWorkingDays.HasValue ? ShiftWorkingDays(anchorUtc, tr.DueOffsetWorkingDays.Value, execPeriodId) : due;
                 var existingTask = existingTasks.FirstOrDefault(t => t.TemplateOriginId == tr.OriginId);
@@ -430,11 +556,11 @@ internal sealed partial class AcademicBlueprintService
             ProjectAcademicScope scope;
             AcademicBlueprint bp;
             AcademicBlueprintConfig config;
-            long? execPeriodId;
+            M.ProjectPeriod? execPeriod;
             DateTime anchorUtc;
             try
             {
-                (project, scope, bp, config, execPeriodId, anchorUtc) = await ResolveProjectBlueprintContextAsync(projectId, blueprintId, ct);
+                (project, scope, bp, config, execPeriod, anchorUtc) = await ResolveProjectBlueprintContextAsync(projectId, blueprintId, ct);
             }
             catch (ConflictException ex) when (blueprintId is null && ex.Code == WorkflowErrorCodes.BlueprintNotPublished)
             {
@@ -457,6 +583,7 @@ internal sealed partial class AcademicBlueprintService
                     throw new ForbiddenException("Department staff can only apply blueprints to projects within their department scope.");
             }
 
+            var execPeriodId = execPeriod?.Id;
             int gatesCreated = 0, sprintsCreated = 0, milestonesCreated = 0, tasksCreated = 0;
 
             // Load linked ReviewGateTemplate (with gates & requirements) if specified on blueprint
@@ -618,13 +745,26 @@ internal sealed partial class AcademicBlueprintService
                         .FirstOrDefault(),
                     StringComparer.OrdinalIgnoreCase);
 
+            var (effectiveMilestones, appliedTemplateVersionId) = await ResolveEffectiveMilestoneSpecsAsync(bp, config, execPeriod, anchorUtc, ct);
+            if (appliedTemplateVersionId.HasValue
+                && !await db.ProjectMilestoneTemplateApplications.AnyAsync(a => a.ProjectId == projectId, ct))
+            {
+                db.ProjectMilestoneTemplateApplications.Add(new M.ProjectMilestoneTemplateApplication
+                {
+                    ProjectId = projectId,
+                    MilestoneTemplateVersionId = appliedTemplateVersionId.Value,
+                    AppliedBy = actorUserId,
+                    AppliedAt = activatedAtUtc
+                });
+            }
+
             var existingMilestones = await db.Milestones.Where(m => m.ProjectId == projectId).ToListAsync(ct);
             var existingTasks = await db.Tasks.Where(t => t.Milestone.ProjectId == projectId).ToListAsync(ct);
             var newlyCreatedCoreTasks = new List<M.Task>();
-            foreach (var mr in (config.MilestoneRules ?? []).OrderBy(m => m.SortOrder))
+            foreach (var mr in effectiveMilestones)
             {
-                var start = ShiftWorkingDays(anchorUtc, mr.StartOffsetWorkingDays, execPeriodId);
-                var due = ShiftWorkingDays(anchorUtc, mr.DueOffsetWorkingDays, execPeriodId);
+                var start = mr.StartUtc;
+                var due = mr.DueUtc;
                 var ms = existingMilestones.FirstOrDefault(m => m.TemplateOriginId == mr.OriginId);
                 if (ms is null)
                 {
@@ -652,12 +792,13 @@ internal sealed partial class AcademicBlueprintService
                 else if (!ms.IsUserCustomized)
                 {
                     ms.Title = mr.Title;
+                    ms.Description = mr.Description;
                     ms.StartDate = DateOnly.FromDateTime(start);
                     ms.DueDate = DateOnly.FromDateTime(due);
                     ms.UpdatedAt = activatedAtUtc;
                 }
 
-                foreach (var tr in mr.CoreTasks ?? [])
+                foreach (var tr in mr.CoreTasks)
                 {
                     var taskDue = tr.DueOffsetWorkingDays.HasValue ? ShiftWorkingDays(anchorUtc, tr.DueOffsetWorkingDays.Value, execPeriodId) : due;
                     long? linkedGateReqId = !string.IsNullOrWhiteSpace(tr.GateCode)

@@ -35,7 +35,8 @@ internal sealed class ProjectActivationService(
                     ? await blueprintService.ApplyBlueprintToProjectAsync(projectId, actorUserId, activatedAt, null, cancellationToken)
                     : null;
 
-                // QD-01: AcademicBlueprint is the single canonical source when PUBLISHED; MilestoneTemplate is fallback only.
+                // QD-01: AcademicBlueprint is the single canonical planner when PUBLISHED (honoring any linked MilestoneTemplate
+                // on the Blueprint or Execution period); the branch below applies MilestoneTemplate directly when no Blueprint is published.
                 if (appliedBlueprint is null)
                 {
                     var period = await db.ProjectPeriods.AsNoTracking()
