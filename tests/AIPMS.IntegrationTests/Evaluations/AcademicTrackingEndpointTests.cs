@@ -469,6 +469,102 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
     }
 
     [Fact]
+    public async Task Three_gate_V4_project_schedules_and_auto_schedules_defense_using_evaluation_period_window()
+    {
+        using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
+        using var staff = app.CreateAuthenticatedClient(x.S.Scope.Users.Staff);
+        long roomId, committeeId;
+        await using (var db = database.CreateContext())
+        {
+            var period = await db.ProjectPeriods.SingleAsync(p => p.Id == x.S.PeriodId);
+            period.EnableDefenseRoomScheduling = true;
+            period.StartAt = Now.AddDays(-1);
+            period.EndAt = Now.AddDays(10);
+
+            var template = new ReviewGateTemplate
+            {
+                ProjectPeriodId = x.S.PeriodId,
+                Code = "V4-3G-" + Guid.NewGuid().ToString("N")[..8],
+                Name = "V4 3-Gate Template",
+                Mode = "SINGLE_MAJOR",
+                Major = "COMMON",
+                Status = "PUBLISHED",
+                Version = 1,
+                CreatedBy = x.S.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            db.ReviewGateTemplates.Add(template);
+            await db.SaveChangesAsync();
+
+            // Seed only G1, G2, G3 (no Gate 4 row, matching V4 3-gate blueprints)
+            db.ProjectGateInstances.AddRange(
+                new ProjectGateInstance { ProjectId = x.S.ProjectId, TemplateId = template.Id, TemplateVersion = 1, Code = "G1", Sequence = 1, Title = "Gate 1", Status = "PASSED", ReviewEligibility = "READY", CreatedAt = Now },
+                new ProjectGateInstance { ProjectId = x.S.ProjectId, TemplateId = template.Id, TemplateVersion = 1, Code = "G2", Sequence = 2, Title = "Gate 2", Status = "PASSED", ReviewEligibility = "READY", CreatedAt = Now },
+                new ProjectGateInstance { ProjectId = x.S.ProjectId, TemplateId = template.Id, TemplateVersion = 1, Code = "G3", Sequence = 3, Title = "Gate 3", Status = "PASSED", ReviewEligibility = "READY", BlocksDefense = true, CreatedAt = Now });
+
+            var evaluator = await db.SupervisorProfiles.SingleOrDefaultAsync(p => p.UserId == x.S.Scope.Users.NewLecturer);
+            if (evaluator is null)
+            {
+                evaluator = new M.SupervisorProfile { UserId = x.S.Scope.Users.NewLecturer, IsAvailable = true };
+                db.Add(evaluator);
+            }
+            evaluator.IsAvailable = true;
+            evaluator.SupervisorExpertises.Add(new() { ExpertiseName = (await db.Majors.FindAsync(x.Major))!.Code });
+
+            var room = new Room
+            {
+                Code = "V43G-" + Guid.NewGuid().ToString("N")[..8],
+                Building = "Test",
+                Floor = 2,
+                Capacity = 40,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            };
+            var committee = new DefenseCommittee
+            {
+                ProjectId = x.S.ProjectId,
+                Name = "V4 3-Gate Committee",
+                Status = "CONFIRMED",
+                CreatedBy = x.S.Scope.Users.Staff,
+                CreatedAt = Now,
+                Members = [new DefenseCommitteeMember { UserId = x.S.Scope.Users.NewLecturer, MajorId = x.Major, Role = "CHAIR" }]
+            };
+            db.AddRange(room, committee);
+            await db.SaveChangesAsync();
+            roomId = room.Id;
+            committeeId = committee.Id;
+        }
+        await CompleteCold(app, x.S, x.Major, x.S.Scope.Users.NewLecturer);
+
+        // 1. Auto-schedule preview succeeds for 3-gate V4 project without DEFENSE_GATE_WINDOW_REQUIRED
+        var autoUrl = $"/api/v1/project-periods/{x.S.PeriodId}/defense-sessions/auto-schedule/preview";
+        var preview = await Body<AutoSchedulePreviewDto>(await staff.PostAsJsonAsync(autoUrl,
+            new AutoSchedulePreviewRequest(new DateOnly(2026, 9, 14), new DateOnly(2026, 9, 14), [roomId])));
+        Assert.Single(preview.Allocations);
+        Assert.Empty(preview.Conflicts);
+
+        // 2. Manual defense scheduling outside EVALUATION period window still fails closed
+        var outOfWindow = await staff.PostAsJsonAsync(Project(x.S.ProjectId) + "/defense-sessions",
+            new ScheduleDefenseRequest(committeeId, new(Now.AddDays(20)), new(Now.AddDays(20).AddHours(1)), "V4-OOW-" + Guid.NewGuid().ToString("N")[..6]));
+        Assert.Equal(HttpStatusCode.Conflict, outOfWindow.StatusCode);
+
+        // 3. Manual defense scheduling inside EVALUATION period window succeeds and queues notifications/emails
+        var manual = await Body<DefenseSessionDto>(await staff.PostAsJsonAsync(Project(x.S.ProjectId) + "/defense-sessions",
+            new ScheduleDefenseRequest(committeeId, new(Now.AddDays(2)), new(Now.AddDays(2).AddHours(1)), "V4-OK-" + Guid.NewGuid().ToString("N")[..6])));
+        Assert.Equal("SCHEDULED", manual.Status);
+
+        await using (var verify = database.CreateContext())
+        {
+            var notif = await verify.Notifications
+                .Include(n => n.NotificationRecipients)
+                .SingleOrDefaultAsync(n => n.NotificationType == "DEFENSE_SCHEDULED" && n.RelatedEntityId == manual.Id);
+            Assert.NotNull(notif);
+            Assert.Contains(notif!.NotificationRecipients, r => r.UserId == x.S.Scope.Users.Student);
+        }
+    }
+
+    [Fact]
     public async Task Gate3_auto_schedule_requires_R2_and_publishes_then_admin_changes_with_notification()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();

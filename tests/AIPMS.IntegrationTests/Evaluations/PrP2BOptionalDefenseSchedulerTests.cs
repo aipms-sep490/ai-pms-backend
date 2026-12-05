@@ -291,6 +291,23 @@ public sealed class PrP2BOptionalDefenseSchedulerTests(EvaluationDraftDatabaseFi
         Assert.Equal(DefenseSchedulingRules.V4PolicyVersion, session.SchedulePolicyVersion);
         Assert.Equal(60, session.SlotDurationMinutes);
 
+        await using (var dbNotify = database.CreateContext())
+        {
+            var notif = await dbNotify.Notifications
+                .Include(n => n.NotificationRecipients)
+                .SingleOrDefaultAsync(n => n.NotificationType == "DEFENSE_SCHEDULED"
+                    && n.RelatedEntityType == "DEFENSE_SESSION"
+                    && n.RelatedEntityId == session.Id);
+            Assert.NotNull(notif);
+            var recipientUserIds = notif!.NotificationRecipients.Select(r => r.UserId).ToHashSet();
+            Assert.Contains(s.Scope.Users.Student, recipientUserIds);
+            Assert.Contains(eval1Id, recipientUserIds);
+            var recipientIds = notif.NotificationRecipients.Select(r => r.Id).ToArray();
+            var queuedEmails = await dbNotify.Set<NotificationEmailDelivery>()
+                .CountAsync(d => recipientIds.Contains(d.NotificationRecipientId));
+            Assert.Equal(recipientIds.Length, queuedEmails);
+        }
+
         // 7. 3D Conflict: second project booking same room/slot -> 409 SCHEDULE_CONFLICT
         var conflict = await staff.PostAsJsonAsync("/api/v1/defense-scheduling/v4/sessions",
             new ScheduleDefenseV4Request(project2Id, committee2Id, roomId, futureDate, 1));

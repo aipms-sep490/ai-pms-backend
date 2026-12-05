@@ -378,6 +378,9 @@ internal sealed partial class DefenseSchedulerV4Service(
         db.Set<DefenseSession>().Add(session);
         await db.SaveChangesAsync(ct);
 
+        await ScheduleNotificationQueue.Defense(db, Actor, session.ProjectId, session.CommitteeId,
+            session.Id, Now, changed: false, ct);
+
         await audit.RecordAsync(new AuditEntry(Actor, "DEFENSE_SESSION_V4_SCHEDULED", "DEFENSE_SESSION", session.Id, new Dictionary<string, object?>
         {
             ["projectId"] = session.ProjectId,
