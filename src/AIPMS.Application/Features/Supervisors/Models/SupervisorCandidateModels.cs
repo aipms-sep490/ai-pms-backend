@@ -3,7 +3,8 @@ namespace AIPMS.Application.Features.Supervisors.Models;
 public sealed record SupervisorCandidateProject(long Id, long AcademicSemesterId,
     string Status, bool HasActiveSemester, bool HasActiveAssignment,
     IReadOnlyList<long> DepartmentIds, IReadOnlyList<long>? RequiredMajorIds = null,
-    IReadOnlyList<SupervisorMajorScope>? MajorScopes = null, IReadOnlyList<long>? OccupiedMentorMajors = null);
+    IReadOnlyList<SupervisorMajorScope>? MajorScopes = null, IReadOnlyList<long>? OccupiedMentorMajors = null,
+    IReadOnlyList<long>? PrimaryCoveredMajorIds = null);
 
 public sealed record SupervisorMajorScope(long Id, long DepartmentId, string Code, string Name);
 

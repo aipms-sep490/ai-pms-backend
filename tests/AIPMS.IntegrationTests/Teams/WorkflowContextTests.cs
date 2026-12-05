@@ -606,4 +606,103 @@ public sealed class WorkflowContextTests(TeamDatabaseFixture database) : IClassF
         submitAction = Assert.Single(actions.Actions, a => a.Code == "submit_project");
         Assert.DoesNotContain(submitAction.Reasons, r => r.StartsWith("PROPOSAL_CONTENT_INCOMPLETE:", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Primary_supervisor_covers_own_discipline_so_interdisciplinary_it_mkt_only_needs_other_mentor()
+    {
+        var s = await database.SeedAsync();
+        long leadDeptId, mktDeptId, mktMajorId, itPrimaryProfileId, mktMentorProfileId;
+        await using (var db = database.CreateContext())
+        {
+            var leadDept = await db.Departments.SingleAsync(d => d.Id == db.Users.Where(u => u.Id == s.Students[0]).Select(u => u.DepartmentId).Single());
+            leadDeptId = leadDept.Id;
+            var mktDept = new Department { OrganizationId = leadDept.OrganizationId, Code = "MKT" + Guid.NewGuid().ToString("N")[..4], Name = "Marketing Dept", IsActive = true };
+            db.Departments.Add(mktDept);
+            await db.SaveChangesAsync();
+            mktDeptId = mktDept.Id;
+            var mktMajor = new Major { Code = "MKT", Name = "Marketing", DepartmentId = mktDeptId, IsActive = true };
+            db.Majors.Add(mktMajor);
+            await db.SaveChangesAsync();
+            mktMajorId = mktMajor.Id;
+
+            var mktStudent = await db.Users.FindAsync(s.Students[4]);
+            mktStudent!.DepartmentId = mktDeptId;
+            mktStudent.MajorId = mktMajorId;
+
+            var itSup = new User { Email = Guid.NewGuid().ToString("N") + "@it.test", FullName = "GVHD Chinh IT", PasswordHash = "unused", Status = "ACTIVE", AcademicProfileStatus = "VERIFIED", DepartmentId = leadDeptId, MajorId = s.SeMajorId };
+            var mktSup = new User { Email = Guid.NewGuid().ToString("N") + "@mkt.test", FullName = "Mentor MKT", PasswordHash = "unused", Status = "ACTIVE", AcademicProfileStatus = "VERIFIED", DepartmentId = mktDeptId, MajorId = mktMajorId };
+            var pIt = new SupervisorProfile { User = itSup, IsAvailable = true, MaxActiveProjects = 10 };
+            var pMkt = new SupervisorProfile { User = mktSup, IsAvailable = true, MaxActiveProjects = 10 };
+            db.AddRange(itSup, mktSup, pIt, pMkt);
+            await db.SaveChangesAsync();
+            itPrimaryProfileId = pIt.Id;
+            mktMentorProfileId = pMkt.Id;
+        }
+
+        using var app = new TeamTestFactory(database, s);
+        using var leader = app.CreateAuthenticatedClient(s.Students[0]);
+        using var mktMember = app.CreateAuthenticatedClient(s.Students[4]);
+
+        var scope = new TeamAcademicScopeRequest("INTERDISCIPLINARY", null, leadDeptId,
+            [new(s.SeMajorId, 1, 2, "Software"), new(mktMajorId, 1, 1, "Marketing")]);
+        var team = await Body<TeamDto>(await leader.PostAsJsonAsync("/api/v1/teams", new { academicSemesterId = s.SemesterId, code = "ITMKT2", name = "IT MKT 2 Supervisors", academicScope = scope }));
+        await Join(leader, mktMember, team.Id, s.Students[4]);
+
+        var project = await Body<ProjectDto>(await leader.PostAsJsonAsync("/api/v1/projects", new CreateProjectDraftRequest(
+            "IT x MKT 2-Supervisor Proposal", "Description", "Objectives", "Problem", "INT-01 Output", [s.SeMajorId, mktMajorId], "Education", ["Dotnet"], ["Capstone"])));
+
+        // Step 1: Assign ONLY GVHD chinh (IT) -> SE major is automatically covered, ONLY Marketing mentor is missing!
+        await using (var db = database.CreateContext())
+        {
+            db.SupervisorAssignments.Add(new SupervisorAssignment
+            {
+                ProjectId = project.Id,
+                SupervisorProfileId = itPrimaryProfileId,
+                IsPrimary = true,
+                AssignmentType = "PRIMARY",
+                AssignedBy = s.Students[0],
+                AssignedAt = TeamDatabaseFixture.Now,
+                SupervisorRequest = new SupervisorRequest { ProjectId = project.Id, SupervisorProfileId = itPrimaryProfileId, RequestedBy = s.Students[0], Status = "ACCEPTED", AssignmentType = "PRIMARY", RequestedAt = TeamDatabaseFixture.Now, RespondedAt = TeamDatabaseFixture.Now }
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var actionsAfterPrimary = await Body<ProjectWorkflowActionsDto>(await leader.GetAsync($"/api/v1/projects/{project.Id}/actions"));
+        var submitAfterPrimary = Assert.Single(actionsAfterPrimary.Actions, a => a.Code == "submit_project");
+        Assert.DoesNotContain($"MENTOR_NOT_CONFIRMED:{s.SeMajorId}", submitAfterPrimary.Reasons);
+        Assert.Contains($"MENTOR_NOT_CONFIRMED:{mktMajorId}", submitAfterPrimary.Reasons);
+        Assert.NotNull(actionsAfterPrimary.SupervisorSlots);
+        Assert.Contains(actionsAfterPrimary.SupervisorSlots, slot => slot.Slot == "DISCIPLINE_MENTOR" && slot.MajorId == s.SeMajorId && slot.State == "CONFIRMED");
+        Assert.Contains(actionsAfterPrimary.SupervisorSlots, slot => slot.Slot == "DISCIPLINE_MENTOR" && slot.MajorId == mktMajorId && slot.State == "OPEN");
+
+        // Step 2: Assign ONLY Mentor Marketing (2 supervisors total, NO separate IT mentor!) -> 0 mentor blockers!
+        await using (var db = database.CreateContext())
+        {
+            db.SupervisorAssignments.Add(new SupervisorAssignment
+            {
+                ProjectId = project.Id,
+                SupervisorProfileId = mktMentorProfileId,
+                IsPrimary = false,
+                AssignmentType = "DISCIPLINE_MENTOR",
+                MajorId = mktMajorId,
+                AssignedBy = s.Students[0],
+                AssignedAt = TeamDatabaseFixture.Now,
+                SupervisorRequest = new SupervisorRequest { ProjectId = project.Id, SupervisorProfileId = mktMentorProfileId, RequestedBy = s.Students[0], Status = "ACCEPTED", AssignmentType = "DISCIPLINE_MENTOR", MajorId = mktMajorId, RequestedAt = TeamDatabaseFixture.Now, RespondedAt = TeamDatabaseFixture.Now }
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var actionsAfterMktMentor = await Body<ProjectWorkflowActionsDto>(await leader.GetAsync($"/api/v1/projects/{project.Id}/actions"));
+        var submitAfterMktMentor = Assert.Single(actionsAfterMktMentor.Actions, a => a.Code == "submit_project");
+        Assert.DoesNotContain(submitAfterMktMentor.Reasons, r => r.StartsWith("MENTOR_NOT_CONFIRMED:", StringComparison.Ordinal));
+        Assert.DoesNotContain("SUPERVISOR_NOT_CONFIRMED", submitAfterMktMentor.Reasons);
+        Assert.True(submitAfterMktMentor.Allowed, string.Join(", ", submitAfterMktMentor.Reasons));
+
+        // Submitting the IT x MKT proposal succeeds with ONLY 2 supervisors (Primary IT + Mentor Marketing).
+        await leader.PostAsync($"/api/v1/teams/{team.Id}/eligibility/check", null);
+        var submitted = await Body<ProjectDto>(await leader.PostAsJsonAsync(
+            $"/api/v1/projects/{project.Id}/submit",
+            new { concurrencyToken = project.ConcurrencyToken }));
+        Assert.Equal("SUBMITTED", submitted.Status);
+    }
 }

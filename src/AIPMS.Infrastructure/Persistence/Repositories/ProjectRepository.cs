@@ -1133,7 +1133,13 @@ public sealed partial class ProjectRepository(
 
         var primaryAssignment = await context.SupervisorAssignments.AsNoTracking()
             .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary)
-            .Select(a => new { a.Id, DepartmentId = a.SupervisorProfile.User.DepartmentId })
+            .Select(a => new
+            {
+                a.Id,
+                UserMajorId = a.SupervisorProfile.User.MajorId,
+                DepartmentId = a.SupervisorProfile.User.DepartmentId,
+                Expertise = a.SupervisorProfile.SupervisorExpertises.Select(e => e.ExpertiseName).ToList()
+            })
             .FirstOrDefaultAsync(cancellationToken);
         var hasPrimary = primaryAssignment is not null;
 
@@ -1159,6 +1165,22 @@ public sealed partial class ProjectRepository(
             : projectMajors.Select(pm => pm.MajorId))
             .Distinct()
             .ToList();
+
+        if (primaryAssignment is not null && requiredMajorIds.Count > 0)
+        {
+            var requiredMajorRefs = await context.Majors.AsNoTracking()
+                .Where(m => requiredMajorIds.Contains(m.Id))
+                .Select(m => new AIPMS.Domain.Supervisors.RequiredMajorRef(m.Id, m.DepartmentId, m.Code, m.Name))
+                .ToListAsync(cancellationToken);
+            foreach (var coveredMajorId in AIPMS.Domain.Supervisors.PrimarySupervisorCoverage.ResolveCoveredMajorIds(
+                primaryAssignment.UserMajorId,
+                primaryAssignment.DepartmentId,
+                primaryAssignment.Expertise,
+                requiredMajorRefs))
+            {
+                confirmedMentorMajors.Add(coveredMajorId);
+            }
+        }
 
         var missingMentorMajors = requiredMajorIds
             .Where(m => !confirmedMentorMajors.Contains(m))

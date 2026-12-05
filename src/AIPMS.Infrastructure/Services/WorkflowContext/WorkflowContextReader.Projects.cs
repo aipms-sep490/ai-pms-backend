@@ -52,7 +52,9 @@ internal sealed partial class WorkflowContextReader
         if (team.Team.AcademicScope is not null && !project.Majors.Select(m => m.MajorId).Order()
             .SequenceEqual(team.Team.AcademicScope.Requirements.Select(r => r.MajorId).Order()))
             proposalIssues.Add("PROJECT_MAJOR_SCOPE_MISMATCH");
-        var effectiveTrack = team.Team.AcademicScope?.TrackCode ?? project.TrackCode;
+        var effectiveTrack = team.Team.AcademicScope is not null
+            ? team.Team.AcademicScope.TrackCode
+            : project.TrackCode;
         if (string.Equals(effectiveTrack, AIPMS.Domain.Teams.AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase))
         {
             var hasIntOutput = team.Team.AcademicScope?.HasIntegrationDeliverable == true
@@ -117,7 +119,10 @@ internal sealed partial class WorkflowContextReader
                 foreach (var majorId in candidateProject.RequiredMajorIds)
                 {
                     var isOccupied = candidateProject.OccupiedMentorMajors?.Contains(majorId) == true;
-                    var mentorState = isOccupied
+                    var isCoveredByPrimary = confirmation.HasConfirmedPrimarySupervisor
+                        && confirmation.IsInterdisciplinary
+                        && !confirmation.MissingMentorMajorIds.Contains(majorId);
+                    var mentorState = (isOccupied || isCoveredByPrimary)
                         ? "CONFIRMED"
                         : SupervisorSelectionEligibility.CanRequestMentor(
                             candidateProject.Status,

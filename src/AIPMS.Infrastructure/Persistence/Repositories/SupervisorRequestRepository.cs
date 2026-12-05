@@ -187,6 +187,43 @@ internal sealed class SupervisorRequestRepository(
                     .ToListAsync(ct)).ToHashSet();
                 if (request.AssignmentType == "DISCIPLINE_MENTOR" && request.MajorId.HasValue)
                     mentorMajorIds.Add(request.MajorId.Value);
+
+                long? primaryProfileId = request.AssignmentType == "PRIMARY"
+                    ? request.SupervisorProfileId
+                    : await context.SupervisorAssignments.AsNoTracking()
+                        .Where(a => a.ProjectId == project.Id && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY")
+                        .Select(a => (long?)a.SupervisorProfileId)
+                        .FirstOrDefaultAsync(ct);
+
+                if (primaryProfileId.HasValue)
+                {
+                    var primaryInfo = await context.SupervisorProfiles.AsNoTracking()
+                        .Where(p => p.Id == primaryProfileId.Value)
+                        .Select(p => new
+                        {
+                            UserMajorId = p.User.MajorId,
+                            DepartmentId = p.User.DepartmentId,
+                            Expertise = p.SupervisorExpertises.Select(e => e.ExpertiseName).ToList()
+                        })
+                        .SingleOrDefaultAsync(ct);
+                    if (primaryInfo is not null)
+                    {
+                        var reqIds = evidence.Scope.Requirements.Select(r => r.MajorId).Distinct().ToArray();
+                        var reqRefs = await context.Majors.AsNoTracking()
+                            .Where(m => reqIds.Contains(m.Id))
+                            .Select(m => new AIPMS.Domain.Supervisors.RequiredMajorRef(m.Id, m.DepartmentId, m.Code, m.Name))
+                            .ToListAsync(ct);
+                        foreach (var coveredMajorId in AIPMS.Domain.Supervisors.PrimarySupervisorCoverage.ResolveCoveredMajorIds(
+                            primaryInfo.UserMajorId,
+                            primaryInfo.DepartmentId,
+                            primaryInfo.Expertise,
+                            reqRefs))
+                        {
+                            mentorMajorIds.Add(coveredMajorId);
+                        }
+                    }
+                }
+
                 missingMentor = evidence.Scope.Requirements.Any(r => !mentorMajorIds.Contains(r.MajorId));
             }
 

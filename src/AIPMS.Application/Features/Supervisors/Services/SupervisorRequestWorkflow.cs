@@ -114,9 +114,17 @@ public sealed class SupervisorRequestWorkflow(ISupervisorRequestRepository repos
                         WorkflowErrorCodes.SupervisorRoleConflict);
                 previousProjectStatus = project.Status;
                 await repository.AssignAndActivateAsync(request, actor.UserId, now, token);
+                IReadOnlyList<long>? primaryCoveredAfterAccept = request.AssignmentType == "PRIMARY"
+                    ? (await candidates.GetProjectAsync(request.ProjectId, now, token))?.PrimaryCoveredMajorIds
+                    : null;
                 foreach (var other in (await repository.GetOtherPendingAsync(request.ProjectId, request.Id, token))
                     .Where(r => (r.AssignmentType == request.AssignmentType && r.MajorId == request.MajorId)
-                        || (r.SupervisorProfileId == request.SupervisorProfileId && r.AssignmentType != request.AssignmentType)))
+                        || (r.SupervisorProfileId == request.SupervisorProfileId && r.AssignmentType != request.AssignmentType)
+                        || (request.AssignmentType == "PRIMARY"
+                            && r.AssignmentType == "DISCIPLINE_MENTOR"
+                            && r.MajorId.HasValue
+                            && primaryCoveredAfterAccept is not null
+                            && primaryCoveredAfterAccept.Contains(r.MajorId.Value))))
                 {
                     var cancelled = await repository.RespondAsync(other.Id, "CANCELLED", null, now, token);
                     await events.Publish(new WorkflowNotificationEvent(WorkflowNotificationKind.SupervisorRequestCancelled,

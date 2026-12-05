@@ -18,7 +18,7 @@ internal sealed class SupervisorCandidateRepository(AipmsDbContext context, Time
             .Select(p => new SupervisorCandidateProject(p.Id, p.Team.AcademicSemesterId, p.Status,
                 p.Team.AcademicSemester.Status == "ACTIVE" && p.Team.AcademicSemester.Organization.IsActive
                     && p.Team.AcademicSemester.StartDate <= today && today <= p.Team.AcademicSemester.EndDate,
-                p.SupervisorAssignments.Any(a => a.EndedAt == null && a.IsPrimary), new List<long>(), null, null, null))
+                p.SupervisorAssignments.Any(a => a.EndedAt == null && a.IsPrimary), new List<long>(), null, null, null, null))
             .SingleOrDefaultAsync(ct);
         if (project is null) return null;
         var scope = await AIPMS.Infrastructure.Services.Projects.ProjectAcademicScopeReader.ReadAsync(context, projectId, ct);
@@ -31,10 +31,38 @@ internal sealed class SupervisorCandidateRepository(AipmsDbContext context, Time
         var verified = !await context.TeamMembers.AnyAsync(m => context.Projects.Any(p => p.Id == projectId && p.TeamId == m.TeamId)
             && m.LeftAt == null && (m.User.Status != "ACTIVE" || m.User.AcademicProfileStatus != "VERIFIED"), ct);
         var occupied = await context.SupervisorAssignments.Where(a => a.ProjectId == projectId
-            && a.EndedAt == null && a.AssignmentType == "DISCIPLINE_MENTOR")
+            && a.EndedAt == null && a.AssignmentType == "DISCIPLINE_MENTOR" && a.MajorId != null)
             .Select(a => a.MajorId!.Value).ToListAsync(ct);
+
+        List<long> primaryCovered = [];
+        if (majors.Count > 1)
+        {
+            var primaryAssignment = await context.SupervisorAssignments.AsNoTracking()
+                .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary)
+                .Select(a => new
+                {
+                    UserMajorId = a.SupervisorProfile.User.MajorId,
+                    DepartmentId = a.SupervisorProfile.User.DepartmentId,
+                    Expertise = a.SupervisorProfile.SupervisorExpertises.Select(e => e.ExpertiseName).ToList()
+                })
+                .FirstOrDefaultAsync(ct);
+
+            if (primaryAssignment is not null)
+            {
+                var requiredRefs = majors
+                    .Select(m => new AIPMS.Domain.Supervisors.RequiredMajorRef(m.Id, m.DepartmentId, m.Code, m.Name))
+                    .ToList();
+                primaryCovered = AIPMS.Domain.Supervisors.PrimarySupervisorCoverage.ResolveCoveredMajorIds(
+                    primaryAssignment.UserMajorId,
+                    primaryAssignment.DepartmentId,
+                    primaryAssignment.Expertise,
+                    requiredRefs).ToList();
+            }
+        }
+
         return project with { DepartmentIds = verified && majors.Count == scope.MajorIds.Count ? scope.DepartmentIds : [],
-            RequiredMajorIds = scope.MajorIds, MajorScopes = majors, OccupiedMentorMajors = occupied };
+            RequiredMajorIds = scope.MajorIds, MajorScopes = majors, OccupiedMentorMajors = occupied,
+            PrimaryCoveredMajorIds = primaryCovered };
     }
 
     public async Task<IReadOnlyList<SupervisorSelectionPolicy>> GetSelectionPoliciesAsync(
