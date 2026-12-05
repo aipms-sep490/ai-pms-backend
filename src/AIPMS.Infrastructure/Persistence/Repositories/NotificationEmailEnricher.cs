@@ -387,7 +387,9 @@ internal static class NotificationEmailEnricher
                 if (ctx.DisciplineMentorMajorId is long mmId)
                     return ($"/mentor/projects/{projId}/majors/{mmId}/final-submission", "Xem hồ sơ bàn giao cuối kỳ");
                 if (ctx.IsDepartmentStaff)
-                    return ($"/department/projects/{projId}/final-submission", "Xem hồ sơ bàn giao cuối kỳ");
+                    return type == "FINAL_SUBMISSION_LOCKED"
+                        ? ($"/department/projects/{projId}/evaluators", "Phân công người chấm ngay")
+                        : ($"/department/projects/{projId}/final-submission", "Xem hồ sơ bàn giao cuối kỳ");
             }
 
             if (type == "COLD_DEADLINE_EXTENDED")

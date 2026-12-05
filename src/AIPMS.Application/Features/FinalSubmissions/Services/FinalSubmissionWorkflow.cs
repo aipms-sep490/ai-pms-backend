@@ -69,6 +69,42 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
             items.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray());
     }, ct);
 
+    public Task<CreatedRequiredDeliverableDto> CreateRequiredDeliverable(long projectId, CreateRequiredDeliverableRequest input, CancellationToken ct) => drafts.InTransactionAsync(async () =>
+    {
+        var actor = ActorId;
+        await drafts.LockProjectAsync(projectId, ct);
+        var project = await Project(projectId, actor, false, ct);
+        if (!await repository.CanManageAsync(projectId, actor, ct))
+            throw new ForbiddenException("Only the managed department staff or administrator can create required deliverables.");
+        if (project.Status != "ACTIVE" || !project.AcademicScopeActive || await repository.GetAsync(projectId, ct) is not null)
+            throw new ConflictException("Required deliverables can only be created before submission on an ACTIVE project.");
+        var title = input.Title?.Trim() ?? string.Empty;
+        if (title.Length is < 1 or > 200)
+            throw new ValidationException(new Dictionary<string, string[]> { ["title"] = ["Tiêu đề hạng mục cần nộp phải từ 1 đến 200 ký tự."] });
+        var description = string.IsNullOrWhiteSpace(input.Description) ? null : input.Description.Trim();
+        if (description is { Length: > 2000 })
+            throw new ValidationException(new Dictionary<string, string[]> { ["description"] = ["Mô tả tối đa 2000 ký tự."] });
+        var deliverableType = string.IsNullOrWhiteSpace(input.DeliverableType) ? "REPORT" : input.DeliverableType.Trim();
+        if (deliverableType.Length > 50)
+            throw new ValidationException(new Dictionary<string, string[]> { ["deliverableType"] = ["Loại hạng mục tối đa 50 ký tự."] });
+        var now = Now;
+        DateTime? dueAtUtc = input.DueAt.HasValue
+            ? (input.DueAt.Value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(input.DueAt.Value, DateTimeKind.Utc) : input.DueAt.Value.ToUniversalTime())
+            : null;
+        if (dueAtUtc.HasValue && dueAtUtc.Value <= now)
+            throw new ValidationException(new Dictionary<string, string[]> { ["dueAt"] = ["Hạn nộp phải ở thời điểm trong tương lai."] });
+
+        var (created, savedReqs) = await repository.CreateRequiredDeliverableAsync(
+            projectId, title, description, deliverableType, dueAtUtc, input.MarkAsRequired, actor, now, ct);
+        await audit.RecordAsync(new(actor, "FINAL_REQUIREMENT_DELIVERABLE_CREATED", "DELIVERABLE", created.Id,
+            new Dictionary<string, object?> { ["projectId"] = projectId, ["deliverable"] = created, ["markAsRequired"] = input.MarkAsRequired }), ct);
+        var reqItems = await repository.DeliverablesAsync(projectId, savedReqs.DeliverableIds, ct);
+        return new CreatedRequiredDeliverableDto(
+            created,
+            new FinalRequirementsDto(projectId, savedReqs.ConcurrencyToken,
+                reqItems.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray()));
+    }, ct);
+
     public Task<FinalSubmissionChecklistDto> Checklist(long projectId, CancellationToken ct) => drafts.InTransactionAsync(async () =>
     {
         var project = await Project(projectId, ActorId, true, ct);

@@ -1,10 +1,14 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using AIPMS.Application.Common.Models;
 using AIPMS.Application.Features.Academic.DTOs;
 using AIPMS.Application.Features.AccountSecurity.DTOs;
+using AIPMS.Application.Features.Deliverables.DTOs;
 using AIPMS.Application.Features.DepartmentStudents;
+using AIPMS.Application.Features.FinalSubmissions.DTOs;
 using AIPMS.Application.Features.ProjectChecklists;
 using AIPMS.Application.Features.ProjectHub;
 using AIPMS.Infrastructure.Persistence.Models;
@@ -326,5 +330,140 @@ public sealed class DepartmentStudentAndNotificationV4Tests(EvaluationDraftDatab
                 .AnyAsync(d => d.NotificationRecipient.Notification.NotificationType == "FINAL_SUBMISSION_LOCKED");
             Assert.True(lockEmailQueued);
         }
+    }
+
+    [Fact]
+    public async Task Department_creates_required_deliverable_student_uploads_and_supervisor_locks_for_evaluators()
+    {
+        var s = await database.Seed(false);
+        long supervisorUserId;
+        long finalPeriodId;
+        var now = EvaluationDraftDatabaseFixture.Now;
+        await using (var db = database.CreateContext())
+        {
+            var project = await db.Projects.Include(p => p.Team).SingleAsync(p => p.Id == s.ProjectId);
+            project.Status = "ACTIVE";
+
+            var finalPeriod = await db.ProjectPeriods
+                .FirstOrDefaultAsync(p => p.AcademicSemesterId == project.Team.AcademicSemesterId && p.PeriodType == "FINAL_SUBMISSION");
+            if (finalPeriod is null)
+            {
+                finalPeriod = new M.ProjectPeriod
+                {
+                    AcademicSemesterId = project.Team.AcademicSemesterId,
+                    Code = $"FIN_{Guid.NewGuid():N}"[..12],
+                    Name = "Bàn giao cuối kỳ",
+                    PeriodType = "FINAL_SUBMISSION",
+                    Status = "ACTIVE",
+                    StartAt = now.AddDays(-2),
+                    EndAt = now.AddDays(30),
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.ProjectPeriods.Add(finalPeriod);
+                await db.SaveChangesAsync();
+            }
+            else
+            {
+                finalPeriod.Status = "ACTIVE";
+                finalPeriod.StartAt = now.AddDays(-2);
+                finalPeriod.EndAt = now.AddDays(30);
+                await db.SaveChangesAsync();
+            }
+            finalPeriodId = finalPeriod.Id;
+
+            var gateTpl = new ReviewGateTemplate
+            {
+                ProjectPeriodId = s.PeriodId,
+                Version = 1,
+                Code = $"TPL2_{Guid.NewGuid():N}"[..16],
+                Name = "Gate Template",
+                Mode = "SINGLE_MAJOR",
+                Major = "SE",
+                Status = "PUBLISHED",
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.ReviewGateTemplates.Add(gateTpl);
+            await db.SaveChangesAsync();
+
+            db.ProjectGateInstances.Add(new ProjectGateInstance
+            {
+                ProjectId = s.ProjectId,
+                TemplateId = gateTpl.Id,
+                TemplateVersion = 1,
+                Code = "G3",
+                Sequence = 3,
+                Title = "Review Gate 3",
+                Objective = "Pre-defense readiness",
+                Status = "PASSED",
+                BlocksDefense = true,
+                WindowStart = now.AddDays(-10),
+                WindowEnd = now.AddDays(10),
+                ConcurrencyToken = Guid.NewGuid()
+            });
+            await db.SaveChangesAsync();
+
+            supervisorUserId = await db.SupervisorAssignments
+                .Where(a => a.ProjectId == s.ProjectId && a.EndedAt == null && a.IsPrimary)
+                .Select(a => a.SupervisorProfile.UserId)
+                .FirstAsync();
+        }
+
+        using var factory = new EvaluationFactory(database);
+        using var staffClient = factory.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["DEPARTMENT_STAFF"]);
+        using var leaderClient = factory.CreateAuthenticatedClient(s.Scope.Users.Student, roles: ["STUDENT"]);
+        using var supervisorClient = factory.CreateAuthenticatedClient(supervisorUserId, roles: ["LECTURER"]);
+
+        // 1. Student cannot create department required deliverable (403)
+        var forbiddenRes = await leaderClient.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission/requirements/deliverables",
+            new CreateRequiredDeliverableRequest("Unauthorized item"));
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenRes.StatusCode);
+
+        // 2. Department staff creates required deliverable -> 201 & auto-added to FinalSubmissionRequirements
+        var created = await ReadJson<CreatedRequiredDeliverableDto>(await staffClient.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission/requirements/deliverables",
+            new CreateRequiredDeliverableRequest("Báo cáo khóa luận tổng hợp", "Nộp bản PDF chuẩn", "REPORT", null, true)));
+        Assert.Equal("Báo cáo khóa luận tổng hợp", created.Deliverable.Title);
+        Assert.True(created.Deliverable.IsSupervisorCreated);
+        Assert.Contains(created.Requirements.Items, i => i.DeliverableId == created.Deliverable.Id);
+
+        // 3. Student uploads file directly into department-created deliverable (even when only FINAL_SUBMISSION window is active)
+        using var form = new MultipartFormDataContent();
+        var fileBytes = new ByteArrayContent(Encoding.UTF8.GetBytes("%PDF-1.4\nFinal thesis PDF content\n%%EOF"));
+        fileBytes.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        form.Add(fileBytes, "file", "BaoCaoTongHop.pdf");
+        form.Add(new StringContent("0"), "expectedLatestVersion");
+        var version = await ReadJson<DeliverableVersionDto>(await leaderClient.PostAsync(
+            $"/api/v1/deliverables/{created.Deliverable.Id}/versions", form));
+        Assert.Equal(1, version.VersionNumber);
+
+        // 4. Student saves final draft with the uploaded version and requests GVHD 2-step lock
+        var draft = await ReadJson<FinalSubmissionDraftDto>(await leaderClient.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission-draft",
+            new CreateFinalSubmissionDraftRequest(finalPeriodId, "Nhóm đã nộp đủ báo cáo", [version.Id])));
+        var requested = await ReadJson<PreDefenseLockStatusDto>(await leaderClient.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission/request-lock",
+            new RequestFinalLockRequest(draft.ConcurrencyToken)));
+        Assert.Equal("PENDING_SUPERVISOR_LOCK", requested.LockWorkflowStatus);
+
+        // 5. GVHD Chính approves & signs lock -> transitions to FINAL_SUBMISSION and notifies Department Staff for evaluator assignment
+        var locked = await ReadJson<PreDefenseLockStatusDto>(await supervisorClient.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission/supervisor-lock",
+            new SupervisorFinalLockDecisionRequest("LOCK", "Đủ điều kiện chuyển Khoa chấm", requested.DraftConcurrencyToken)));
+        Assert.Equal("LOCKED", locked.LockWorkflowStatus);
+        Assert.Equal("FINAL_SUBMISSION", locked.ProjectStatus);
+
+        await using var verify = database.CreateContext();
+        var lockedNotif = await verify.Notifications.AsNoTracking()
+            .Where(n => n.RelatedEntityId == s.ProjectId && n.NotificationType == "FINAL_SUBMISSION_LOCKED")
+            .OrderByDescending(n => n.Id)
+            .FirstAsync();
+        Assert.Contains("phân công người chấm", lockedNotif.Content);
+        Assert.True(await verify.NotificationRecipients.AsNoTracking()
+            .AnyAsync(r => r.NotificationId == lockedNotif.Id && r.UserId == s.Scope.Users.Staff));
     }
 }

@@ -196,6 +196,12 @@ public sealed class NotificationEmailEnrichmentTests
         var staffAppeal = await NotificationEmailEnricher.EnrichAsync(
             db, reportDelivery, userId: 5, "APPEAL_REQUESTED", "PROJECT", 10, baseUrl, Ct);
         Assert.Equal("https://aipims.khaidz.com/review/projects/10/corrections", staffAppeal.ActionUrl);
+
+        // 5. Final submission locked by GVHD -> routes department staff straight to evaluator assignment
+        var staffLocked = await NotificationEmailEnricher.EnrichAsync(
+            db, reportDelivery, userId: 5, "FINAL_SUBMISSION_LOCKED", "PROJECT", 10, baseUrl, Ct);
+        Assert.Equal("https://aipims.khaidz.com/department/projects/10/evaluators", staffLocked.ActionUrl);
+        Assert.Equal("Phân công người chấm ngay", staffLocked.ActionLabel);
     }
 
     [Fact]

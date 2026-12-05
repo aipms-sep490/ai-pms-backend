@@ -143,10 +143,18 @@ internal sealed class DeliverableRepository(AipmsDbContext db, IConfiguration co
     public async Task<bool> HasExecutionWindowAsync(long semesterId, DateTime now, CancellationToken ct)
     {
         var day = DateOnly.FromDateTime(now);
-        return await db.ProjectPeriods.CountAsync(p => p.AcademicSemesterId == semesterId
+        var executionCount = await db.ProjectPeriods.CountAsync(p => p.AcademicSemesterId == semesterId
             && p.PeriodType == "EXECUTION" && p.Status == "ACTIVE" && p.StartAt <= now && now < p.EndAt
             && p.AcademicSemester.Status == "ACTIVE" && p.AcademicSemester.StartDate <= day && day <= p.AcademicSemester.EndDate
-            && p.AcademicSemester.Organization.IsActive, ct) == 1;
+            && p.AcademicSemester.Organization.IsActive, ct);
+        if (executionCount == 1) return true;
+        if (executionCount > 1) return false;
+
+        var finalCount = await db.ProjectPeriods.CountAsync(p => p.AcademicSemesterId == semesterId
+            && p.PeriodType == "FINAL_SUBMISSION" && p.Status == "ACTIVE" && p.StartAt <= now && now < p.EndAt
+            && p.AcademicSemester.Status == "ACTIVE" && p.AcademicSemester.StartDate <= day && day <= p.AcademicSemester.EndDate
+            && p.AcademicSemester.Organization.IsActive, ct);
+        return finalCount == 1;
     }
 
     public Task<bool> MilestoneBelongsAsync(long id, long projectId, CancellationToken ct) =>

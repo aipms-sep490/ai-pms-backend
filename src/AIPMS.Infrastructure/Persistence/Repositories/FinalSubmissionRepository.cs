@@ -133,6 +133,82 @@ internal sealed class FinalSubmissionRepository(AipmsDbContext db) : IFinalSubmi
         return new(row.ConcurrencyToken.ToString("N"), ids.Order().ToArray());
     }
 
+    public async Task<(AIPMS.Application.Features.Deliverables.DTOs.DeliverableDto Deliverable, FinalRequirementsRecord Requirements)> CreateRequiredDeliverableAsync(
+        long projectId,
+        string title,
+        string? description,
+        string? deliverableType,
+        DateTime? dueAt,
+        bool markAsRequired,
+        long actorId,
+        DateTime now,
+        CancellationToken ct)
+    {
+        RequireTransaction();
+        var item = new AIPMS.Infrastructure.Persistence.Generated.Models.Deliverable
+        {
+            ProjectId = projectId,
+            Title = title,
+            Description = description,
+            DeliverableType = string.IsNullOrWhiteSpace(deliverableType) ? "REPORT" : deliverableType,
+            DueAt = dueAt,
+            Status = "OPEN",
+            CreatedBy = actorId,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.Deliverables.Add(item);
+        await db.SaveChangesAsync(ct);
+
+        FinalRequirementsRecord reqRecord;
+        if (markAsRequired)
+        {
+            var existing = await db.Set<FinalSubmissionRequirements>().Include(r => r.Items)
+                .SingleOrDefaultAsync(r => r.ProjectId == projectId, ct);
+            var ids = existing?.Items.Select(i => i.DeliverableId).Append(item.Id).Distinct().Order().ToArray()
+                ?? [item.Id];
+            reqRecord = await ConfigureAsync(projectId, ids, actorId, now, ct);
+        }
+        else
+        {
+            var existing = await RequirementsAsync(projectId, ct);
+            reqRecord = existing ?? new FinalRequirementsRecord(string.Empty, []);
+        }
+
+        // Notify active team students & primary supervisor about the newly created mandatory deliverable
+        var studentIds = await Services.Projects.V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
+        var supIds = await Services.Projects.V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+        var projectInfo = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.Code, p.Title })
+            .FirstOrDefaultAsync(ct);
+        var actorName = await db.Users.AsNoTracking()
+            .Where(u => u.Id == actorId)
+            .Select(u => u.FullName)
+            .FirstOrDefaultAsync(ct);
+        var projectFull = Services.Projects.NotificationDetailFormatter.FormatProject(projectInfo?.Code, projectInfo?.Title);
+        var notifTitle = Services.Projects.NotificationDetailFormatter.Truncate(
+            $"Hạng mục bàn giao mới{(string.IsNullOrWhiteSpace(projectInfo?.Code) ? "" : $" ({projectInfo.Code})")}: {title}");
+        var notifBody = Services.Projects.NotificationDetailFormatter.BuildBody(
+            $"Khoa/Bộ môn đã tạo hạng mục cần nộp \"{title}\" cho đồ án {projectFull}. Nhóm vui lòng tải tệp lên tại mục Bàn giao cuối kỳ trước khi gửi GVHD Chính ký khóa.",
+            [
+                ("Đồ án", projectFull),
+                ("Hạng mục cần nộp", title),
+                ("Phân loại", markAsRequired ? "Bắt buộc bàn giao cuối kỳ" : "Tùy chọn"),
+                ("Hạn nộp", dueAt.HasValue ? $"{Services.Projects.NotificationDetailFormatter.FormatVnDateTime(dueAt.Value)} (Việt Nam, UTC+7)" : null),
+                ("Người tạo", actorName)
+            ]);
+        await Services.Projects.V4WorkflowNotificationHelper.EmitAsync(
+            db, actorId, "PROJECT_UPDATED", notifTitle, notifBody,
+            "PROJECT", projectId, studentIds.Concat(supIds), now, enqueueEmail: false, ct);
+
+        var dto = await db.Deliverables.AsNoTracking()
+            .Where(d => d.Id == item.Id)
+            .Select(DeliverableMapper.Projection)
+            .SingleAsync(ct);
+        return (dto, reqRecord);
+    }
+
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
     private static FinalSubmissionRecord Map(FinalSubmission row) => new(row.Id, row.ProjectId, row.ProjectPeriodId,
         row.SubmittedBy, Utc(row.SubmittedAt), Utc(row.Deadline), row.Notes, row.DraftConcurrencyToken.ToString("N"),

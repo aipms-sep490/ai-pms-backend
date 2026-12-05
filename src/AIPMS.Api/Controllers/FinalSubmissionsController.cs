@@ -28,6 +28,14 @@ public sealed class FinalSubmissionsController(ISender sender) : ControllerBase
     public async Task<ActionResult<FinalRequirementsDto>> Configure(long projectId, ConfigureFinalRequirementsRequest request, CancellationToken ct) =>
         Ok(await sender.Send(new ConfigureFinalRequirementsCommand(projectId, request), ct));
 
+    [HttpPost("requirements/deliverables")]
+    [ProducesResponseType<CreatedRequiredDeliverableDto>(201)]
+    public async Task<ActionResult<CreatedRequiredDeliverableDto>> CreateRequiredDeliverable(long projectId, CreateRequiredDeliverableRequest request, CancellationToken ct)
+    {
+        var result = await sender.Send(new CreateRequiredDeliverableCommand(projectId, request), ct);
+        return Created($"/api/v1/deliverables/{result.Deliverable.Id}", result);
+    }
+
     [HttpGet("checklist")]
     [ProducesResponseType<FinalSubmissionChecklistDto>(200)]
     public async Task<ActionResult<FinalSubmissionChecklistDto>> Checklist(long projectId, CancellationToken ct) =>

@@ -844,8 +844,12 @@ internal sealed partial class ProjectChecklistService
         var lockProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
         var lockTitle = NotificationDetailFormatter.Truncate($"Hồ sơ bàn giao cuối kỳ đã được khóa - Đồ án {project.Code}");
         var lockLead = forceLockedBy.HasValue
-            ? $"Khoa chủ trì đã thực hiện khóa cưỡng chế gói bàn giao cuối kỳ và hồ sơ chấm nguội của đồ án {lockProjectFull}."
-            : $"GVHD Chính đã kiểm tra và ký khóa gói bàn giao cuối kỳ cùng hồ sơ chấm nguội (Bước 2) của đồ án {lockProjectFull}. Đồ án đã sẵn sàng cho giai đoạn chấm điểm.";
+            ? $"Khoa chủ trì đã thực hiện khóa cưỡng chế gói bàn giao cuối kỳ và hồ sơ chấm nguội của đồ án {lockProjectFull}. Đồ án đã sẵn sàng để Khoa/Bộ môn phân công người chấm."
+            : $"GVHD Chính đã kiểm tra và ký khóa gói bàn giao cuối kỳ cùng hồ sơ chấm nguội (Bước 2) của đồ án {lockProjectFull}. Đồ án đã tự động chuyển sang Khoa/Bộ môn để phân công người chấm.";
+        var coldLockedCount = coldPkg is null
+            ? 0
+            : await db.Set<ColdChecklistItem>().AsNoTracking()
+                .CountAsync(i => i.PackageId == coldPkg.Id && (i.WaivedStatus == null || i.WaivedStatus != "WAIVED_WITHDRAWN"), ct);
         var lockContent = NotificationDetailFormatter.BuildBody(
             lockLead,
             [
@@ -853,7 +857,9 @@ internal sealed partial class ProjectChecklistService
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(lockTeam?.Code, lockTeam?.Name)),
                 ("Hình thức khóa", forceLockedBy.HasValue ? "Khóa cưỡng chế bởi Khoa chủ trì" : "Ký khóa xác nhận bởi GVHD Chính"),
                 ("Người thực hiện", lockActorName),
-                ("Số hạng mục đã khóa", $"{existingSub.Items.Count} hạng mục bàn giao"),
+                ("Hạng mục bàn giao đã khóa", $"{existingSub.Items.Count} hạng mục bàn giao"),
+                ("Hồ sơ Chấm nguội đã khóa", coldLockedCount > 0 ? $"{coldLockedCount} đầu mục báo cáo Chấm nguội" : null),
+                ("Bước tiếp theo", "Khoa/Bộ môn phân công người chấm (Chấm nguội & Bảo vệ)"),
                 ("Thời điểm khóa", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
                 ("Lý do", forceLockedBy.HasValue ? forceReason : null)
             ]);
