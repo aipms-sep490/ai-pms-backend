@@ -184,7 +184,10 @@ internal sealed partial class AcademicKnowledgeService(
         if (request.ToolMode == "PROGRESS" && files.Count > 0) throw new ArgumentException("Chế độ tiến độ dùng dữ liệu hệ thống; hãy bỏ tệp đính kèm.");
         if (request.PageContext?.Length > 160) throw new ArgumentException("Page context too long.");
         var documentTool = request.ToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP";
-        var expectedDraftKind = request.DraftKind ?? (documentTool ? request.ToolMode : null);
+        var inferredDraftKind = request.DraftKind is null && request.ToolMode is null
+            ? AssistantMeetingDraftParser.InferImplicitDraftKind(query)
+            : null;
+        var expectedDraftKind = request.DraftKind ?? (documentTool ? request.ToolMode : inferredDraftKind);
         var conversation = request.ConversationId.HasValue ? await OwnedConversationAsync(request.ConversationId.Value, ct) : null;
         if (conversation != null && (conversation.ProjectId != request.ProjectId || conversation.Scope != scope || conversation.Revision != request.ExpectedRevision))
             throw new ConflictException("Hội thoại đã thay đổi. Mở lại lịch sử trước khi gửi.", "AI_CONVERSATION_STALE");
@@ -219,9 +222,10 @@ internal sealed partial class AcademicKnowledgeService(
         var localDeterministicDraft = isLocalProvider && expectedDraftKind is not null;
         var projectWeeklyDraft = request.ToolMode == "WEEKLY_REPORT" && request.ProjectId.HasValue;
         var skipProviderDraft = isLocalProvider;
-        if (emit != null && !(scope == "PROJECT" || documentTool || localDeterministicDraft))
+        var skipPolicyRetrieval = scope == "PROJECT" || documentTool || localDeterministicDraft || expectedDraftKind == "MEETING";
+        if (emit != null && !skipPolicyRetrieval)
             await emit(new("status", "Đang tra cứu kho tài liệu học vụ…"));
-        var citations = scope == "PROJECT" || documentTool || localDeterministicDraft ? Array.Empty<KnowledgeCitationDto>() : await RetrieveCitationsAsync(retrievalQuery, actor.DepartmentId, request.ProjectId, ct);
+        var citations = skipPolicyRetrieval ? Array.Empty<KnowledgeCitationDto>() : await RetrieveCitationsAsync(retrievalQuery, actor.DepartmentId, request.ProjectId, ct);
         // Draft tools may use authorized project facts when a remote model is
         // configured, but a local deterministic draft must never surface raw
         // project evidence as an unrelated answer.
@@ -387,7 +391,7 @@ internal sealed partial class AcademicKnowledgeService(
                     academicSetupContext,
                     projectContext = request.ToolMode == "WEEKLY_REPORT" ? context?.FormattedEvidenceText : null,
                     fileSources, conversationHistory = memory,
-                    pageContext = request.PageContext, draftKind = request.DraftKind, expectedDraftKind, toolMode = request.ToolMode,
+                    pageContext = request.PageContext, draftKind = request.DraftKind ?? inferredDraftKind, expectedDraftKind, toolMode = request.ToolMode,
                     currentUser = new { displayName = actor.FullName },
                     currentTime = new { iso8601 = localTime.ToString("O"), weekday = localTime.DayOfWeek.ToString(), timeZone = "Asia/Ho_Chi_Minh" }
                 });
@@ -409,7 +413,8 @@ internal sealed partial class AcademicKnowledgeService(
                         {
                             activeSystem += " MANDATORY MEETING DRAFT SCHEMA: You MUST include `draft` with a non-null nested `meeting` object: " +
                                 "{\"draft\":{\"kind\":\"MEETING\",\"title\":\"...\",\"description\":\"...\",\"meeting\":{\"startAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"endAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"meetingDeliveryMode\":\"ONSITE|REMOTE|HYBRID or null\",\"videoChannel\":\"NONE|IN_APP_VIDEO|EXTERNAL_LINK or null\",\"location\":\"... or null\",\"onlineUrl\":\"https://... or null\",\"inviteAll\":true|false}}}. " +
-                                "Resolve relative Vietnam dates/times using `currentTime` (+07:00). Never omit `draft.meeting` and never flatten its fields onto `draft`.";
+                                "Resolve relative Vietnam dates/times using `currentTime` (+07:00). Never omit `draft.meeting` and never flatten its fields onto `draft`. " +
+                                "Set `answerType` to \"GENERAL\" and `insufficientEvidence` to false unless citing explicit PROJECT-n facts; concisely summarize the drafted meeting details in Vietnamese and remind the user to review and save on the meeting form (never claim the meeting is already created or invitations already sent).";
                         }
                         if (expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP")
                         {
@@ -538,8 +543,12 @@ internal sealed partial class AcademicKnowledgeService(
                         if (expectedDraftKind != null && result.TryGetProperty("draft", out var action))
                         {
                             draft = AssistantActionDraftParser.Parse(action, expectedDraftKind);
-                            if (expectedDraftKind == "MEETING" && draft is not null)
-                                draft = draft with { Meeting = AssistantMeetingDraftParser.ParseForAssistant(action, query, localTime) };
+                            if (expectedDraftKind == "MEETING")
+                            {
+                                draft = draft is not null
+                                    ? draft with { Meeting = AssistantMeetingDraftParser.ParseForAssistant(action, query, localTime) }
+                                    : AssistantMeetingDraftParser.TryRecoverDraft(action, query, localTime);
+                            }
                             else if (expectedDraftKind == "TASK" && draft is not null)
                                 draft = AssistantTaskTaxonomyHelper.EnrichTaskDraftForAssistant(draft, action, query, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary);
                             else if (expectedDraftKind == "WORK_PLAN" && draft?.Tasks is { Count: > 0 })
@@ -671,7 +680,7 @@ internal sealed partial class AcademicKnowledgeService(
             answerType == "ATTACHMENT" ? "Dựa trên tệp bạn gửi; chưa được xác minh là tài liệu học vụ chính thức." :
             status == "INSUFFICIENT_EVIDENCE" ? "Không đủ căn cứ cho câu hỏi này; không suy đoán thông tin còn thiếu." : null;
         if (request.ToolMode == "REPORT_REVIEW") limitation = "Nhận xét tham khảo theo rubric đã chọn; không phải điểm số hoặc kết luận chấm chính thức. " + limitation;
-        if (request.ToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP") limitation = "Bản nháp do AI hỗ trợ. Kiểm tra và chỉnh sửa trước khi xác nhận áp dụng vào hệ thống. " + limitation;
+        if (request.ToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP" || draft?.Kind == "MEETING") limitation = "Bản nháp do AI hỗ trợ. Kiểm tra và chỉnh sửa trước khi xác nhận áp dụng vào hệ thống. " + limitation;
         followUpSuggestions ??= BuildDefaultFollowUps(request.ToolMode, answerType, request.ProjectId.HasValue, draft?.Kind);
         var response = new AcademicAssistantResponseDto(answer, answerType, citations, projectEvidence,
             status == "INSUFFICIENT_EVIDENCE", limitation, status, completed, Attachments: selectedAttachments,
@@ -1039,6 +1048,8 @@ internal sealed partial class AcademicKnowledgeService(
     {
         if (toolMode == "PROGRESS")
             return ["Lập danh sách ưu tiên xử lý các việc quá hạn", "Soạn báo cáo tiến độ tuần từ dữ liệu trên", "Họp gần nhất nhóm đã chốt những gì?"];
+        if (draftKind == "MEETING")
+            return ["Đổi sang họp online qua Video trong PMS", "Bổ sung nội dung thảo luận chi tiết hơn cho cuộc họp"];
         if (draftKind == "PROJECT_SETUP")
             return ["Giải thích cách phân bổ task cho từng thành viên", "Bổ sung thêm tiêu chí nghiệm thu cho mốc tiếp theo"];
         if (draftKind == "RUBRIC_SETUP")
@@ -1127,10 +1138,16 @@ internal sealed partial class AcademicKnowledgeService(
         var labels = availableLabels ?? Projects.ProjectLabelService.GetDefaultLabelSlugs(isInterdisciplinary);
         var majors = projectMajors ?? Array.Empty<(string Code, string Name)>();
         const string missing = "[Cần bổ sung]";
+        var localMeeting = kind == "MEETING"
+            ? AssistantMeetingDraftParser.EnrichFromQuery(null, query, clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7)))
+            : null;
+        var (localMeetingTitle, localMeetingDescription) = localMeeting is not null
+            ? AssistantMeetingDraftParser.BuildLocalDraftContent(query, localMeeting)
+            : (string.Empty, string.Empty);
         var title = kind switch
         {
             "TASK" => "Nháp công việc",
-            "MEETING" => "Nháp cuộc họp",
+            "MEETING" => localMeetingTitle,
             "WEEKLY_REPORT" => "Nháp báo cáo tuần",
             "MEETING_MINUTES" => "Nháp biên bản họp",
             "WORK_PLAN" => "Nháp kế hoạch làm việc",
@@ -1177,6 +1194,7 @@ internal sealed partial class AcademicKnowledgeService(
         }
         var description = kind switch
         {
+            "MEETING" => localMeetingDescription,
             "WEEKLY_REPORT" => WeeklyReportDescription(report!, context),
             "MEETING_MINUTES" => $"Nội dung thảo luận: {missing}\nQuyết định: {missing}\nViệc cần làm: {missing}",
             "WORK_PLAN" => $"Mục tiêu: {missing}\nSản phẩm bàn giao: {missing}\nMốc thời gian: {missing}\n\nChưa có đầu việc đủ cụ thể để tách thành task.",
@@ -1191,7 +1209,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (!string.IsNullOrWhiteSpace(notes)) description += $"\n\nGhi chú bạn cung cấp:\n{notes}";
         var tasks = kind == "WORK_PLAN" ? Array.Empty<AssistantDraftDto>() : null;
         var built = new AssistantDraftDto(kind, title, description,
-            Meeting: kind == "MEETING" ? AssistantMeetingDraftParser.EnrichFromQuery(null, query, clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7))) : null,
+            Meeting: localMeeting,
             Task: kind == "TASK" ? new AssistantTaskDraftDto(null, null, null, Array.Empty<string>(), null) : null,
             Report: report, Tasks: tasks, SetupPlan: setupPlan, RubricSetup: rubricSetup,
             ReviewGateSetup: reviewGateSetup, TopicBatchSetup: topicBatchSetup, ColdTemplateSetup: coldTemplateSetup,
