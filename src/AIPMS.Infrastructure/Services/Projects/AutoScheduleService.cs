@@ -57,7 +57,8 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
             .Select(r => new { r.Id, r.ConcurrencyToken }).ToArrayAsync(ct);
         var gateSessions = await db.Set<GateSessionScript>().AsNoTracking().OrderBy(s => s.Id)
             .Select(s => new { s.Id, s.ConcurrencyToken }).ToArrayAsync(ct);
-        var gates = await db.ProjectGateInstances.AsNoTracking().Where(g => g.Sequence == 3 || g.Sequence == 4)
+        var gates = await db.ProjectGateInstances.AsNoTracking()
+            .Where(g => g.Sequence == 3 || g.Sequence == 4 || (g.Sequence < 4 && g.BlocksDefense))
             .OrderBy(g => g.Id).Select(g => new { g.Id, g.ConcurrencyToken }).ToArrayAsync(ct);
         var text = string.Join('|', sessions.Select(s => $"s{s.Id}:{s.ConcurrencyToken:N}")) + "/"
             + string.Join('|', rooms.Select(r => $"r{r.Id}:{r.ConcurrencyToken:N}")) + "/"
@@ -81,6 +82,7 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
     }
 
     private async Task<(Dictionary<long, Candidate> Candidates, Dictionary<long, Room> Rooms, DefenseScheduleConflict[] Issues)> Load(long periodId,
+        AIPMS.Infrastructure.Persistence.Generated.Models.ProjectPeriod schedulingPeriod,
         long? departmentId, IReadOnlyList<long> roomIds, CancellationToken ct)
     {
         var snapshots = await db.Set<ProjectRegistrationSnapshot>().AsNoTracking()
@@ -115,19 +117,104 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
         var majors = await db.ProjectMajors.AsNoTracking().Where(m => projectIds.Contains(m.ProjectId))
             .Select(m => new { m.ProjectId, m.MajorId }).ToArrayAsync(ct);
         var gates = await db.ProjectGateInstances.AsNoTracking()
-            .Where(g => projectIds.Contains(g.ProjectId) && (g.Sequence == 3 || g.Sequence == 4))
+            .Where(g => projectIds.Contains(g.ProjectId) && (g.Sequence == 3 || g.Sequence == 4 || (g.Sequence < 4 && g.BlocksDefense)))
             .ToArrayAsync(ct);
+        var projectsMissingGate4 = projects
+            .Where(p => !gates.Any(g => g.ProjectId == p.Id && g.Sequence == 4))
+            .ToArray();
+        var fallbackEvalWindowsBySemester = new Dictionary<long, (DateTime StartUtc, DateTime EndUtc)>();
+        var fallbackSnapshotWindowsByProject = new Dictionary<long, (DateTime StartUtc, DateTime EndUtc)>();
+        if (projectsMissingGate4.Length > 0)
+        {
+            var semesterIds = projectsMissingGate4.Select(p => p.Team.AcademicSemesterId).Distinct().ToArray();
+            var evalPeriods = await db.ProjectPeriods.AsNoTracking()
+                .Where(p => semesterIds.Contains(p.AcademicSemesterId)
+                    && p.PeriodType == "EVALUATION"
+                    && p.Status != "CANCELLED"
+                    && p.EndAt > p.StartAt)
+                .OrderByDescending(p => p.EnableDefenseRoomScheduling)
+                .ThenByDescending(p => p.Status == "ACTIVE")
+                .ThenByDescending(p => p.Id)
+                .Select(p => new { p.AcademicSemesterId, p.StartAt, p.EndAt })
+                .ToArrayAsync(ct);
+            foreach (var eval in evalPeriods)
+                fallbackEvalWindowsBySemester.TryAdd(eval.AcademicSemesterId, (OfflineGateEligibility.AsUtc(eval.StartAt), OfflineGateEligibility.AsUtc(eval.EndAt)));
+
+            var preferredValid = schedulingPeriod.Status != "CANCELLED" && schedulingPeriod.EndAt > schedulingPeriod.StartAt;
+            var missingWithoutWindow = projectsMissingGate4
+                .Where(p => !fallbackEvalWindowsBySemester.ContainsKey(p.Team.AcademicSemesterId)
+                    && !(preferredValid && schedulingPeriod.AcademicSemesterId == p.Team.AcademicSemesterId))
+                .Select(p => p.Id)
+                .ToArray();
+            if (missingWithoutWindow.Length > 0)
+            {
+                var latestSnapshots = await db.Set<ProjectRegistrationSnapshot>().AsNoTracking()
+                    .Where(s => missingWithoutWindow.Contains(s.ProjectId))
+                    .OrderByDescending(s => s.Id)
+                    .Select(s => new { s.ProjectId, s.ProjectPeriodId })
+                    .ToArrayAsync(ct);
+                var snapshotPeriodByProject = new Dictionary<long, long>();
+                foreach (var snap in latestSnapshots)
+                    snapshotPeriodByProject.TryAdd(snap.ProjectId, snap.ProjectPeriodId);
+                var snapPeriodIds = snapshotPeriodByProject.Values.Distinct().ToArray();
+                if (snapPeriodIds.Length > 0)
+                {
+                    var snapPeriods = await db.ProjectPeriods.AsNoTracking()
+                        .Where(p => snapPeriodIds.Contains(p.Id) && p.Status != "CANCELLED" && p.EndAt > p.StartAt)
+                        .Select(p => new { p.Id, p.StartAt, p.EndAt })
+                        .ToDictionaryAsync(p => p.Id, ct);
+                    foreach (var pair in snapshotPeriodByProject)
+                    {
+                        if (snapPeriods.TryGetValue(pair.Value, out var sp))
+                            fallbackSnapshotWindowsByProject[pair.Key] = (OfflineGateEligibility.AsUtc(sp.StartAt), OfflineGateEligibility.AsUtc(sp.EndAt));
+                    }
+                }
+            }
+        }
         var candidates = new Dictionary<long, Candidate>();
         var issues = new List<DefenseScheduleConflict>();
         foreach (var project in projects)
         {
-            if (!gates.Any(g => g.ProjectId == project.Id && g.Sequence == 3 && g.Status == "PASSED"))
+            if (!gates.Any(g => g.ProjectId == project.Id && g.Sequence == 3 && g.Status == "PASSED")
+                || gates.Any(g => g.ProjectId == project.Id && g.Sequence < 4 && g.BlocksDefense && g.Status != "PASSED"))
             { issues.Add(new(project.Id, "REVIEW_GATE_3_NOT_PASSED", project.Code, project.Title)); continue; }
             var r4 = gates.SingleOrDefault(g => g.ProjectId == project.Id && g.Sequence == 4);
-            if (r4?.WindowStart is null || r4.WindowEnd is null || r4.WindowEnd <= r4.WindowStart)
+            DateTime windowStartUtc;
+            DateTime windowEndUtc;
+            if (r4 is not null)
+            {
+                if (r4.WindowStart is null || r4.WindowEnd is null || r4.WindowEnd <= r4.WindowStart)
+                { issues.Add(new(project.Id, "DEFENSE_GATE_WINDOW_REQUIRED", project.Code, project.Title)); continue; }
+                if (r4.Status is "PASSED" or "FAILED" or "REJECTED")
+                { issues.Add(new(project.Id, "DEFENSE_GATE_CLOSED", project.Code, project.Title)); continue; }
+                windowStartUtc = OfflineGateEligibility.AsUtc(r4.WindowStart.Value);
+                windowEndUtc = OfflineGateEligibility.AsUtc(r4.WindowEnd.Value);
+            }
+            else if (schedulingPeriod.PeriodType == "EVALUATION"
+                && schedulingPeriod.AcademicSemesterId == project.Team.AcademicSemesterId
+                && schedulingPeriod.Status != "CANCELLED"
+                && schedulingPeriod.EndAt > schedulingPeriod.StartAt)
+            {
+                windowStartUtc = OfflineGateEligibility.AsUtc(schedulingPeriod.StartAt);
+                windowEndUtc = OfflineGateEligibility.AsUtc(schedulingPeriod.EndAt);
+            }
+            else if (fallbackEvalWindowsBySemester.TryGetValue(project.Team.AcademicSemesterId, out var evalWindow))
+            {
+                (windowStartUtc, windowEndUtc) = evalWindow;
+            }
+            else if (schedulingPeriod.AcademicSemesterId == project.Team.AcademicSemesterId
+                && schedulingPeriod.Status != "CANCELLED"
+                && schedulingPeriod.EndAt > schedulingPeriod.StartAt)
+            {
+                windowStartUtc = OfflineGateEligibility.AsUtc(schedulingPeriod.StartAt);
+                windowEndUtc = OfflineGateEligibility.AsUtc(schedulingPeriod.EndAt);
+            }
+            else if (fallbackSnapshotWindowsByProject.TryGetValue(project.Id, out var snapshotWindow))
+            {
+                (windowStartUtc, windowEndUtc) = snapshotWindow;
+            }
+            else
             { issues.Add(new(project.Id, "DEFENSE_GATE_WINDOW_REQUIRED", project.Code, project.Title)); continue; }
-            if (r4.Status is "PASSED" or "FAILED" or "REJECTED")
-            { issues.Add(new(project.Id, "DEFENSE_GATE_CLOSED", project.Code, project.Title)); continue; }
             var committee = committees.SingleOrDefault(c => c.ProjectId == project.Id);
             if (committee is null) { issues.Add(new(project.Id, "DEFENSE_COMMITTEE_REQUIRED", project.Code, project.Title)); continue; }
             var coldProgress = await cold.ProgressCore(project.Id, ct, system: true);
@@ -140,8 +227,8 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
                 projMajors.FirstOrDefault() is > 0 ? projMajors[0] : null,
                 project.Team.TeamMembers.Count(m => m.LeftAt == null) + members.Length,
                 members, supervisors.Where(s => s.ProjectId == project.Id).Select(s => s.UserId).Distinct().ToArray(),
-                new DateTimeOffset(DateTime.SpecifyKind(r4.WindowStart.Value, DateTimeKind.Utc)),
-                new DateTimeOffset(DateTime.SpecifyKind(r4.WindowEnd.Value, DateTimeKind.Utc)),
+                new DateTimeOffset(windowStartUtc),
+                new DateTimeOffset(windowEndUtc),
                 isInterdisciplinary));
         }
         var rooms = await db.Set<Room>().AsNoTracking().Where(r => roomIds.Contains(r.Id) && r.Status == "ACTIVE")
@@ -217,7 +304,7 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
         var earliest = DefenseSchedulingRules.SlotV4(input.StartDate, 1, false).Start;
         var latest = DefenseSchedulingRules.SlotV4(input.EndDate, 8, false).End;
         if (earliest.UtcDateTime <= Now || input.EndDate.Year > 2200) throw Invalid("Defense dates must be in the future.");
-        var (candidates, rooms, issues) = await Load(periodId, departmentId, input.RoomIds, ct);
+        var (candidates, rooms, issues) = await Load(periodId, schedulingPeriod, departmentId, input.RoomIds, ct);
         if (rooms.Count != input.RoomIds.Count) throw new ConflictException("Selected rooms must be active and available.", "DEFENSE_ROOM_UNAVAILABLE");
         var occupied = await Existing(earliest, latest, ct);
         var calendar = await Calendar(periodId, ct);
@@ -277,7 +364,7 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
         if (lockResult.Single() < 0) throw new ConflictException("Defense schedule is busy; retry.", "DEFENSE_SCHEDULE_BUSY");
         if (input.ConcurrencyToken != await Revision(ct)) throw new ConflictException("Defense schedule changed; preview again.", "DEFENSE_SCHEDULE_STALE");
         var roomIds = input.Allocations.Select(a => a.RoomId).Distinct().ToArray();
-        var (candidates, rooms, _) = await Load(periodId, departmentId, roomIds, ct);
+        var (candidates, rooms, _) = await Load(periodId, schedulingPeriod, departmentId, roomIds, ct);
         if (rooms.Count != roomIds.Length) throw new ConflictException("A selected room is unavailable.", "DEFENSE_ROOM_UNAVAILABLE");
         var calendar = await Calendar(periodId, ct);
         var from = input.Allocations.Min(a => a.StartAt); var to = input.Allocations.Max(a => a.EndAt);
