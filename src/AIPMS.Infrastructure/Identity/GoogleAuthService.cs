@@ -65,6 +65,7 @@ internal sealed class GoogleAuthService(AipmsDbContext db, IGoogleIdentityVerifi
                         Email = identity.Email, CreatedAt = enrolledAt, UpdatedAt = enrolledAt };
                     db.UserExternalLogins.Add(link);
                     user.GoogleEnrollmentPending = false;
+                    user.MustChangePassword = false;
                     await db.SaveChangesAsync(ct);
                     await AuditAsync(user.Id, "AUTH_GOOGLE_ENROLLED", "SUCCESS", ct);
                 }

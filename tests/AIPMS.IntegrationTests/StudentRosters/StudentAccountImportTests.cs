@@ -123,6 +123,8 @@ public sealed class StudentAccountImportTests(TeamDatabaseFixture database) : IC
         await using var db1 = database.CreateContext();
         var verifiedUser = await db1.Users.SingleAsync(u => u.Email == verifiedInput.Email);
         Assert.Equal("VERIFIED", verifiedUser.AcademicProfileStatus);
+        Assert.True(verifiedUser.GoogleEnrollmentPending);
+        Assert.True(verifiedUser.MustChangePassword);
         Assert.Equal(admin, verifiedUser.AcademicProfileReviewedBy);
         Assert.True(await db1.AcademicProfileVerifications.AnyAsync(v => v.UserId == verifiedUser.Id && v.Status == "VERIFIED"));
 

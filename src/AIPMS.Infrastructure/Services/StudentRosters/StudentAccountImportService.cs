@@ -140,7 +140,7 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                     AcademicProfileStatus = request.MarkProfilesVerified ? "VERIFIED" : "PENDING",
                     AcademicProfileReviewedBy = request.MarkProfilesVerified ? actor : null,
                     AcademicProfileReviewedAt = request.MarkProfilesVerified ? now : null,
-                    GoogleEnrollmentPending = request.RequireGoogleSso,
+                    GoogleEnrollmentPending = true,
                     MustChangePassword = !request.RequireGoogleSso,
                     PasswordHash = passwords.Hash(rawPassword),
                     CreatedAt = now,
