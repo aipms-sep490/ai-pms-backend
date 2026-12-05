@@ -797,5 +797,141 @@ public sealed class ProgressReportEndpointTests(SupervisorDatabaseFixture databa
         Assert.Contains(prefill.Evidence, e => e.Type == "RISK");
     }
 
+    [Fact]
+    public async Task Student_can_bundle_weekly_task_evidence_into_single_zip_attached_to_report_and_supervisor_can_preview_and_download()
+    {
+        var s = await SeedAsync();
+        long taskId;
+        long reportId;
+        await using (var db = database.CreateContext())
+        {
+            var ms = new M.Milestone
+            {
+                ProjectId = s.ProjectId,
+                Title = "Milestone Weekly Evidence",
+                Status = "IN_PROGRESS",
+                SortOrder = 1,
+                CreatedBy = s.Accounts.Student,
+                CreatedAt = Now.AddDays(-10),
+                UpdatedAt = Now.AddDays(-10),
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.Milestones.Add(ms);
+            await db.SaveChangesAsync();
+
+            var task = new M.Task
+            {
+                MilestoneId = ms.Id,
+                Title = "Hoàn thiện tài liệu tuần",
+                Status = "IN_PROGRESS",
+                Priority = "HIGH",
+                CreatedBy = s.Accounts.Student,
+                CreatedAt = Now.AddDays(-2),
+                UpdatedAt = Now.AddDays(-1),
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.Tasks.Add(task);
+
+            var periodStart = DateOnly.FromDateTime(Now.AddDays(-5));
+            var periodEnd = DateOnly.FromDateTime(Now.AddDays(1));
+            var semesterId = await db.Projects.Where(p => p.Id == s.ProjectId).Select(p => p.Team.AcademicSemesterId).SingleAsync();
+            var periodId = await db.ProjectPeriods.Where(p => p.AcademicSemesterId == semesterId && p.PeriodType == "EXECUTION").Select(p => p.Id).SingleAsync();
+            var cycle = new ProgressReportPeriod
+            {
+                ProjectId = s.ProjectId,
+                ProjectPeriodId = periodId,
+                ReportType = "WEEKLY",
+                PeriodStart = periodStart.ToDateTime(TimeOnly.MinValue),
+                PeriodEnd = periodEnd.ToDateTime(TimeOnly.MinValue),
+                Deadline = DateTime.UtcNow.AddDays(10),
+                LatePolicy = "FLAG",
+                ConcurrencyToken = Guid.NewGuid(),
+                CreatedBy = s.Accounts.Student
+            };
+            db.Add(cycle);
+            await db.SaveChangesAsync();
+
+            var report = new M.ProgressReport
+            {
+                ProjectId = s.ProjectId,
+                ProgressReportPeriodId = cycle.Id,
+                SubmittedBy = s.Accounts.Student,
+                ReportType = "WEEKLY",
+                PeriodStart = periodStart,
+                PeriodEnd = periodEnd,
+                Summary = "Báo cáo tuần kiểm thử gom minh chứng",
+                CompletedWork = "Hoàn tất tài liệu minh chứng",
+                InProgressWork = "Triển khai API",
+                NextActions = "Hoàn thiện đánh giá",
+                Status = "DRAFT",
+                CreatedAt = Now,
+                UpdatedAt = Now,
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.Add(report);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+            reportId = report.Id;
+        }
+
+        using var app = new Factory(database);
+        using var studentClient = app.CreateAuthenticatedClient(s.Accounts.Student);
+        using var supervisorClient = app.CreateAuthenticatedClient(s.Accounts.Lecturer);
+
+        // 1. Upload an evidence PDF to the task via real POST /api/v1/files
+        var pdfBytes = "%PDF-1.4\n%Weekly task evidence proof\n%%EOF"u8.ToArray();
+        using var uploadForm = new MultipartFormDataContent();
+        var filePart = new ByteArrayContent(pdfBytes);
+        filePart.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+        uploadForm.Add(filePart, "file", "task-proof.pdf");
+        uploadForm.Add(new StringContent("TASK"), "parentType");
+        uploadForm.Add(new StringContent(taskId.ToString()), "parentId");
+
+        var uploadRes = await studentClient.PostAsync("/api/v1/files", uploadForm);
+        Assert.Equal(HttpStatusCode.Created, uploadRes.StatusCode);
+        var uploaded = await uploadRes.Content.ReadFromJsonAsync<AIPMS.Application.Features.Deliverables.DTOs.ProjectFileDto>();
+        Assert.NotNull(uploaded);
+
+        // 2. Discover candidates on GET /api/v1/progress-reports/{id}/evidence
+        var evRes = await studentClient.GetAsync($"/api/v1/progress-reports/{reportId}/evidence");
+        Assert.Equal(HttpStatusCode.OK, evRes.StatusCode);
+        var ev = await evRes.Content.ReadFromJsonAsync<ProgressReportEvidenceCandidatesResponse>();
+        Assert.NotNull(ev);
+        Assert.Contains(ev.Candidates, c => c.FileId == uploaded!.Id && c.InReportWindow);
+
+        // 3. Bundle into 1 ZIP on POST /api/v1/progress-reports/{id}/evidence/bundle
+        var bundleRes = await studentClient.PostAsJsonAsync(
+            $"/api/v1/progress-reports/{reportId}/evidence/bundle",
+            new BundleProgressReportEvidenceRequest([uploaded!.Id], IncludeReportSummary: true, ReplacePreviousBundles: true));
+        Assert.Equal(HttpStatusCode.Created, bundleRes.StatusCode);
+        var bundled = await bundleRes.Content.ReadFromJsonAsync<BundleProgressReportEvidenceResultDto>();
+        Assert.NotNull(bundled);
+        Assert.Equal(1, bundled.IncludedFileCount);
+        Assert.EndsWith(".zip", bundled.BundleFile.FileName);
+
+        // 4. Submit report and verify attachmentCount & supervisor preview/download
+        var submitRes = await studentClient.PostAsync($"/api/v1/progress-reports/{reportId}/submit", null);
+        Assert.Equal(HttpStatusCode.OK, submitRes.StatusCode);
+
+        var detailRes = await supervisorClient.GetAsync($"/api/v1/progress-reports/{reportId}");
+        Assert.Equal(HttpStatusCode.OK, detailRes.StatusCode);
+        var detail = await detailRes.Content.ReadFromJsonAsync<ProgressReportDetailDto>();
+        Assert.Equal(1, detail!.AttachmentCount);
+
+        var supEvRes = await supervisorClient.GetAsync($"/api/v1/progress-reports/{reportId}/evidence");
+        Assert.Equal(HttpStatusCode.OK, supEvRes.StatusCode);
+        var supEv = await supEvRes.Content.ReadFromJsonAsync<ProgressReportEvidenceCandidatesResponse>();
+        Assert.Single(supEv!.AttachedFiles, f => f.Id == bundled.BundleFile.Id && !f.CanDelete);
+
+        var previewRes = await supervisorClient.GetAsync($"/api/v1/files/{bundled.BundleFile.Id}/safe-preview");
+        Assert.Equal(HttpStatusCode.OK, previewRes.StatusCode);
+        var previewBody = await previewRes.Content.ReadAsStringAsync();
+        Assert.Contains("00_MucLuc_BaoCao_Tuan.txt", previewBody);
+        Assert.Contains("task-proof.pdf", previewBody);
+
+        var downloadRes = await supervisorClient.GetAsync($"/api/v1/files/{bundled.BundleFile.Id}/download");
+        Assert.Equal(HttpStatusCode.OK, downloadRes.StatusCode);
+    }
+
     #endregion
 }

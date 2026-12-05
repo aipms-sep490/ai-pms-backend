@@ -25,6 +25,7 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
             .AsNoTracking()
             .Include(r => r.SubmittedByNavigation)
             .Include(r => r.ProgressReportPeriod)
+            .Include(r => r.Files)
             .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
 
         return entity?.ToDto();
@@ -36,6 +37,7 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
             .AsNoTracking()
             .Include(r => r.SubmittedByNavigation)
             .Include(r => r.ProgressReportPeriod)
+            .Include(r => r.Files)
             .Include(r => r.SupervisorFeedbacks)
                 .ThenInclude(f => f.SupervisorAssignment)
                     .ThenInclude(a => a.SupervisorProfile)
@@ -59,6 +61,7 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
             .AsNoTracking()
             .Include(r => r.SubmittedByNavigation)
             .Include(r => r.ProgressReportPeriod)
+            .Include(r => r.Files)
             .Where(r => r.ProjectId == projectId);
 
         if (!string.IsNullOrWhiteSpace(reportType))

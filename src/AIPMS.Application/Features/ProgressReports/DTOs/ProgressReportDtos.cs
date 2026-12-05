@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AIPMS.Application.Features.Deliverables.DTOs;
 
 namespace AIPMS.Application.Features.ProgressReports.DTOs;
 
@@ -26,7 +27,8 @@ public sealed record ProgressReportDto(
     string? Blockers = null,
     string? Risks = null,
     string? NextActions = null,
-    DateTime? DueAt = null);
+    DateTime? DueAt = null,
+    int AttachmentCount = 0);
 
 public sealed record ProgressReportDetailDto(
     long Id,
@@ -52,7 +54,8 @@ public sealed record ProgressReportDetailDto(
     string? Blockers = null,
     string? Risks = null,
     string? NextActions = null,
-    DateTime? DueAt = null);
+    DateTime? DueAt = null,
+    int AttachmentCount = 0);
 
 public sealed record ProgressReportFeedbackDto(
     long Id,
@@ -116,3 +119,36 @@ public sealed record ProgressReportPrefillEvidenceDto(
     long Id,
     string Title,
     string Status);
+
+public sealed record ProgressReportEvidenceCandidateDto(
+    long FileId,
+    string FileName,
+    string ContentType,
+    long SizeBytes,
+    string SourceType,
+    long SourceId,
+    string SourceTitle,
+    string? SourceStatus,
+    string UploadedByName,
+    DateTime CreatedAt,
+    bool InReportWindow);
+
+public sealed record ProgressReportEvidenceCandidatesResponse(
+    long ReportId,
+    long ProjectId,
+    DateOnly PeriodStart,
+    DateOnly PeriodEnd,
+    IReadOnlyList<ProgressReportEvidenceCandidateDto> Candidates,
+    IReadOnlyList<ProjectFileDto> AttachedFiles);
+
+public sealed record BundleProgressReportEvidenceRequest(
+    IReadOnlyList<long> FileIds,
+    string? BundleFileName = null,
+    bool IncludeReportSummary = true,
+    bool ReplacePreviousBundles = true);
+
+public sealed record BundleProgressReportEvidenceResultDto(
+    ProjectFileDto BundleFile,
+    int IncludedFileCount,
+    int ReplacedPreviousCount,
+    IReadOnlyList<string> Warnings);

@@ -353,6 +353,7 @@ public static class DependencyInjection
         services.AddScoped<AIPMS.Application.Features.ExecutionCapabilities.Abstractions.IProjectCapabilityService,
             Services.ExecutionCapabilities.ProjectCapabilityService>();
         services.AddScoped<IProgressReportRepository, ProgressReportRepository>();
+        services.AddScoped<IProgressReportEvidenceService, Services.Projects.ProgressReportEvidenceService>();
         services.AddScoped<IReportingCycleRepository, ReportingCycleRepository>();
         services.AddScoped<IBulkReportingCycleService, BulkReportingCycleService>();
         services.AddScoped<IProjectScopeResolver, ProjectScopeResolver>();

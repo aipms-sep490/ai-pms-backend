@@ -33,7 +33,8 @@ internal static class ProgressReportMapper
             report.Blockers,
             report.Risks,
             report.NextActions,
-            report.ProgressReportPeriod is null ? null : DateTime.SpecifyKind(report.ProgressReportPeriod.Deadline, DateTimeKind.Utc));
+            report.ProgressReportPeriod is null ? null : DateTime.SpecifyKind(report.ProgressReportPeriod.Deadline, DateTimeKind.Utc),
+            report.Files?.Count ?? 0);
     }
 
     public static ProgressReportDetailDto ToDetailDto(this ReportEntity report)
@@ -67,7 +68,8 @@ internal static class ProgressReportMapper
             report.Blockers,
             report.Risks,
             report.NextActions,
-            report.ProgressReportPeriod is null ? null : DateTime.SpecifyKind(report.ProgressReportPeriod.Deadline, DateTimeKind.Utc));
+            report.ProgressReportPeriod is null ? null : DateTime.SpecifyKind(report.ProgressReportPeriod.Deadline, DateTimeKind.Utc),
+            report.Files?.Count ?? 0);
     }
 
     public static ProgressReportFeedbackDto ToDto(this FeedbackEntity feedback) =>

@@ -2,6 +2,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using AIPMS.Application.Common.Models;
+using AIPMS.Application.Features.ProgressReports.Abstractions;
 using AIPMS.Application.Features.ProgressReports.Commands;
 using AIPMS.Application.Features.ProgressReports.DTOs;
 using AIPMS.Application.Features.ProgressReports.Queries;
@@ -20,7 +21,9 @@ namespace AIPMS.Api.Controllers;
 [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
 [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
 [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
-public sealed class ProgressReportsController(ISender sender) : ControllerBase
+public sealed class ProgressReportsController(
+    ISender sender,
+    IProgressReportEvidenceService evidenceService) : ControllerBase
 {
     [HttpGet("/api/v1/projects/{projectId:long}/progress-reports")]
     [ProducesResponseType<PagedResult<ProgressReportDto>>(StatusCodes.Status200OK)]
@@ -103,5 +106,26 @@ public sealed class ProgressReportsController(ISender sender) : ControllerBase
     {
         var result = await sender.Send(new AddProgressReportFeedbackCommand(id, request, concurrencyToken), cancellationToken);
         return Created(string.Empty, result);
+    }
+
+    [HttpGet("{id:long}/evidence")]
+    [ProducesResponseType<ProgressReportEvidenceCandidatesResponse>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<ProgressReportEvidenceCandidatesResponse>> GetEvidence(
+        long id,
+        CancellationToken cancellationToken)
+    {
+        var result = await evidenceService.GetEvidenceAsync(id, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPost("{id:long}/evidence/bundle")]
+    [ProducesResponseType<BundleProgressReportEvidenceResultDto>(StatusCodes.Status201Created)]
+    public async Task<ActionResult<BundleProgressReportEvidenceResultDto>> BundleEvidence(
+        long id,
+        [FromBody] BundleProgressReportEvidenceRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await evidenceService.BundleEvidenceAsync(id, request, cancellationToken);
+        return StatusCode(StatusCodes.Status201Created, result);
     }
 }
