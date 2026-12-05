@@ -327,19 +327,22 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
 
     public async Task<bool> HasHistoricalDataAsync(long id, CancellationToken cancellationToken)
     {
-        if (await context.Tasks.AnyAsync(t => t.Id == id && (t.SprintId != null || t.IsCoreGateTask), cancellationToken)
-            || await context.Set<AIPMS.Infrastructure.Persistence.Models.SprintTaskEvent>().AnyAsync(e => e.TaskId == id, cancellationToken)) return true;
-        if (await context.TaskComments.AnyAsync(c => c.TaskId == id, cancellationToken)
-            || await context.Files.AnyAsync(f => f.TaskId == id, cancellationToken)
-            || await context.Set<ProjectEvidence>().AnyAsync(e => e.TaskId == id, cancellationToken)) return true;
-        var hasHistory = await context.TaskStatusHistories.AnyAsync(h => h.TaskId == id, cancellationToken);
-        if (hasHistory) return true;
+        if (await context.Tasks.AnyAsync(
+                t => t.Id == id && (t.SprintId != null || t.IsCoreGateTask || t.GateRequirementId != null || t.Status == "DONE"),
+                cancellationToken)
+            || await context.Set<AIPMS.Infrastructure.Persistence.Models.SprintTaskEvent>().AnyAsync(e => e.TaskId == id, cancellationToken))
+            return true;
 
-        var hasDependencies = await context.TaskDependencies.AnyAsync(d => d.TaskId == id || d.DependsOnTaskId == id, cancellationToken);
-        if (hasDependencies) return true;
+        if (await context.Files.AnyAsync(f => f.TaskId == id, cancellationToken)
+            || await context.Set<ProjectEvidence>().AnyAsync(e => e.TaskId == id, cancellationToken))
+            return true;
 
-        var hasAssignees = await context.TaskAssignees.AnyAsync(a => a.TaskId == id, cancellationToken);
-        if (hasAssignees) return true;
+        // Protect tasks that are prerequisites for other active (non-deleted) tasks so soft-deleting never breaks a downstream DAG.
+        var hasActiveDependents = await context.TaskDependencies.AnyAsync(
+            d => d.DependsOnTaskId == id && d.Task.DeletedAt == null,
+            cancellationToken);
+        if (hasActiveDependents)
+            return true;
 
         return false;
     }

@@ -79,10 +79,11 @@ internal sealed class ExecutionCapabilityService(
             && (h.OldStatus == "DONE" || h.NewStatus == "DONE"), cancellationToken);
         var statusWriter = manager || (assignee && row.Status != "DONE" && !restoreCompleted);
         var statusAllowed = active && statusWriter && row.Status != "COMPLETED" && (row.Status != "CANCELLED" || restoreCompleted && manager);
+        var deleteProtected = isCore || await tasks.HasHistoricalDataAsync(taskId, cancellationToken);
         var actions = new[]
         {
             Action("update_task", active && (structural || memberCanEdit), !active ? "PROJECT_NOT_ACTIVE" : isCore ? "CORE_GATE_TASK_MANAGER_REQUIRED" : "PROJECT_MANAGER_REQUIRED"),
-            Action("delete_task", active && (structural || (memberCanEdit && isCreator)), !active ? "PROJECT_NOT_ACTIVE" : isCore ? "CORE_GATE_TASK_MANAGER_REQUIRED" : "PROJECT_MANAGER_REQUIRED"),
+            Action("delete_task", active && !deleteProtected && (structural || (memberCanEdit && isCreator)), !active ? "PROJECT_NOT_ACTIVE" : isCore ? "CORE_GATE_TASK_DELETE_RESTRICTED" : deleteProtected ? "RESTRICTED_DELETE" : "PROJECT_MANAGER_REQUIRED"),
             Action("assign_task", active && structural && !assignmentLocked, !active ? "PROJECT_NOT_ACTIVE" : assignmentLocked ? "TASK_ASSIGNEES_LOCKED" : "PROJECT_MANAGER_REQUIRED"),
             Action("change_task_status", statusAllowed, !active ? "PROJECT_NOT_ACTIVE" : (row.Status == "DONE" || restoreCompleted) && !manager ? "PROJECT_MANAGER_REQUIRED" : !statusWriter ? "TASK_WRITER_REQUIRED" : "TASK_NOT_WRITABLE"),
             Action("approve_task", active && manager && row.Status != "COMPLETED", !active ? "PROJECT_NOT_ACTIVE" : !manager ? "PROJECT_MANAGER_REQUIRED" : "TASK_NOT_WRITABLE"),

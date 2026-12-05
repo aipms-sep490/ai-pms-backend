@@ -262,5 +262,21 @@ public sealed class PrP1CExecutionKanbanDagAndUndoTests(EvaluationDraftDatabaseF
         }
         var expiredRestore = await member.PostAsync($"/api/v1/tasks/{restored.Id}/restore", null);
         Assert.Equal(HttpStatusCode.Conflict, expiredRestore.StatusCode);
+
+        // 10. Leader can soft-delete a normal non-core task even when it has an assignee, status history, and outgoing dependency.
+        var normalTask = await Body<TaskDto>(await leader.PostAsJsonAsync("/api/v1/tasks",
+            new CreateTaskCommand(milestoneId, null, "Assigned Dependent Task", null, "MEDIUM", null, null, [memberId])));
+        await Body<TaskDto>(await leader.PostAsJsonAsync("/api/v1/tasks/dependency",
+            new AddTaskDependencyCommand(normalTask.Id, gateTask.Id, "FINISH_TO_START", normalTask.ConcurrencyToken)));
+        var refreshedNormal = await Body<TaskDto>(await leader.GetAsync($"/api/v1/tasks/{normalTask.Id}"));
+        refreshedNormal = await Body<TaskDto>(await leader.PutAsJsonAsync($"/api/v1/tasks/{normalTask.Id}/status",
+            new { newStatus = "IN_PROGRESS", reason = "Working on it", concurrencyToken = refreshedNormal.ConcurrencyToken }));
+        var normalDel = await leader.DeleteAsync($"/api/v1/tasks/{normalTask.Id}?concurrencyToken={refreshedNormal.ConcurrencyToken}");
+        Assert.Equal(HttpStatusCode.NoContent, normalDel.StatusCode);
+
+        // 11. Core gate task reports delete_task.allowed = false on /execution-actions and rejects DELETE with 409 RESTRICTED_DELETE.
+        var coreCaps = await Body<AIPMS.Application.Features.ExecutionCapabilities.DTOs.ExecutionCapabilityDto>(
+            await leader.GetAsync($"/api/v1/tasks/{gateTask.Id}/execution-actions"));
+        Assert.False(coreCaps.Actions.Single(a => a.Code == "delete_task").Allowed);
     }
 }
