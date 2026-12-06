@@ -163,26 +163,8 @@ internal sealed partial class AcademicBlueprintService
                 return (StartUtc: start, DueUtc: due);
             }).ToList();
 
-            var taskBuckets = orderedItems.Select(_ => new List<BlueprintTaskRule>()).ToList();
-            foreach (var mr in (config.MilestoneRules ?? []).OrderBy(m => m.SortOrder))
-            {
-                var fallbackDue = ShiftWorkingDays(anchorUtc, mr.DueOffsetWorkingDays, execPeriodId);
-                foreach (var tr in mr.CoreTasks ?? [])
-                {
-                    var taskDue = tr.DueOffsetWorkingDays.HasValue
-                        ? ShiftWorkingDays(anchorUtc, tr.DueOffsetWorkingDays.Value, execPeriodId)
-                        : fallbackDue;
-
-                    var targetIdx = ranges.FindIndex(r => r.StartUtc.Date <= taskDue.Date && taskDue.Date <= r.DueUtc.Date);
-                    if (targetIdx < 0)
-                        targetIdx = ranges.FindIndex(r => r.DueUtc.Date >= taskDue.Date);
-                    if (targetIdx < 0)
-                        targetIdx = orderedItems.Count - 1;
-
-                    taskBuckets[targetIdx].Add(tr);
-                }
-            }
-
+            // Tasks are created exclusively by team leaders after project activation;
+            // blueprint planning only initializes review gates, sprints, and milestones.
             var templateSpecs = new List<ResolvedMilestoneSpec>(orderedItems.Count);
             for (var i = 0; i < orderedItems.Count; i++)
             {
@@ -194,7 +176,7 @@ internal sealed partial class AcademicBlueprintService
                     StartUtc: ranges[i].StartUtc,
                     DueUtc: ranges[i].DueUtc,
                     SortOrder: item.SortOrder,
-                    CoreTasks: taskBuckets[i]));
+                    CoreTasks: []));
             }
 
             return (templateSpecs, templateVersion.Id);
@@ -210,7 +192,7 @@ internal sealed partial class AcademicBlueprintService
                 StartUtc: ShiftWorkingDays(anchorUtc, mr.StartOffsetWorkingDays, execPeriodId),
                 DueUtc: ShiftWorkingDays(anchorUtc, mr.DueOffsetWorkingDays, execPeriodId),
                 SortOrder: mr.SortOrder,
-                CoreTasks: mr.CoreTasks ?? []))
+                CoreTasks: []))
             .ToList();
 
         return (inlineSpecs, null);

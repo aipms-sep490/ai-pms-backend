@@ -311,20 +311,20 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         var openRegOk = await leadStaff.PatchAsJsonAsync($"/api/v1/academic/project-periods/{regPeriodId}/status", new { status = "ACTIVE" });
         Assert.True(openRegOk.IsSuccessStatusCode, await openRegOk.Content.ReadAsStringAsync());
 
-        // 9. Dry-Run Diff: non-mutating and explicitly preserves customized milestone & task
+        // 9. Dry-Run Diff: non-mutating, preserves customized milestone, and never auto-creates blueprint tasks (tasks are created by team leaders)
         var dryRun = await Body<BlueprintDryRunDiffDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/dry-run", null));
         Assert.Equal(3, dryRun.Gates.Count);
         Assert.Contains(dryRun.PreservedCustomizedItems, x => x.Contains("MS-1"));
-        Assert.Contains(dryRun.PreservedCustomizedItems, x => x.Contains("TASK-G1-CUSTOM"));
+        Assert.Empty(dryRun.CoreTasks);
         await using (var db = database.CreateContext())
             Assert.Equal(0, await db.ProjectGateInstances.CountAsync(g => g.ProjectId == s.ProjectId)); // Zero DB writes on Dry-Run!
 
-        // 10. Idempotent Apply (twice): creates 3 gates, 1 sprint, 1 core task; preserves customized task; second call creates 0 duplicates
+        // 10. Idempotent Apply (twice): creates 3 gates, 1 sprint, 0 auto-created tasks; preserves existing custom task; second call creates 0 duplicates
         var apply1 = await Body<ProjectBlueprintSnapshotDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/apply", null));
         Assert.False(apply1.WasAlreadyApplied);
         Assert.Equal(3, apply1.GatesCreated);
         Assert.Equal(1, apply1.SprintsCreated);
-        Assert.Equal(1, apply1.TasksCreated);
+        Assert.Equal(0, apply1.TasksCreated);
         var apply2 = await Body<ProjectBlueprintSnapshotDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/apply", null));
         Assert.True(apply2.WasAlreadyApplied);
         Assert.Equal(0, apply2.GatesCreated);
@@ -350,13 +350,30 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         var outsiderSnapResp = await outsiderStudent.GetAsync($"/api/v1/projects/{s.ProjectId}/blueprint-snapshot");
         Assert.Equal(HttpStatusCode.Forbidden, outsiderSnapResp.StatusCode);
 
-        // 11. Negative: Student cannot delete Core Gate Task => 409 RESTRICTED_DELETE
+        // 11. Verify blueprint did NOT auto-create TASK-G1-CORE, existing custom task stayed untouched, and Core Gate Task delete guard still returns 409 RESTRICTED_DELETE
         long coreTaskId;
         await using (var db = database.CreateContext())
         {
             var customTask = await db.Tasks.SingleAsync(t => t.TemplateOriginId == "TASK-G1-CUSTOM");
             Assert.Equal("Custom Student Task Kept", customTask.Title);
-            coreTaskId = (await db.Tasks.SingleAsync(t => t.TemplateOriginId == "TASK-G1-CORE")).Id;
+            Assert.False(await db.Tasks.AnyAsync(t => t.Milestone.ProjectId == s.ProjectId && t.TemplateOriginId == "TASK-G1-CORE"));
+
+            var ms = await db.Milestones.FirstAsync(m => m.ProjectId == s.ProjectId);
+            var seededCoreTask = new M.Task
+            {
+                MilestoneId = ms.Id,
+                Title = "Locked Core Gate Task Guard Check",
+                Status = "TODO",
+                Priority = "HIGH",
+                IsCoreGateTask = true,
+                CreatedBy = s.Scope.Users.Staff,
+                CreatedAt = Now,
+                UpdatedAt = Now,
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.Tasks.Add(seededCoreTask);
+            await db.SaveChangesAsync();
+            coreTaskId = seededCoreTask.Id;
         }
         var delCore = await student.DeleteAsync($"/api/v1/tasks/{coreTaskId}");
         Assert.Equal(HttpStatusCode.Conflict, delCore.StatusCode);
@@ -580,13 +597,12 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
         Assert.Equal(4, dryRunFromPeriod.Milestones.Count);
         Assert.Equal("Khởi động và đề xuất đề tài", dryRunFromPeriod.Milestones[0].Title);
         Assert.Equal("Hoàn thiện, báo cáo và chuẩn bị bảo vệ", dryRunFromPeriod.Milestones[3].Title);
-        Assert.Single(dryRunFromPeriod.CoreTasks);
-        Assert.Equal("TASK-MT-G1-CORE", dryRunFromPeriod.CoreTasks[0].OriginId);
+        Assert.Empty(dryRunFromPeriod.CoreTasks);
 
-        // 2. Apply bpNoLink -> creates all 4 milestones from EXECUTION period, maps core task into milestone 1, and records template application!
+        // 2. Apply bpNoLink -> creates all 4 milestones from EXECUTION period, creates 0 auto-seeded tasks (tasks are created by team leaders), and records template application!
         var applied = await Body<ProjectBlueprintSnapshotDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/blueprint-plan/apply?blueprintId={bpNoLink.Id}", null));
         Assert.Equal(4, applied.MilestonesCreated);
-        Assert.Equal(1, applied.TasksCreated);
+        Assert.Equal(0, applied.TasksCreated);
 
         await using (var db = database.CreateContext())
         {
@@ -600,9 +616,7 @@ public sealed class PrP1B1AcademicBlueprintAndPlannerTests(EvaluationDraftDataba
                 "Hoàn thiện, báo cáo và chuẩn bị bảo vệ"
             }, createdMilestones.Select(m => m.Title).ToArray());
 
-            var coreTask = await db.Tasks.SingleAsync(t => t.Milestone.ProjectId == s.ProjectId && t.TemplateOriginId == "TASK-MT-G1-CORE");
-            Assert.Equal(createdMilestones[0].Id, coreTask.MilestoneId);
-            Assert.True(coreTask.IsCoreGateTask);
+            Assert.Empty(await db.Tasks.Where(t => t.Milestone.ProjectId == s.ProjectId).ToListAsync());
 
             var templateApp = await db.ProjectMilestoneTemplateApplications.SingleAsync(a => a.ProjectId == s.ProjectId);
             Assert.Equal(execVersionId, templateApp.MilestoneTemplateVersionId);
