@@ -9,10 +9,11 @@ internal static class AssistantActionDraftParser
 {
     public static AssistantDraftDto? Parse(JsonElement value, string expected)
     {
-        if (value.ValueKind != JsonValueKind.Object || Text(value, "kind", 32) != expected) return null;
+        if (value.ValueKind != JsonValueKind.Object
+            || !string.Equals(Text(value, "kind", 32), expected, StringComparison.OrdinalIgnoreCase)) return null;
         var title = Text(value, "title", 255);
-        var description = Text(value, "description", 4000);
-        if (string.IsNullOrWhiteSpace(title) || description is null) return null;
+        var description = Text(value, "description", 4000) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(title)) return null;
         AssistantTaskDraftDto? task = null;
         AssistantReportDraftDto? report = null;
         List<AssistantDraftDto>? tasks = null;

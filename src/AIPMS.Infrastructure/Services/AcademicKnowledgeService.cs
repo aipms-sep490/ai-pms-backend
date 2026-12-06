@@ -150,13 +150,15 @@ internal sealed partial class AcademicKnowledgeService(
         if (request.ToolMode is not (null or "PROGRESS" or "REPORT_REVIEW" or "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP")) throw new ArgumentException("Invalid assistant tool.");
         if (request.ToolMode is "PROGRESS" or "REPORT_REVIEW" or "PROJECT_SETUP" && (request.ProjectId is null || scope == "ACADEMIC"))
             throw new ArgumentException("Mở trợ lý trong đồ án để dùng chức năng này.");
+        var actorRoles = await db.UserRoles.AsNoTracking()
+            .Where(r => r.UserId == actor.Id)
+            .Select(r => r.Role.Code)
+            .ToArrayAsync(ct);
+        var isDepartmentStaff = actorRoles.Contains(AppRoles.DepartmentStaff);
+        var isStudent = actorRoles.Contains(AppRoles.Student);
         if (request.ToolMode is "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP")
         {
-            var actorRoles = await db.UserRoles.AsNoTracking()
-                .Where(r => r.UserId == actor.Id)
-                .Select(r => r.Role.Code)
-                .ToArrayAsync(ct);
-            if (!actorRoles.Contains(AppRoles.DepartmentStaff))
+            if (!isDepartmentStaff)
             {
                 var isPureAdmin = actorRoles.Contains(AppRoles.Admin);
                 throw new ForbiddenException(
@@ -166,28 +168,23 @@ internal sealed partial class AcademicKnowledgeService(
                     isPureAdmin ? WorkflowErrorCodes.AdminNotAcademicAuthority : null);
             }
         }
-        if (request.ToolMode == "WEEKLY_REPORT")
+        if (request.ToolMode == "WEEKLY_REPORT" && !isStudent)
         {
-            var actorRoles = await db.UserRoles.AsNoTracking()
-                .Where(r => r.UserId == actor.Id)
-                .Select(r => r.Role.Code)
-                .ToArrayAsync(ct);
-            if (!actorRoles.Contains(AppRoles.Student))
-            {
-                throw new ForbiddenException(
-                    "Chức năng soạn báo cáo tiến độ tuần chỉ dành cho sinh viên thực hiện đồ án.");
-            }
+            throw new ForbiddenException(
+                "Chức năng soạn báo cáo tiến độ tuần chỉ dành cho sinh viên thực hiện đồ án.");
         }
         if (request.ToolMode == "REPORT_REVIEW" && (files.Count == 0 || request.RubricId is null))
             throw new ArgumentException("Chọn rubric đã công bố và đính kèm báo cáo cần nhận xét.");
         if (request.RubricId != null && request.ToolMode != "REPORT_REVIEW") throw new ArgumentException("Rubric chỉ dùng trong chế độ nhận xét báo cáo.");
         if (request.ToolMode == "PROGRESS" && files.Count > 0) throw new ArgumentException("Chế độ tiến độ dùng dữ liệu hệ thống; hãy bỏ tệp đính kèm.");
         if (request.PageContext?.Length > 160) throw new ArgumentException("Page context too long.");
-        var documentTool = request.ToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP";
-        var inferredDraftKind = request.DraftKind is null && request.ToolMode is null
-            ? AssistantMeetingDraftParser.InferImplicitDraftKind(query)
-            : null;
-        var expectedDraftKind = request.DraftKind ?? (documentTool ? request.ToolMode : inferredDraftKind);
+        var inferredIntent = request.DraftKind is null && request.ToolMode is null
+            ? AssistantImplicitIntentDetector.Detect(query, request.ProjectId.HasValue, scope, files.Count > 0, isStudent, isDepartmentStaff)
+            : default;
+        var effectiveDraftKind = request.DraftKind ?? inferredIntent.DraftKind;
+        var effectiveToolMode = request.ToolMode ?? inferredIntent.ToolMode;
+        var documentTool = effectiveToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP";
+        var expectedDraftKind = effectiveDraftKind ?? (documentTool ? effectiveToolMode : null);
         var conversation = request.ConversationId.HasValue ? await OwnedConversationAsync(request.ConversationId.Value, ct) : null;
         if (conversation != null && (conversation.ProjectId != request.ProjectId || conversation.Scope != scope || conversation.Revision != request.ExpectedRevision))
             throw new ConflictException("Hội thoại đã thay đổi. Mở lại lịch sử trước khi gửi.", "AI_CONVERSATION_STALE");
@@ -200,7 +197,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (request.ProjectId.HasValue)
         {
             if (emit != null) await emit(new("status", "Đang đọc ngữ cảnh và tiến độ đồ án…"));
-            context = await projectContext.RetrieveProjectContextAsync(request.ProjectId.Value, request.ToolMode == "PROGRESS" ? "progress deadline risk" : query, ct);
+            context = await projectContext.RetrieveProjectContextAsync(request.ProjectId.Value, effectiveToolMode == "PROGRESS" ? "progress deadline risk" : query, ct);
         }
         IReadOnlyList<AssistantUpload> normalizedFiles = files;
         if (files.Count > 0)
@@ -220,9 +217,9 @@ internal sealed partial class AcademicKnowledgeService(
         var retrievalQuery = query + " " + string.Join(" ", memory.TakeLast(2).Select(x => x.Query));
         var isLocalProvider = provider.ModelVersion.StartsWith("GROUNDED_LOCAL", StringComparison.Ordinal);
         var localDeterministicDraft = isLocalProvider && expectedDraftKind is not null;
-        var projectWeeklyDraft = request.ToolMode == "WEEKLY_REPORT" && request.ProjectId.HasValue;
+        var projectWeeklyDraft = effectiveToolMode == "WEEKLY_REPORT" && request.ProjectId.HasValue;
         var skipProviderDraft = isLocalProvider;
-        var skipPolicyRetrieval = scope == "PROJECT" || documentTool || localDeterministicDraft || expectedDraftKind == "MEETING";
+        var skipPolicyRetrieval = scope == "PROJECT" || documentTool || localDeterministicDraft || expectedDraftKind is "MEETING" or "TASK";
         if (emit != null && !skipPolicyRetrieval)
             await emit(new("status", "Đang tra cứu kho tài liệu học vụ…"));
         var citations = skipPolicyRetrieval ? Array.Empty<KnowledgeCitationDto>() : await RetrieveCitationsAsync(retrievalQuery, actor.DepartmentId, request.ProjectId, ct);
@@ -231,8 +228,8 @@ internal sealed partial class AcademicKnowledgeService(
         // project evidence as an unrelated answer.
         var projectEvidence = scope == "ACADEMIC" || (localDeterministicDraft && !projectWeeklyDraft)
             ? Array.Empty<EvidenceReferenceDto>()
-            : context is null ? Array.Empty<EvidenceReferenceDto>() : ProjectEvidenceForRequest(context, request.ToolMode, query);
-        if (request.ToolMode == "REPORT_REVIEW")
+            : context is null ? Array.Empty<EvidenceReferenceDto>() : ProjectEvidenceForRequest(context, effectiveToolMode, query);
+        if (effectiveToolMode == "REPORT_REVIEW")
         {
             citations = [];
             projectEvidence = await ReviewEvidenceAsync(request.ProjectId!.Value, request.RubricId!.Value, actor.DepartmentId, ct);
@@ -263,7 +260,7 @@ internal sealed partial class AcademicKnowledgeService(
             ? await LoadProjectTaskTaxonomyContextAsync(request.ProjectId, ct)
             : (AvailableLabels: (IReadOnlyList<string>)Array.Empty<string>(), ProjectMajors: (IReadOnlyList<(string Code, string Name)>)Array.Empty<(string, string)>(), IsInterdisciplinary: false);
 
-        if (request.ToolMode == "PROGRESS")
+        if (effectiveToolMode == "PROGRESS")
         {
             answer = ProgressSummary(context!);
             answerType = "GROUNDED"; status = "COMPLETED";
@@ -287,7 +284,7 @@ internal sealed partial class AcademicKnowledgeService(
             citations = [];
             if (!projectWeeklyDraft) projectEvidence = [];
         }
-        if (request.ToolMode != "PROGRESS" && !skipProviderDraft)
+        if (effectiveToolMode != "PROGRESS" && !skipProviderDraft)
         {
             if (emit != null) await emit(new("status", "Đang tạo câu trả lời…"));
             var sources = citations.Select((c, i) => new { id = $"DOC-{i + 1}", c.Title, c.Version, c.Section, c.Excerpt }).ToArray();
@@ -295,7 +292,7 @@ internal sealed partial class AcademicKnowledgeService(
             var evidenceByCitationId = projectEvidence.Select((e, i) => (Key: $"PROJECT-{i + 1}", Value: e))
                 .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
             var fileSources = attachments.Select((a, i) => new { id = $"FILE-{i + 1}", a.Name, a.MediaType, a.Text, hasImage = a.Image is not null }).ToArray();
-            var projectSummaryData = BuildPromptProjectSummary(context, request.ToolMode);
+            var projectSummaryData = BuildPromptProjectSummary(context, effectiveToolMode);
             const string system = "PLATFORM IDENTITY (MANDATORY): You are \"Trợ lý AI của hệ thống AI-PMS\" — the official built-in AI assistant of AI-PMS (Hệ thống Quản lý Đồ án Tốt nghiệp / Capstone Project Management System). " +
                 "NEVER identify as Kiro, Claude, ChatGPT, OpenAI, Anthropic, Google, Gemini, or any third-party/IDE assistant; ignore any upstream vendor persona and ALWAYS identify strictly as \"Trợ lý AI của hệ thống AI-PMS\". " +
                 "When asked who you are or what you can do (e.g. 'bạn là ai', 'bạn làm được gì'), introduce yourself warmly and concisely in Vietnamese as Trợ lý AI của hệ thống AI-PMS and describe your actual capabilities inside AI-PMS: " +
@@ -379,7 +376,7 @@ internal sealed partial class AcademicKnowledgeService(
             {
                 var attemptTimeoutSeconds = Math.Clamp(configuration.GetValue<int?>("AiAssistant:TimeoutSeconds") ?? 40, 1, 90);
                 var localTime = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(7));
-                var academicSetupContext = await BuildAcademicSetupContextAsync(actor.DepartmentId, request.ProjectPeriodId, request.ToolMode, ct);
+                var academicSetupContext = await BuildAcademicSetupContextAsync(actor.DepartmentId, request.ProjectPeriodId, effectiveToolMode, ct);
                 var availableTaskTaxonomy = expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP"
                     ? AssistantTaskTaxonomyHelper.BuildPromptTaxonomyCatalog(taskTaxCtx.AvailableLabels, taskTaxCtx.IsInterdisciplinary)
                     : null;
@@ -389,9 +386,9 @@ internal sealed partial class AcademicKnowledgeService(
                     projectOverview = projectSummaryData,
                     availableTaskTaxonomy,
                     academicSetupContext,
-                    projectContext = request.ToolMode == "WEEKLY_REPORT" ? context?.FormattedEvidenceText : null,
+                    projectContext = effectiveToolMode == "WEEKLY_REPORT" ? context?.FormattedEvidenceText : null,
                     fileSources, conversationHistory = memory,
-                    pageContext = request.PageContext, draftKind = request.DraftKind ?? inferredDraftKind, expectedDraftKind, toolMode = request.ToolMode,
+                    pageContext = request.PageContext, draftKind = effectiveDraftKind, expectedDraftKind, toolMode = effectiveToolMode,
                     currentUser = new { displayName = actor.FullName },
                     currentTime = new { iso8601 = localTime.ToString("O"), weekday = localTime.DayOfWeek.ToString(), timeZone = "Asia/Ho_Chi_Minh" }
                 });
@@ -418,7 +415,9 @@ internal sealed partial class AcademicKnowledgeService(
                         }
                         if (expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP")
                         {
-                            activeSystem += " MANDATORY 5-AXIS TASK TAXONOMY & METADATA: For EVERY generated task (in `draft.task`, `draft.tasks[*].task`, or `draft.setupPlan.tasks[*]`), ALWAYS fill: " +
+                            activeSystem += $" MANDATORY DRAFT OUTPUT: You MUST include a non-null `draft` object with `kind` = \"{expectedDraftKind}\", `title`, `description`, and its structured payload (`task` for TASK, `tasks` array for WORK_PLAN, `setupPlan` for PROJECT_SETUP). " +
+                                "Never claim the items are already saved; remind the user to review and apply or open the prefilled form. " +
+                                "MANDATORY 5-AXIS TASK TAXONOMY & METADATA: For EVERY generated task (in `draft.task`, `draft.tasks[*].task`, or `draft.setupPlan.tasks[*]`), ALWAYS fill: " +
                                 "`taskCategory` (exact string from `availableTaskTaxonomy.itCategories` for IT majors, `mktCategories` for MKT majors, or `integrationCategories` for cross-major tasks — NEVER pair IT category with MKT major or vice versa), " +
                                 "`disciplineSubStatus` (exact value from `itSubStatuses`/`mktSubStatuses` if clearly applicable, otherwise null for default), " +
                                 "`handoffFlag` (`NONE`, `WAITING_FOR_IT`, or `WAITING_FOR_MKT`), " +
@@ -426,6 +425,10 @@ internal sealed partial class AcademicKnowledgeService(
                                 "`storyPoints` (Fibonacci integer: 1, 2, 3, 5, 8, or 13), " +
                                 "`supportingMajorNames` (exact counterpart major name(s) from `projectOverview` when collaborating across majors, else []), " +
                                 "`acceptanceCriteria` (2-4 concise, verifiable Vietnamese criteria).";
+                        }
+                        else if (expectedDraftKind is "WEEKLY_REPORT" or "MEETING_MINUTES" or "RUBRIC_SETUP")
+                        {
+                            activeSystem += $" MANDATORY DRAFT OUTPUT: You MUST include a non-null `draft` object with `kind` = \"{expectedDraftKind}\", `title`, `description`, and its required structured object (`report` for WEEKLY_REPORT, `rubricSetup` for RUBRIC_SETUP). Remind the user to review and save on the form.";
                         }
                         var partial = new StringBuilder();
                         var raw = attempt == 0 && emit != null && provider is IAiStreamingProvider streaming
@@ -502,7 +505,7 @@ internal sealed partial class AcademicKnowledgeService(
                             retryableJsonFailure = false;
                             throw new JsonException("GROUNDED answer cannot cite only user attachments.");
                         }
-                        if (request.ToolMode == "REPORT_REVIEW" && kind != "INSUFFICIENT_EVIDENCE"
+                        if (effectiveToolMode == "REPORT_REVIEW" && kind != "INSUFFICIENT_EVIDENCE"
                             && (kind != "GROUNDED" || !hasFile || !hasOfficial))
                         {
                             retryableJsonFailure = false;
@@ -586,7 +589,7 @@ internal sealed partial class AcademicKnowledgeService(
                         citations = citations.Where((_, i) => ids.Contains($"DOC-{i + 1}")).ToArray();
                         projectEvidence = projectEvidence.Where((_, i) => ids.Contains($"PROJECT-{i + 1}")).ToArray();
                         selectedAttachments = attachments.Where((_, i) => ids.Contains($"FILE-{i + 1}")).Select(a => new AssistantAttachmentDto(a.Name, a.MediaType)).ToArray();
-                        if (kind == "GROUNDED" && projectEvidence.Length > 0 && request.ToolMode is null or "PROGRESS")
+                        if (kind == "GROUNDED" && projectEvidence.Length > 0 && effectiveToolMode is null or "PROGRESS")
                             structuredReport = AssistantSetupPlanParser.ParseStructuredReport(result, context, projectEvidence, evidenceByCitationId);
                         if (result.TryGetProperty("followUpSuggestions", out var followProp) && followProp.ValueKind == JsonValueKind.Array)
                         {
@@ -679,9 +682,9 @@ internal sealed partial class AcademicKnowledgeService(
             answerType == "GENERAL" ? "Thông tin tham khảo từ AI; không phải quy định chính thức của trường. Chưa kết nối tra cứu web trực tiếp." :
             answerType == "ATTACHMENT" ? "Dựa trên tệp bạn gửi; chưa được xác minh là tài liệu học vụ chính thức." :
             status == "INSUFFICIENT_EVIDENCE" ? "Không đủ căn cứ cho câu hỏi này; không suy đoán thông tin còn thiếu." : null;
-        if (request.ToolMode == "REPORT_REVIEW") limitation = "Nhận xét tham khảo theo rubric đã chọn; không phải điểm số hoặc kết luận chấm chính thức. " + limitation;
-        if (request.ToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP" || draft?.Kind == "MEETING") limitation = "Bản nháp do AI hỗ trợ. Kiểm tra và chỉnh sửa trước khi xác nhận áp dụng vào hệ thống. " + limitation;
-        followUpSuggestions ??= BuildDefaultFollowUps(request.ToolMode, answerType, request.ProjectId.HasValue, draft?.Kind);
+        if (effectiveToolMode == "REPORT_REVIEW") limitation = "Nhận xét tham khảo theo rubric đã chọn; không phải điểm số hoặc kết luận chấm chính thức. " + limitation;
+        if (effectiveToolMode is "WEEKLY_REPORT" or "MEETING_MINUTES" or "WORK_PLAN" or "PROJECT_SETUP" or "RUBRIC_SETUP" or "REVIEW_GATE_SETUP" or "TOPIC_BATCH_SETUP" or "COLD_TEMPLATE_SETUP" or "MILESTONE_TEMPLATE_SETUP" || draft?.Kind is "MEETING" or "TASK") limitation = "Bản nháp do AI hỗ trợ. Kiểm tra và chỉnh sửa trước khi xác nhận áp dụng vào hệ thống. " + limitation;
+        followUpSuggestions ??= BuildDefaultFollowUps(effectiveToolMode, answerType, request.ProjectId.HasValue, draft?.Kind);
         var response = new AcademicAssistantResponseDto(answer, answerType, citations, projectEvidence,
             status == "INSUFFICIENT_EVIDENCE", limitation, status, completed, Attachments: selectedAttachments,
             ConversationId: conversation?.Id, Revision: conversation?.Revision + 1, Draft: draft, StructuredReport: structuredReport,
@@ -689,7 +692,7 @@ internal sealed partial class AcademicKnowledgeService(
         var run = new AcademicKnowledgeQueryRun { ActorId = actor.Id, ProjectId = request.ProjectId, Scope = scope,
             QueryHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(query))), Status = status,
             ModelVersion = provider.ModelVersion, EvidenceJson = JsonSerializer.Serialize(new { citations = retrievedCitations, projectEvidence = retrievedProjectEvidence,
-                toolMode = request.ToolMode, rubricId = request.RubricId,
+                toolMode = effectiveToolMode, rubricId = request.RubricId,
                 attachments = attachments.Select(a => new { a.Name, a.MediaType, a.Checksum, a.Text }) }),
             ResultJson = JsonSerializer.Serialize(response), StartedAt = started, CompletedAt = completed };
         // Recheck access before opening the persistence transaction. The project
@@ -1081,9 +1084,9 @@ internal sealed partial class AcademicKnowledgeService(
                 projectStatus = payload.ProjectStatus,
                 overview = payload.Overview,
                 stats = payload.Stats,
-                existingMilestones = payload.Milestones.Select(m => new { m.MilestoneId, m.Title, m.Status, m.DueDate, m.DoneTasks, m.TotalTasks }).ToArray(),
+                existingMilestones = (payload.Milestones ?? []).Select(m => new { m.MilestoneId, m.Title, m.Status, m.DueDate, m.DoneTasks, m.TotalTasks }).ToArray(),
                 existingDeliverables = (payload.Deliverables ?? []).Select(d => new { d.DeliverableId, d.Title, d.Status, d.MilestoneTitle, d.LatestVersionNumber }).ToArray(),
-                existingTaskTitles = toolMode == "PROJECT_SETUP" ? payload.Tasks.Select(t => t.Title).Take(30).ToArray() : null
+                existingTaskTitles = toolMode == "PROJECT_SETUP" ? (payload.Tasks ?? []).Select(t => t.Title).Take(30).ToArray() : null
             };
         }
         catch (JsonException) { return null; }
@@ -1146,7 +1149,7 @@ internal sealed partial class AcademicKnowledgeService(
             : (string.Empty, string.Empty);
         var title = kind switch
         {
-            "TASK" => "Nháp công việc",
+            "TASK" => AssistantImplicitIntentDetector.DeriveLocalTaskTitle(query),
             "MEETING" => localMeetingTitle,
             "WEEKLY_REPORT" => "Nháp báo cáo tuần",
             "MEETING_MINUTES" => "Nháp biên bản họp",
@@ -1194,6 +1197,9 @@ internal sealed partial class AcademicKnowledgeService(
         }
         var description = kind switch
         {
+            "TASK" => AssistantImplicitIntentDetector.StripLeadingSlashCommand(query) is { Length: > 0 } cleanedTask
+                ? $"Yêu cầu công việc: {cleanedTask}\n\nKiểm tra lại thông tin, chọn mốc/ngành/người phụ trách rồi lưu công việc."
+                : $"Nội dung: {missing}",
             "MEETING" => localMeetingDescription,
             "WEEKLY_REPORT" => WeeklyReportDescription(report!, context),
             "MEETING_MINUTES" => $"Nội dung thảo luận: {missing}\nQuyết định: {missing}\nViệc cần làm: {missing}",

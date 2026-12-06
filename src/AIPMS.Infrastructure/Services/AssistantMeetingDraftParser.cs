@@ -24,11 +24,12 @@ internal static class AssistantMeetingDraftParser
 
     private static readonly Regex MeetingQuestionOrPolicyRegex = new(
         @"(?:\b(?:cách|cach)\s+(?:tạo|tao|đặt|dat|lên|len|soạn|soan|mở|mo|hẹn|hen)\b|" +
-        @"\b(?:làm\s+sao|lam\s+sao|làm\s+thế\s+nào|lam\s+the\s+nao|như\s+thế\s+nào|nhu\s+the\s+nao|hướng\s+dẫn|huong\s+dan|quy\s+định|quy\s+dinh|quy\s+trình|quy\s+trinh|tại\s+sao|tai\s+sao|vì\s+sao|vi\s+sao|sao\s+lại|sao\s+lai)\b|" +
+        @"\b(?:làm\s+sao|lam\s+sao|làm\s+thế\s+nào|lam\s+the\s+nao|như\s+thế\s+nào|nhu\s+the\s+nao|hướng\s+dẫn|huong\s+dan|quy\s+định|quy\s+dinh|quy\s+trình|quy\s+trinh|tại\s+sao|tai\s+sao|vì\s+sao|vi\s+sao|sao\s+lại|sao\s+lai|sao\s+(?:không|khong|ko|k))\b|" +
+        @"\b(?:không|khong|ko|k|chưa|chua)\s+(?:tạo|tao|đặt|dat|lên|len|mở|mo)\s+(?:được|duoc|đc|dc)\b|" +
         @"\b(?:ai\s+có\s+quyền|ai\s+co\s+quyen|ai\s+được|ai\s+duoc|có\s+quyền|co\s+quyen|có\s+được\s+phép|co\s+duoc\s+phep|có\s+bắt\s+buộc|co\s+bat\s+buoc|vào\s+đâu|vao\s+dau|ở\s+đâu|o\s+dau)\b|" +
         @"\b(?:có\s+(?:tự\s+|tự\s+động\s+)?(?:gửi|thông\s+báo|lưu)|co\s+(?:tu\s+|tu\s+dong\s+)?(?:gui|thong\s+bao|luu)|không\s+gửi|khong\s+gui|chưa\s+gửi|chua\s+gui|chưa\s+thấy\s+gửi|chua\s+thay\s+gui|bị\s+lỗi|bi\s+loi)\b|" +
         @"\b(?:khi\s+nào\s+họp|khi\s+nao\s+hop|mấy\s+giờ\s+họp|may\s+gio\s+hop|họp\s+lúc\s+mấy\s+giờ|hop\s+luc\s+may\s+gio|có\s+cuộc\s+họp\s+nào|co\s+cuoc\s+hop\s+nao|có\s+lịch\s+họp\s+nào|co\s+lich\s+hop\s+nao|lịch\s+họp\s+sắp\s+tới|lich\s+hop\s+sap\s+toi)\b|" +
-        @"\b(?:how\s+to|how\s+do\s+i|how\s+can\s+i|who\s+can|where\s+(?:to|do\s+i)|why\s+(?:is|are|does|did|doesn't|isn't)|what\s+meetings|upcoming\s+meetings|list\s+meetings|when\s+is\s+the\s+meeting)\b|" +
+        @"\b(?:how\s+to|how\s+do\s+i|how\s+can\s+i|who\s+can|where\s+(?:to|do\s+i)|why\s+(?:is|are|does|did|doesn't|isn't|can't|cannot)|what\s+meetings|upcoming\s+meetings|list\s+meetings|when\s+is\s+the\s+meeting)\b|" +
         @"\bdoes\b.{0,40}\b(?:send|notify|email|work)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -50,15 +51,31 @@ internal static class AssistantMeetingDraftParser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex AccentedExplicitMeetingCreateRegex = new(
-        @"\b(?:tạo|đặt|lên|hẹn|soạn|lập|sắp\s*xếp|sắp|xếp|tổ\s*chức|mở|khởi\s*tạo)\b" +
-        @"(?:\s+(?:giúp|giùm|cho|lại|ngay|nhanh|một|1|cái|nháp|bản\s+nháp|mới|thêm|tôi|mình|em|nhóm|cả\s+nhóm|team|chúng\s+tôi|chúng\s+mình|với|gvhd|giảng\s+viên|mentor)){0,5}" +
-        @"\s+(?:lịch\s+họp|cuộc\s+họp|buổi\s+họp|phòng\s+họp|lịch\s+meeting|meeting\b)",
+        @"\b(?:tạo|đặt|lên|hẹn|soạn|lập|sắp\s*xếp|sắp|xếp|tổ\s*chức|mở|khởi\s*tạo|book)\b" +
+        @"(?:\s+(?:giúp|giùm|cho|lại|ngay|nhanh|một|1|cái|nháp|bản\s+nháp|mới|thêm|tôi|mình|em|nhóm|cả\s+nhóm|team|chúng\s+tôi|chúng\s+mình|đồ\s+án|dự\s+án|online|onl|trực\s+tuyến|trực\s+tiếp|offline|hybrid|với|gvhd|giảng\s+viên|mentor)){0,6}" +
+        @"\s+(?:lịch\s+họp|cuộc\s+họp|buổi\s+họp|phòng\s+họp|lịch\s+meeting|meeting\b|họp\s+(?:nhóm|team|online|onl|trực\s+tuyến|trực\s+tiếp|offline|hybrid|với|cùng|tuần|sprint|review|bàn|báo\s+cáo|đồ\s+án|dự\s+án))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex FoldedExplicitMeetingCreateRegex = new(
-        @"\b(?:tao|dat|len|hen|soan|lap|sap\s*xep|to\s*chuc|mo)\b" +
-        @"(?:\s+(?:giup|gium|cho|lai|ngay|nhanh|mot|1|cai|nhap|ban\s+nhap|moi|them|toi|minh|em|nhom|ca\s+nhom|team|voi|gvhd|giang\s+vien|mentor)){0,5}" +
-        @"\s+(?:lich\s+hop|cuoc\s+hop|buoi\s+hop|phong\s+hop|lich\s+meeting|meeting)\b",
+        @"\b(?:tao|dat|len|hen|soan|lap|sap\s*xep|to\s*chuc|mo|khoi\s*tao|book)\b" +
+        @"(?:\s+(?:giup|gium|cho|lai|ngay|nhanh|mot|1|cai|nhap|ban\s+nhap|moi|them|toi|minh|em|nhom|ca\s+nhom|team|do\s+an|du\s+an|online|onl|truc\s+tuyen|truc\s+tiep|offline|hybrid|voi|gvhd|giang\s+vien|mentor)){0,6}" +
+        @"\s+(?:lich\s+hop|cuoc\s+hop|buoi\s+hop|phong\s+hop|lich\s+meeting|meeting\b|hop\s+(?:nhom|team|online|onl|truc\s+tuyen|truc\s+tiep|offline|hybrid|voi|cung|tuan|sprint|review|ban|bao\s+cao|do\s+an|du\s+an))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex InviteToMeetCreateRegex = new(
+        @"\b(?:mời|moi)\s+(?:tất\s+cả|tat\s+ca|toàn\s+bộ|toan\s+bo|cả\s+nhóm|ca\s+nhom|mọi\s+người|moi\s+nguoi|nhóm|nhom|team|gvhd|giảng\s+viên|giang\s+vien|mentor)(?:\s+(?:và|va|cùng|cung|thành\s+viên|thanh\s+vien|gvhd|giảng\s+viên|giang\s+vien|mentor)){0,3}\s+(?:họp|hop|meeting)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex LeadingDirectMeetingStartRegex = new(
+        @"^(?:họp|hop)\s+(?:nhóm|nhom|team|online|onl|trực\s+tuyến|truc\s+tuyen|trực\s+tiếp|truc\s+tiep|với|voi|cùng|cung|gvhd|mentor)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex ExplicitClockTimeCueRegex = new(
+        @"(?<!\d)\d{1,2}\s*(?::\d{2}|h(?=\d|\b)|giờ\b|gio\b|rưỡi\b|ruoi\b|(?:am|pm)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex PastOrQuestionWordsRegex = new(
+        @"(?:\?|\b(?:hom\s+qua|vua\s+roi|da\s+chot|da\s+ban|ban\s+gi|chot\s+gi|cai\s+gi|nhung\s+ai|co\s+ai|o\s+dau|khi\s+nao|may\s+gio|nhu\s+the\s+nao)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex EnglishMeetingCreateRegex = new(
@@ -122,6 +139,19 @@ internal static class AssistantMeetingDraftParser
         if (AccentedExplicitMeetingCreateRegex.IsMatch(normalized)
             || FoldedExplicitMeetingCreateRegex.IsMatch(folded)
             || EnglishMeetingCreateRegex.IsMatch(folded))
+        {
+            return "MEETING";
+        }
+
+        if ((InviteToMeetCreateRegex.IsMatch(normalized) || InviteToMeetCreateRegex.IsMatch(folded))
+            && (MeetingContextCueRegex.IsMatch(normalized) || MeetingContextCueRegex.IsMatch(folded)))
+        {
+            return "MEETING";
+        }
+
+        if ((LeadingDirectMeetingStartRegex.IsMatch(normalized) || LeadingDirectMeetingStartRegex.IsMatch(folded))
+            && ExplicitClockTimeCueRegex.IsMatch(normalized)
+            && !PastOrQuestionWordsRegex.IsMatch(folded))
         {
             return "MEETING";
         }
@@ -347,7 +377,7 @@ internal static class AssistantMeetingDraftParser
         return "Họp nhóm dự án";
     }
 
-    private static string FoldVietnamese(string text)
+    internal static string FoldVietnamese(string text)
     {
         if (string.IsNullOrEmpty(text)) return text;
         var decomposed = text.Replace('đ', 'd').Replace('Đ', 'D').Normalize(NormalizationForm.FormD);
