@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AIPMS.Application.Features.AcademicKnowledge;
@@ -6,6 +7,8 @@ using AIPMS.Application.Features.ProjectLabels;
 using AIPMS.Infrastructure.Services.Projects;
 
 namespace AIPMS.Infrastructure.Services;
+
+internal sealed record SetupMemberInfo(long UserId, string FullName, string? MajorCode, string? MajorName, bool IsLeader);
 
 /// <summary>
 /// Shared 5-axis taxonomy normalizer, validator, and assistant-pipeline enrichment helper
@@ -181,9 +184,10 @@ internal static class AssistantTaskTaxonomyHelper
         string? userQuery,
         IReadOnlyList<string> availableLabels,
         IReadOnlyList<(string Code, string Name)> projectMajors,
-        bool isInterdisciplinary)
+        bool isInterdisciplinary,
+        IReadOnlyList<SetupMemberInfo>? projectMembers = null)
     {
-        var enrichedTasks = plan.Tasks.Select(t =>
+        var taxonomyEnriched = plan.Tasks.Select(t =>
         {
             var enriched = EnrichTaskFields(
                 title: t.Title,
@@ -213,7 +217,102 @@ internal static class AssistantTaskTaxonomyHelper
             };
         }).ToArray();
 
-        return plan with { Tasks = enrichedTasks };
+        if (projectMembers is not { Count: > 0 })
+        {
+            return plan with { Tasks = taxonomyEnriched };
+        }
+
+        var memberById = projectMembers.ToDictionary(m => m.UserId);
+        var loadByUserId = projectMembers.ToDictionary(m => m.UserId, _ => 0);
+        var orderByUserId = projectMembers
+            .Select((m, idx) => (m.UserId, idx))
+            .ToDictionary(x => x.UserId, x => x.idx);
+
+        // Pass 1: Resolve valid AI-proposed assignees against real active team members and tally initial load.
+        var resolvedPerTask = new List<SetupMemberInfo>[taxonomyEnriched.Length];
+        for (var i = 0; i < taxonomyEnriched.Length; i++)
+        {
+            var t = taxonomyEnriched[i];
+            var resolved = new List<SetupMemberInfo>();
+            var seen = new HashSet<long>();
+
+            if (t.AssigneeUserIds is { Count: > 0 })
+            {
+                foreach (var uid in t.AssigneeUserIds)
+                {
+                    if (memberById.TryGetValue(uid, out var member) && seen.Add(member.UserId))
+                    {
+                        resolved.Add(member);
+                        loadByUserId[member.UserId]++;
+                    }
+                }
+            }
+
+            if (resolved.Count == 0 && t.AssigneeNames is { Count: > 0 })
+            {
+                foreach (var rawName in t.AssigneeNames)
+                {
+                    var matched = MatchMemberByName(projectMembers, rawName);
+                    if (matched is not null && seen.Add(matched.UserId))
+                    {
+                        resolved.Add(matched);
+                        loadByUserId[matched.UserId]++;
+                    }
+                }
+            }
+
+            resolvedPerTask[i] = resolved;
+        }
+
+        SetupMemberInfo PickLeastLoaded(IEnumerable<SetupMemberInfo> pool, HashSet<long>? exclude = null) =>
+            pool
+                .Where(m => exclude is null || !exclude.Contains(m.UserId))
+                .OrderBy(m => loadByUserId[m.UserId])
+                .ThenBy(m => orderByUserId[m.UserId])
+                .First();
+
+        // Pass 2: Auto-assign balanced team member(s) by major for any task still unassigned.
+        var finalTasks = new AssistantSetupTaskDto[taxonomyEnriched.Length];
+        for (var i = 0; i < taxonomyEnriched.Length; i++)
+        {
+            var t = taxonomyEnriched[i];
+            var resolved = resolvedPerTask[i];
+            if (resolved.Count == 0)
+            {
+                var seen = new HashSet<long>();
+                var primaryPool = FilterMembersByMajor(projectMembers, t.PrimaryMajorName, projectMajors);
+                var chosenPrimary = PickLeastLoaded(primaryPool.Count > 0 ? primaryPool : projectMembers);
+                resolved.Add(chosenPrimary);
+                seen.Add(chosenPrimary.UserId);
+                loadByUserId[chosenPrimary.UserId]++;
+
+                var isCrossDisciplineTask = isInterdisciplinary
+                    && t.SupportingMajorNames is { Count: > 0 }
+                    && (TaskTaxonomyCatalog.ResolveCategoryDiscipline(t.TaskCategory) == "INTEGRATION"
+                        || t.HandoffFlag is "WAITING_FOR_IT" or "WAITING_FOR_MKT");
+                if (isCrossDisciplineTask)
+                {
+                    var supportingPool = FilterMembersByMajor(projectMembers, t.SupportingMajorNames![0], projectMajors)
+                        .Where(m => !seen.Contains(m.UserId))
+                        .ToArray();
+                    if (supportingPool.Length > 0)
+                    {
+                        var chosenSupport = PickLeastLoaded(supportingPool, seen);
+                        resolved.Add(chosenSupport);
+                        seen.Add(chosenSupport.UserId);
+                        loadByUserId[chosenSupport.UserId]++;
+                    }
+                }
+            }
+
+            finalTasks[i] = t with
+            {
+                AssigneeNames = resolved.Select(m => m.FullName).ToArray(),
+                AssigneeUserIds = resolved.Select(m => m.UserId).ToArray()
+            };
+        }
+
+        return plan with { Tasks = finalTasks };
     }
 
     private sealed record EnrichedTaxonomy(
@@ -554,6 +653,68 @@ internal static class AssistantTaskTaxonomyHelper
     private static bool ContainsAny(string haystack, params string[] needles) =>
         needles.Any(n => haystack.Contains(n, StringComparison.Ordinal));
 
+    private static SetupMemberInfo? MatchMemberByName(IReadOnlyList<SetupMemberInfo> members, string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return null;
+        var norm = NormalizeKey(rawName);
+        var exact = members.Where(m => NormalizeKey(m.FullName) == norm).ToArray();
+        if (exact.Length == 1) return exact[0];
+        if (exact.Length > 1) return null;
+
+        var folded = NormalizeFolded(rawName);
+        var byFolded = members.Where(m => NormalizeFolded(m.FullName) == folded).ToArray();
+        return byFolded.Length == 1 ? byFolded[0] : null;
+    }
+
+    private static IReadOnlyList<SetupMemberInfo> FilterMembersByMajor(
+        IReadOnlyList<SetupMemberInfo> members,
+        string? majorName,
+        IReadOnlyList<(string Code, string Name)> projectMajors)
+    {
+        if (string.IsNullOrWhiteSpace(majorName)) return Array.Empty<SetupMemberInfo>();
+        var norm = NormalizeKey(majorName);
+        var folded = NormalizeFolded(majorName);
+        var matchedMajor = FindMatchingMajor(majorName, projectMajors);
+        var targetCodeNorm = matchedMajor is null ? null : NormalizeKey(matchedMajor.Value.Code);
+        var targetNameNorm = matchedMajor is null ? norm : NormalizeKey(matchedMajor.Value.Name);
+
+        var direct = members.Where(m =>
+            (!string.IsNullOrWhiteSpace(m.MajorName)
+                && (NormalizeKey(m.MajorName) == targetNameNorm || NormalizeFolded(m.MajorName) == folded))
+            || (!string.IsNullOrWhiteSpace(m.MajorCode)
+                && (NormalizeKey(m.MajorCode) == norm || (targetCodeNorm is not null && NormalizeKey(m.MajorCode) == targetCodeNorm)))).ToArray();
+        if (direct.Length > 0) return direct;
+
+        var targetCode = matchedMajor?.Code;
+        var targetName = matchedMajor?.Name ?? majorName;
+        var targetDiscipline = DisciplineScopeResolver.MatchesDiscipline("MKT", targetCode, targetName)
+            ? "MKT"
+            : DisciplineScopeResolver.MatchesDiscipline("IT", targetCode, targetName)
+                ? "IT"
+                : null;
+        if (targetDiscipline is null) return Array.Empty<SetupMemberInfo>();
+
+        return members
+            .Where(m => DisciplineScopeResolver.MatchesDiscipline(targetDiscipline, m.MajorCode, m.MajorName))
+            .ToArray();
+    }
+
+    internal static string NormalizeFolded(string value)
+    {
+        var formD = value.Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(formD.Length);
+        foreach (var ch in formD)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark) continue;
+            sb.Append(ch switch
+            {
+                'đ' or 'Đ' => 'd',
+                _ => char.ToLowerInvariant(ch)
+            });
+        }
+        return Regex.Replace(sb.ToString().Trim(), @"\s+", " ");
+    }
+
     private static string NormalizeKey(string value) =>
-        Regex.Replace(value.Normalize(System.Text.NormalizationForm.FormC).Trim(), @"\s+", " ").ToLowerInvariant();
+        Regex.Replace(value.Normalize(NormalizationForm.FormC).Trim(), @"\s+", " ").ToLowerInvariant();
 }

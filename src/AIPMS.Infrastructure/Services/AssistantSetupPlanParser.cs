@@ -91,6 +91,17 @@ internal static class AssistantSetupPlanParser
                         && (string.IsNullOrWhiteSpace(primaryMajorName) || !string.Equals(n, primaryMajorName, StringComparison.OrdinalIgnoreCase)))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
+                long[]? assigneeUserIds = null;
+                if (item.TryGetProperty("assigneeUserIds", out var uidArr) && uidArr.ValueKind == JsonValueKind.Array)
+                {
+                    var parsedUids = uidArr.EnumerateArray()
+                        .Where(x => x.ValueKind == JsonValueKind.Number && x.TryGetInt64(out var parsedUid) && parsedUid > 0)
+                        .Select(x => x.GetInt64())
+                        .Distinct()
+                        .Take(10)
+                        .ToArray();
+                    if (parsedUids.Length > 0) assigneeUserIds = parsedUids;
+                }
                 tasks.Add(new(
                     tempKey, title, Text(item, "description", 4000), priority,
                     Text(item, "milestoneRef", 40), dueAt,
@@ -104,7 +115,8 @@ internal static class AssistantSetupPlanParser
                     Labels: labels,
                     StoryPoints: storyPoints,
                     SupportingMajorNames: supporting.Length > 0 ? supporting : null,
-                    StartAt: startAt));
+                    StartAt: startAt,
+                    AssigneeUserIds: assigneeUserIds));
             }
         }
 

@@ -258,7 +258,7 @@ internal sealed partial class AcademicKnowledgeService(
         }
         var taskTaxCtx = expectedDraftKind is "TASK" or "WORK_PLAN" or "PROJECT_SETUP"
             ? await LoadProjectTaskTaxonomyContextAsync(request.ProjectId, ct)
-            : (AvailableLabels: (IReadOnlyList<string>)Array.Empty<string>(), ProjectMajors: (IReadOnlyList<(string Code, string Name)>)Array.Empty<(string, string)>(), IsInterdisciplinary: false);
+            : (AvailableLabels: (IReadOnlyList<string>)Array.Empty<string>(), ProjectMajors: (IReadOnlyList<(string Code, string Name)>)Array.Empty<(string, string)>(), IsInterdisciplinary: false, ProjectMembers: (IReadOnlyList<SetupMemberInfo>)Array.Empty<SetupMemberInfo>());
 
         if (effectiveToolMode == "PROGRESS")
         {
@@ -276,7 +276,8 @@ internal sealed partial class AcademicKnowledgeService(
             // A local provider or an empty project weekly-report request is
             // deliberately deterministic. Return the same editable draft
             // contract as the remote provider, grounded in authorized facts.
-            draft = BuildLocalDraft(expectedDraftKind, query, context, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary);
+            var setupMembers = ResolveSetupMembers(taskTaxCtx.ProjectMembers, context);
+            draft = BuildLocalDraft(expectedDraftKind, query, context, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary, setupMembers);
             answer = draft.Description;
             answerType = projectWeeklyDraft || expectedDraftKind == "PROJECT_SETUP" && context is not null ? "GROUNDED" : "GENERAL";
             status = "COMPLETED";
@@ -319,8 +320,9 @@ internal sealed partial class AcademicKnowledgeService(
                 "toolMode MEETING_MINUTES: draft agenda, discussion, decisions and follow-up actions. " +
                 "toolMode WORK_PLAN: draft objectives, tasks, deliverables and proposed timeline. " +
                 "toolMode PROJECT_SETUP: design a tailored setup plan matching the project's actual title, domain, majors, members and existing milestones in projectOverview (reuse existingMilestoneId when fitting and avoid duplicating existing tasks/deliverables). " +
-                "Return draft:{kind:\"PROJECT_SETUP\",title:\"...\",description:\"...\",setupPlan:{summary:\"...\",milestones:[{tempKey:\"M1\",existingMilestoneId:null,title:\"...\",description:\"...\",startDate:\"yyyy-MM-dd\",dueDate:\"yyyy-MM-dd\"}],deliverables:[{tempKey:\"D1\",title:\"...\",description:\"...\",deliverableType:\"REPORT|DOCUMENT|SOURCE_CODE|DESIGN|SLIDE|OTHER\",milestoneRef:\"M1\",evidenceScope:\"COMMON|MAJOR_SPECIFIC\",targetMajorName:null,dueAt:null,acceptanceCriteria:[\"...\"]}],tasks:[{tempKey:\"T1\",title:\"...\",description:\"...\",priority:\"LOW|MEDIUM|HIGH|CRITICAL\",milestoneRef:\"M1\",startAt:null,dueAt:null,storyPoints:3,assigneeNames:[],primaryMajorName:null,supportingMajorNames:[],taskCategory:\"...\",disciplineSubStatus:null,handoffFlag:\"NONE|WAITING_FOR_IT|WAITING_FOR_MKT\",labels:[\"...\"],acceptanceCriteria:[\"...\"],dependsOnRefs:[]}],warnings:[]}}. " +
-                "Every proposed deliverable and task should include 2-4 concrete, verifiable acceptanceCriteria tailored to the project, PLUS complete 5-axis taxonomy (taskCategory from availableTaskTaxonomy matching primaryMajorName discipline, disciplineSubStatus or null, handoffFlag, 1-3 labels from availableTaskTaxonomy.availableLabels, storyPoints in 1|2|3|5|8|13, supportingMajorNames for interdisciplinary collaboration). Only copy exact member/major names from projectOverview; leave ambiguous assignees empty. Use ISO8601 +07:00 for startAt/dueAt when dates are requested. Ensure dependsOnRefs is acyclic. Never claim data is already saved; the user will review and click Apply. " +
+                "Return draft:{kind:\"PROJECT_SETUP\",title:\"...\",description:\"...\",setupPlan:{summary:\"...\",milestones:[{tempKey:\"M1\",existingMilestoneId:null,title:\"...\",description:\"...\",startDate:\"yyyy-MM-dd\",dueDate:\"yyyy-MM-dd\"}],deliverables:[{tempKey:\"D1\",title:\"...\",description:\"...\",deliverableType:\"REPORT|DOCUMENT|SOURCE_CODE|DESIGN|SLIDE|OTHER\",milestoneRef:\"M1\",evidenceScope:\"COMMON|MAJOR_SPECIFIC\",targetMajorName:null,dueAt:null,acceptanceCriteria:[\"...\"]}],tasks:[{tempKey:\"T1\",title:\"...\",description:\"...\",priority:\"LOW|MEDIUM|HIGH|CRITICAL\",milestoneRef:\"M1\",startAt:null,dueAt:null,storyPoints:3,assigneeNames:[\"Exact FullName from projectOverview.overview.members\"],primaryMajorName:null,supportingMajorNames:[],taskCategory:\"...\",disciplineSubStatus:null,handoffFlag:\"NONE|WAITING_FOR_IT|WAITING_FOR_MKT\",labels:[\"...\"],acceptanceCriteria:[\"...\"],dependsOnRefs:[]}],warnings:[]}}. " +
+                "Every proposed deliverable and task should include 2-4 concrete, verifiable acceptanceCriteria tailored to the project, PLUS complete 5-axis taxonomy (taskCategory from availableTaskTaxonomy matching primaryMajorName discipline, disciplineSubStatus or null, handoffFlag, 1-3 labels from availableTaskTaxonomy.availableLabels, storyPoints in 1|2|3|5|8|13, supportingMajorNames for interdisciplinary collaboration). " +
+                "MEMBER ASSIGNMENT FOR PROJECT_SETUP (MANDATORY when projectOverview.overview.members is non-empty): propose balanced member assignments in `assigneeNames` for EVERY task using ONLY exact `fullName` values from `projectOverview.overview.members` (never invent names). Match each member's `majorName` to the task's `primaryMajorName` (IT tasks -> IT members, MKT tasks -> MKT members, cross-discipline integration tasks -> 1 member per collaborating major) and distribute tasks evenly across all active team members so the leader can review/adjust before clicking Apply. Use ISO8601 +07:00 for startAt/dueAt when dates are requested. Ensure dependsOnRefs is acyclic. Never claim data is already saved; the user will review and click Apply. " +
                 "toolMode RUBRIC_SETUP: design an editable draft grading rubric tailored to the user's request (V4.0 QD-07: single-major rubrics are published by 1 department staff, interdisciplinary rubrics require dual-department approval; mark integration criteria with isIntegration=true and targetScope=\"PROJECT|MAJOR|STUDENT\"). Return draft:{kind:\"RUBRIC_SETUP\",title:\"...\",description:\"...\",rubricSetup:{code:\"RUBRIC_...\",name:\"...\",description:\"...\",projectMode:\"SINGLE_MAJOR|INTERDISCIPLINARY\",evaluationStage:\"ON_GOING|COLD|DEFENSE\",evaluationScope:\"COMMON|MAJOR_SPECIFIC|INDIVIDUAL\",majorName:null,criteria:[{tempKey:\"C1\",parentTempKey:null,criterionCode:\"C1\",name:\"...\",description:\"...\",weightPercent:30,maxScore:10,isRequired:true,isIntegration:false,targetScope:\"PROJECT\",learningOutcome:\"...\",evidenceGuidance:\"...\",levels:[{levelOrder:1,label:\"Xuất sắc\",descriptor:\"...\",scoreFrom:8.5,scoreTo:10}]}],warnings:[]}}. " +
                 "Root criteria weightPercent MUST sum to exactly 100. If a criterion has children, its children's weightPercent MUST sum to 100. Include 4 clear scoring levels per leaf criterion. Mark draft as needing human approval/publishing. " +
                 "toolMode REVIEW_GATE_SETUP: design an editable draft Review Gate template strictly fixed at 3 gates (G1, G2, G3; default POL-03 weights 20/35/45 = 100%) from attached syllabus/schedule or prompt, aligned with academicSetupContext.targetPeriod, publishedBlueprints (QD-01) and availableMajors. " +
@@ -424,7 +426,10 @@ internal sealed partial class AcademicKnowledgeService(
                                 "`labels` (array of 1-3 lowercase slugs strictly from `availableTaskTaxonomy.availableLabels`), " +
                                 "`storyPoints` (Fibonacci integer: 1, 2, 3, 5, 8, or 13), " +
                                 "`supportingMajorNames` (exact counterpart major name(s) from `projectOverview` when collaborating across majors, else []), " +
-                                "`acceptanceCriteria` (2-4 concise, verifiable Vietnamese criteria).";
+                                "`acceptanceCriteria` (2-4 concise, verifiable Vietnamese criteria)." +
+                                (expectedDraftKind == "PROJECT_SETUP"
+                                    ? " For `PROJECT_SETUP`, ALSO populate `assigneeNames` for EVERY task with 1-2 exact `fullName` values from `projectOverview.overview.members`, matching member `majorName` to task `primaryMajorName` and balancing workload evenly across all team members."
+                                    : "");
                         }
                         else if (expectedDraftKind is "WEEKLY_REPORT" or "MEETING_MINUTES" or "RUBRIC_SETUP")
                         {
@@ -564,7 +569,7 @@ internal sealed partial class AcademicKnowledgeService(
                             else if (expectedDraftKind == "PROJECT_SETUP" && draft?.SetupPlan is not null)
                                 draft = draft with
                                 {
-                                    SetupPlan = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(draft.SetupPlan, query, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary)
+                                    SetupPlan = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(draft.SetupPlan, query, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary, ResolveSetupMembers(taskTaxCtx.ProjectMembers, context))
                                 };
                         }
                         if (expectedDraftKind != null && draft is null)
@@ -624,7 +629,8 @@ internal sealed partial class AcademicKnowledgeService(
                     // A provider outage should still leave the user with a safe,
                     // editable structure. It must not turn into a raw policy
                     // excerpt or claim that an action was saved.
-                    draft = BuildLocalDraft(expectedDraftKind, query, context, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary);
+                    var setupMembers = ResolveSetupMembers(taskTaxCtx.ProjectMembers, context);
+            draft = BuildLocalDraft(expectedDraftKind, query, context, taskTaxCtx.AvailableLabels, taskTaxCtx.ProjectMajors, taskTaxCtx.IsInterdisciplinary, setupMembers);
                     answer = draft.Description;
                     answerType = "GENERAL";
                     status = "COMPLETED";
@@ -1096,16 +1102,16 @@ internal sealed partial class AcademicKnowledgeService(
         "Trích đoạn nguồn để đối chiếu:\n" + string.Join("\n\n", citations.Select((c, i) => $"[DOC-{i + 1}] {c.Title} ({c.Version}): {c.Excerpt}")) +
         (projectEvidence.Count == 0 ? "" : "\nDữ liệu project:\n" + string.Join("\n", projectEvidence.Take(5).Select((e, i) => $"[PROJECT-{i + 1}] {e.Title}: {e.Excerpt}")));
 
-    private async Task<(IReadOnlyList<string> AvailableLabels, IReadOnlyList<(string Code, string Name)> ProjectMajors, bool IsInterdisciplinary)> LoadProjectTaskTaxonomyContextAsync(
+    private async Task<(IReadOnlyList<string> AvailableLabels, IReadOnlyList<(string Code, string Name)> ProjectMajors, bool IsInterdisciplinary, IReadOnlyList<SetupMemberInfo> ProjectMembers)> LoadProjectTaskTaxonomyContextAsync(
         long? projectId,
         CancellationToken ct)
     {
         if (!projectId.HasValue)
-            return (Projects.ProjectLabelService.GetDefaultLabelSlugs(isItMkt: false), Array.Empty<(string, string)>(), false);
+            return (Projects.ProjectLabelService.GetDefaultLabelSlugs(isItMkt: false), Array.Empty<(string, string)>(), false, Array.Empty<SetupMemberInfo>());
 
-        var trackCode = await db.Projects.AsNoTracking()
+        var projectMeta = await db.Projects.AsNoTracking()
             .Where(p => p.Id == projectId.Value)
-            .Select(p => p.TrackCode)
+            .Select(p => new { p.TrackCode, p.TeamId })
             .SingleOrDefaultAsync(ct);
 
         var majors = await db.ProjectMajors.AsNoTracking()
@@ -1114,7 +1120,7 @@ internal sealed partial class AcademicKnowledgeService(
             .ToArrayAsync(ct);
 
         var projectMajors = majors.Select(m => (m.Code, m.Name)).ToArray();
-        var isInterdisciplinary = string.Equals(trackCode, Domain.Teams.AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase)
+        var isInterdisciplinary = string.Equals(projectMeta?.TrackCode, Domain.Teams.AcademicTrackCodes.ItMkt, StringComparison.OrdinalIgnoreCase)
             || projectMajors.Length > 1;
 
         var customOrSeeded = await db.ProjectLabels.AsNoTracking()
@@ -1127,7 +1133,48 @@ internal sealed partial class AcademicKnowledgeService(
             ? (IReadOnlyList<string>)customOrSeeded
             : Projects.ProjectLabelService.GetDefaultLabelSlugs(isInterdisciplinary);
 
-        return (labels, projectMajors, isInterdisciplinary);
+        IReadOnlyList<SetupMemberInfo> projectMembers = Array.Empty<SetupMemberInfo>();
+        if (projectMeta is not null)
+        {
+            var members = await db.TeamMembers.AsNoTracking()
+                .Where(m => m.TeamId == projectMeta.TeamId && m.LeftAt == null)
+                .OrderByDescending(m => m.IsLeader).ThenBy(m => m.UserId)
+                .Select(m => new
+                {
+                    m.UserId,
+                    m.User.FullName,
+                    MajorCode = m.User.Major == null ? null : m.User.Major.Code,
+                    MajorName = m.User.Major == null ? null : m.User.Major.Name,
+                    m.IsLeader
+                })
+                .ToArrayAsync(ct);
+            projectMembers = members
+                .Where(m => !string.IsNullOrWhiteSpace(m.FullName))
+                .Select(m => new SetupMemberInfo(m.UserId, m.FullName, m.MajorCode, m.MajorName, m.IsLeader))
+                .ToArray();
+        }
+
+        return (labels, projectMajors, isInterdisciplinary, projectMembers);
+    }
+
+    private static IReadOnlyList<SetupMemberInfo> ResolveSetupMembers(
+        IReadOnlyList<SetupMemberInfo> dbMembers,
+        ProjectBoundedContext? context)
+    {
+        if (dbMembers.Count > 0 || context is null) return dbMembers;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<ProjectEvidencePayload>(context.FormattedEvidenceText);
+            if (payload?.Overview?.Members is { Count: > 0 } members)
+            {
+                return members
+                    .Where(m => !string.IsNullOrWhiteSpace(m.FullName))
+                    .Select(m => new SetupMemberInfo(m.UserId, m.FullName, null, m.MajorName, m.IsLeader))
+                    .ToArray();
+            }
+        }
+        catch (JsonException) { }
+        return dbMembers;
     }
 
     private AssistantDraftDto BuildLocalDraft(
@@ -1136,7 +1183,8 @@ internal sealed partial class AcademicKnowledgeService(
         ProjectBoundedContext? context = null,
         IReadOnlyList<string>? availableLabels = null,
         IReadOnlyList<(string Code, string Name)>? projectMajors = null,
-        bool isInterdisciplinary = false)
+        bool isInterdisciplinary = false,
+        IReadOnlyList<SetupMemberInfo>? projectMembers = null)
     {
         var labels = availableLabels ?? Projects.ProjectLabelService.GetDefaultLabelSlugs(isInterdisciplinary);
         var majors = projectMajors ?? Array.Empty<(string Code, string Name)>();
@@ -1173,7 +1221,7 @@ internal sealed partial class AcademicKnowledgeService(
         if (kind == "PROJECT_SETUP")
         {
             setupPlan = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(
-                BuildLocalProjectSetup(query, context), query, labels, majors, isInterdisciplinary);
+                BuildLocalProjectSetup(query, context), query, labels, majors, isInterdisciplinary, projectMembers);
         }
         else if (kind == "RUBRIC_SETUP")
         {

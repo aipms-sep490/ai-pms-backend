@@ -112,7 +112,8 @@ public sealed record AssistantSetupTaskDto(
     IReadOnlyList<string>? Labels = null,
     int? StoryPoints = null,
     IReadOnlyList<string>? SupportingMajorNames = null,
-    DateTimeOffset? StartAt = null);
+    DateTimeOffset? StartAt = null,
+    IReadOnlyList<long>? AssigneeUserIds = null);
 
 public sealed record AssistantProjectSetupPlanDto(
     string Summary,

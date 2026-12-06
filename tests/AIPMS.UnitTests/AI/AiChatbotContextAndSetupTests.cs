@@ -302,6 +302,103 @@ public sealed class AiChatbotContextAndSetupTests
         Assert.Equal(0, await db.Tasks.CountAsync());
     }
 
+    [Fact]
+    public void EnrichSetupPlanForAssistant_AutoAssignsBalancedMembersByMajor_AndResolvesUserIds()
+    {
+        var plan = new AssistantProjectSetupPlanDto(
+            "Setup liên ngành",
+            [new("M1", 10, "Mốc 1", null, null, null)],
+            [],
+            [
+                new("T1", "Thiết kế API Backend", "Xây dựng REST API", "HIGH", "M1", null, [], "Software Engineering", ["Pass test"], []),
+                new("T2", "Xây dựng Frontend React", "Tạo giao diện", "MEDIUM", "M1", null, ["Người không tồn tại"], "Software Engineering", ["Đủ responsive"], []),
+                new("T3", "Nghiên cứu thị trường STP", "Khảo sát khách hàng", "HIGH", "M1", null, [], "Marketing", ["Có báo cáo STP"], []),
+                new("T4", "Gắn tracking landing page liên ngành", "Tích hợp đo lường IT và MKT", "HIGH", "M1", null, [], "Software Engineering", ["Sự kiện GA4 bắn chuẩn"], [],
+                    TaskCategory: "Tracking & Analytics Spec", HandoffFlag: "WAITING_FOR_MKT", SupportingMajorNames: ["Marketing"]),
+                new("T5", "Kiểm thử tích hợp", "Chạy bộ test E2E", "MEDIUM", "M1", null, ["Vo Tin"], "Software Engineering", ["Pass 100%"], [])
+            ],
+            []);
+
+        var majors = new[] { ("SE", "Software Engineering"), ("MKT", "Marketing") };
+        var members = new[]
+        {
+            new SetupMemberInfo(1, "Nguyễn Khải", "SE", "Software Engineering", true),
+            new SetupMemberInfo(2, "Võ Tín", "SE", "Software Engineering", false),
+            new SetupMemberInfo(3, "Trần Thảo Vy", "MKT", "Marketing", false)
+        };
+
+        var enriched = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(
+            plan, "setup dự án", ["documentation", "enhancement", "integration"], majors, isInterdisciplinary: true, projectMembers: members);
+
+        Assert.All(enriched.Tasks, t =>
+        {
+            Assert.NotEmpty(t.AssigneeNames);
+            Assert.NotNull(t.AssigneeUserIds);
+            Assert.NotEmpty(t.AssigneeUserIds!);
+        });
+
+        // T5 kept exact accent-insensitive match for Võ Tín (userId 2)
+        var t5 = enriched.Tasks.Single(t => t.TempKey == "T5");
+        Assert.Equal(["Võ Tín"], t5.AssigneeNames);
+        Assert.Equal([2L], t5.AssigneeUserIds);
+
+        // T1 & T2 balanced across SE members (Nguyễn Khải gets T1 since Võ Tín already has T5; hallucinated name replaced)
+        var t1 = enriched.Tasks.Single(t => t.TempKey == "T1");
+        Assert.Equal(["Nguyễn Khải"], t1.AssigneeNames);
+        Assert.Equal([1L], t1.AssigneeUserIds);
+
+        var t2 = enriched.Tasks.Single(t => t.TempKey == "T2");
+        Assert.DoesNotContain("Người không tồn tại", t2.AssigneeNames);
+        Assert.Contains(t2.AssigneeUserIds!.Single(), new[] { 1L, 2L });
+
+        // T3 (Marketing) assigned strictly to Marketing member Trần Thảo Vy (userId 3)
+        var t3 = enriched.Tasks.Single(t => t.TempKey == "T3");
+        Assert.Equal(["Trần Thảo Vy"], t3.AssigneeNames);
+        Assert.Equal([3L], t3.AssigneeUserIds);
+
+        // T4 (Cross-discipline IT + MKT integration task) gets both SE and MKT assignees
+        var t4 = enriched.Tasks.Single(t => t.TempKey == "T4");
+        Assert.Equal(2, t4.AssigneeUserIds!.Count);
+        Assert.Contains(3L, t4.AssigneeUserIds!);
+        Assert.Contains(t4.AssigneeUserIds!, id => id is 1L or 2L);
+    }
+
+    [Fact]
+    public async Task ProjectAiSetupService_AssignsByExplicitAssigneeUserIds_AndAccentInsensitiveNameFallback()
+    {
+        await using var db = SeedDb();
+        var now = new FixedClock().GetUtcNow().UtcDateTime;
+        db.Milestones.Add(new M.Milestone
+        {
+            Id = 30, ProjectId = 1, Title = "Mốc 1", Status = "IN_PROGRESS",
+            SortOrder = 1, CreatedBy = 1, CreatedAt = now, UpdatedAt = now, ConcurrencyToken = Guid.NewGuid()
+        });
+        await db.SaveChangesAsync(Ct);
+
+        var service = new ProjectAiSetupService(db, new FakeUser(1, ["STUDENT"]), new PassGuard(), new NoopSender(), new FakeAudit(), new FixedClock());
+        var req = new ApplyProjectSetupRequest(
+            Guid.NewGuid(),
+            202,
+            [new("M1", 30, "Mốc 1", null, null, null)],
+            [],
+            [
+                new("T1", "Task phân công theo UserId", null, "HIGH", "M1", null, [], "Software Engineering", [], [], AssigneeUserIds: [2L, 999L]),
+                new("T2", "Task phân công theo tên không dấu", null, "MEDIUM", "M1", null, ["Nguyen Khai"], "Software Engineering", [], [])
+            ]);
+
+        var result = await service.ApplyProjectSetupAsync(1, req, Ct);
+
+        Assert.Equal(2, result.TasksCreated);
+        Assert.Contains(result.Warnings, w => w.Contains("#999"));
+
+        var t1Id = result.Items.Single(i => i.Kind == "TASK" && i.TempKey == "T1").Id;
+        var t2Id = result.Items.Single(i => i.Kind == "TASK" && i.TempKey == "T2").Id;
+        var t1Assignees = await db.TaskAssignees.Where(a => a.TaskId == t1Id).Select(a => a.UserId).ToListAsync(Ct);
+        var t2Assignees = await db.TaskAssignees.Where(a => a.TaskId == t2Id).Select(a => a.UserId).ToListAsync(Ct);
+        Assert.Equal([2L], t1Assignees);
+        Assert.Equal([1L], t2Assignees);
+    }
+
     private static AipmsDbContext SeedDb()
     {
         var db = new AipmsDbContext(new DbContextOptionsBuilder<AipmsDbContext>()

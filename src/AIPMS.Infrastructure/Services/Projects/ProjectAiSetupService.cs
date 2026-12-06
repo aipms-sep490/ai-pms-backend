@@ -380,24 +380,54 @@ internal sealed partial class ProjectAiSetupService(
                     }
                 }
 
-                // Assignees (unique exact name match among active team members)
+                // Assignees: prefer explicit active AssigneeUserIds, else unique name match (exact or accent-insensitive)
                 var assignedIds = new HashSet<long>();
-                foreach (var name in (task.AssigneeNames ?? []).Where(n => !string.IsNullOrWhiteSpace(n)))
+                if (task.AssigneeUserIds is { Count: > 0 })
                 {
-                    var matched = teamMembers.Where(m => Normalize(m.FullName) == Normalize(name)).ToArray();
-                    if (matched.Length == 1 && assignedIds.Add(matched[0].UserId))
+                    foreach (var uid in task.AssigneeUserIds.Where(id => id > 0))
                     {
-                        db.TaskAssignees.Add(new M.TaskAssignee
+                        var matchedById = teamMembers.FirstOrDefault(m => m.UserId == uid);
+                        if (matchedById is not null && assignedIds.Add(matchedById.UserId))
                         {
-                            TaskId = row.Id,
-                            UserId = matched[0].UserId,
-                            AssignedBy = actorId,
-                            AssignedAt = now
-                        });
+                            db.TaskAssignees.Add(new M.TaskAssignee
+                            {
+                                TaskId = row.Id,
+                                UserId = matchedById.UserId,
+                                AssignedBy = actorId,
+                                AssignedAt = now
+                            });
+                        }
+                        else if (matchedById is null)
+                        {
+                            warnings.Add($"Công việc \"{title}\": chưa tự gán thành viên #{uid} vì không còn thuộc nhóm hiện tại.");
+                        }
                     }
-                    else if (matched.Length != 1)
+                }
+                else
+                {
+                    foreach (var name in (task.AssigneeNames ?? []).Where(n => !string.IsNullOrWhiteSpace(n)))
                     {
-                        warnings.Add($"Công việc \"{title}\": chưa tự gán \"{name}\" do không khớp duy nhất thành viên nhóm.");
+                        var normName = Normalize(name);
+                        var matched = teamMembers.Where(m => Normalize(m.FullName) == normName).ToArray();
+                        if (matched.Length == 0)
+                        {
+                            var foldedName = AssistantTaskTaxonomyHelper.NormalizeFolded(name);
+                            matched = teamMembers.Where(m => AssistantTaskTaxonomyHelper.NormalizeFolded(m.FullName) == foldedName).ToArray();
+                        }
+                        if (matched.Length == 1 && assignedIds.Add(matched[0].UserId))
+                        {
+                            db.TaskAssignees.Add(new M.TaskAssignee
+                            {
+                                TaskId = row.Id,
+                                UserId = matched[0].UserId,
+                                AssignedBy = actorId,
+                                AssignedAt = now
+                            });
+                        }
+                        else if (matched.Length != 1)
+                        {
+                            warnings.Add($"Công việc \"{title}\": chưa tự gán \"{name}\" do không khớp duy nhất thành viên nhóm.");
+                        }
                     }
                 }
 
