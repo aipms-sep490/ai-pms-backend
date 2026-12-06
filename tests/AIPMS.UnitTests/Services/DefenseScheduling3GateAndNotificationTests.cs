@@ -157,8 +157,7 @@ public sealed class DefenseScheduling3GateAndNotificationTests
             db,
             new FixedUser(11, ["DEPARTMENT_STAFF"]),
             new NoopAudit(),
-            new FixedClock(Now),
-            null!);
+            new FixedClock(Now));
 
         var day = new DateOnly(2026, 12, 7); // Monday inside [2026-12-04, 2026-12-25]
         var preview = await service.Preview(55, new AutoSchedulePreviewRequest(day, day, [801]), Ct);

@@ -19,5 +19,6 @@ public interface IAcademicTrackingService
     Task<DefenseSessionDto> CancelDefense(long id, CancelDefenseRequest input, CancellationToken ct);
     Task<PagedResult<DefenseSessionDto>> DefenseSessions(long projectId, int page, int pageSize, CancellationToken ct);
     Task<DefenseSessionDto> DefenseSession(long id, CancellationToken ct);
+    Task<DefenseRoomSuggestionsResponse> DefenseRoomSuggestions(long projectId, DateTimeOffset? startAt, DateTimeOffset? endAt, long? committeeId, CancellationToken ct);
 }
 

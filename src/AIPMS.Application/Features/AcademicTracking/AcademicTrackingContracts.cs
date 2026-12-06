@@ -32,3 +32,25 @@ public sealed record CancelDefenseRequest(string ConcurrencyToken, string Reason
 public sealed record DefenseSessionDto(long Id, long ProjectId, long CommitteeId, DateTime StartAt, DateTime EndAt,
     string Room, string Status, string ConcurrencyToken, string? CancellationReason, bool CanCancel,
     string? ProjectCode = null, string? ProjectTitle = null, string? CommitteeName = null);
+public sealed record DefenseRoomSuggestionDto(
+    long RoomId,
+    string Code,
+    string Building,
+    int Floor,
+    int Capacity,
+    string? RoomClusterType,
+    IReadOnlyList<string> EquipmentTags,
+    bool IsAvailable,
+    bool IsRecommended,
+    string? MatchReason,
+    string? ConflictReason);
+public sealed record DefenseRoomSuggestionsResponse(
+    long ProjectId,
+    bool IsInterdisciplinary,
+    int RequiredSeats,
+    DateTimeOffset? WindowStart,
+    DateTimeOffset? WindowEnd,
+    bool HasTimeFilter,
+    bool CommitteeHasConflict,
+    string? CommitteeConflictMessage,
+    IReadOnlyList<DefenseRoomSuggestionDto> Rooms);

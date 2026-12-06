@@ -206,8 +206,6 @@ internal sealed partial class AcademicTrackingService
             ?? throw new NotFoundException("DefenseCommittee", input.CommitteeId);
         if (committee.Status != "CONFIRMED") throw new ConflictException("Confirm the effective committee before scheduling defense.", "DEFENSE_COMMITTEE_REQUIRED");
         await OfflineGateEligibility.RequirePreviousGateAndWindow(db, projectId, 4, input.StartAt, input.EndAt, ct);
-        var coldProgress = await cold.ProgressCore(projectId, ct, system: true);
-        if (!coldProgress.Ready) throw new ConflictException("COLD is not ready: " + string.Join(", ", coldProgress.Blockers), "COLD_NOT_READY");
         await Qualified(access, committee.Members.Select(m => new CommitteeMemberInput(m.UserId, m.MajorId, m.Role)).ToArray(), ct);
         var users = committee.Members.Select(m => m.UserId).Distinct().ToArray();
         var room = input.Room.Trim().ToUpperInvariant(); var start = input.StartAt.UtcDateTime; var end = input.EndAt.UtcDateTime;
@@ -276,6 +274,247 @@ internal sealed partial class AcademicTrackingService
         if (actor.IsLecturer && await db.Set<DefenseCommitteeMember>().AnyAsync(m => m.CommitteeId == row.CommitteeId && m.UserId == Actor, ct))
             return await DefenseDtoAsync(row, actor.IsStaff && actor.DepartmentId == project.LeadDepartmentId ? await Scope(row.ProjectId, ct) : null, ct);
         return await DefenseDtoAsync(row, await Scope(row.ProjectId, ct), ct);
+    }, ct);
+
+    public Task<DefenseRoomSuggestionsResponse> DefenseRoomSuggestions(
+        long projectId,
+        DateTimeOffset? startAt,
+        DateTimeOffset? endAt,
+        long? committeeId,
+        CancellationToken ct) => transactions.InTransactionAsync(async () =>
+    {
+        var access = await Scope(projectId, ct);
+        var isParticipatingStaff = access.Actor.IsStaff && access.Project.DepartmentIds.Contains(access.Actor.DepartmentId ?? 0);
+        if (!access.Lead && !access.Primary && !isParticipatingStaff)
+            throw new ForbiddenException("Only department staff or the primary supervisor can view defense room suggestions.");
+
+        var hasTimeFilter = startAt.HasValue && endAt.HasValue;
+        if (startAt.HasValue != endAt.HasValue)
+            throw Invalid("Cần cung cấp đồng thời thời gian bắt đầu và kết thúc để kiểm tra phòng trống.");
+        if (hasTimeFilter && endAt!.Value <= startAt!.Value)
+            throw Invalid("Thời gian kết thúc phải sau thời gian bắt đầu.");
+
+        var projectInfo = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new
+            {
+                p.Id,
+                p.TrackCode,
+                ActiveStudents = p.Team.TeamMembers.Count(m => m.LeftAt == null),
+                MajorCodes = p.ProjectMajors.Select(pm => pm.Major.Code).ToArray()
+            })
+            .SingleOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Project", projectId);
+
+        var isInterdisciplinary = string.Equals(projectInfo.TrackCode, "IT_MKT", StringComparison.OrdinalIgnoreCase)
+            || projectInfo.MajorCodes.Length > 1;
+
+        var selectedCommittee = committeeId.HasValue
+            ? await db.Set<DefenseCommittee>().AsNoTracking().Include(c => c.Members)
+                .SingleOrDefaultAsync(c => c.Id == committeeId.Value && c.ProjectId == projectId, ct)
+            : await db.Set<DefenseCommittee>().AsNoTracking().Include(c => c.Members)
+                .Where(c => c.ProjectId == projectId && c.Status == "CONFIRMED")
+                .OrderByDescending(c => c.Version)
+                .FirstOrDefaultAsync(ct)
+                ?? await db.Set<DefenseCommittee>().AsNoTracking().Include(c => c.Members)
+                    .Where(c => c.ProjectId == projectId)
+                    .OrderByDescending(c => c.Id)
+                    .FirstOrDefaultAsync(ct);
+
+        var committeeMemberUserIds = selectedCommittee?.Members.Select(m => m.UserId).Distinct().ToArray() ?? [];
+        var committeeSeatCount = committeeMemberUserIds.Length > 0
+            ? committeeMemberUserIds.Length
+            : (isInterdisciplinary ? 4 : 2);
+        var requiredSeats = Math.Max(1, projectInfo.ActiveStudents + committeeSeatCount);
+
+        var gate4 = await db.ProjectGateInstances.AsNoTracking()
+            .Where(g => g.ProjectId == projectId && g.Sequence == 4)
+            .Select(g => new { g.WindowStart, g.WindowEnd })
+            .SingleOrDefaultAsync(ct);
+
+        DateTimeOffset? windowStart = null;
+        DateTimeOffset? windowEnd = null;
+        if (gate4 is { WindowStart: not null, WindowEnd: not null } && gate4.WindowEnd > gate4.WindowStart)
+        {
+            windowStart = new DateTimeOffset(OfflineGateEligibility.AsUtc(gate4.WindowStart.Value));
+            windowEnd = new DateTimeOffset(OfflineGateEligibility.AsUtc(gate4.WindowEnd.Value));
+        }
+        else
+        {
+            var fallbackWindow = await OfflineGateEligibility.TryResolveFallbackDefenseWindowAsync(db, projectId, preferredPeriodId: null, ct);
+            if (fallbackWindow.HasValue)
+            {
+                windowStart = new DateTimeOffset(fallbackWindow.Value.StartUtc);
+                windowEnd = new DateTimeOffset(fallbackWindow.Value.EndUtc);
+            }
+        }
+
+        var activeRooms = await db.Set<Room>().AsNoTracking()
+            .Where(r => r.Status == "ACTIVE")
+            .OrderBy(r => r.Building)
+            .ThenBy(r => r.Floor)
+            .ThenBy(r => r.Code)
+            .ToArrayAsync(ct);
+
+        var defenseOccupiedRoomIds = new HashSet<long>();
+        var defenseOccupiedRoomCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var gateOccupiedRoomIds = new HashSet<long>();
+        var committeeHasConflict = false;
+        string? committeeConflictMessage = null;
+
+        if (hasTimeFilter)
+        {
+            var startUtc = startAt!.Value.UtcDateTime;
+            var endUtc = endAt!.Value.UtcDateTime;
+            var startOffsetUtc = startAt.Value.ToUniversalTime();
+            var endOffsetUtc = endAt.Value.ToUniversalTime();
+
+            var overlappingDefenses = await db.Set<DefenseSession>().AsNoTracking()
+                .Where(s => s.Status == "SCHEDULED" && s.StartAt < endUtc && s.EndAt > startUtc)
+                .Select(s => new { s.ProjectId, s.CommitteeId, s.RoomId, s.Room })
+                .ToArrayAsync(ct);
+
+            foreach (var session in overlappingDefenses)
+            {
+                if (session.RoomId.HasValue) defenseOccupiedRoomIds.Add(session.RoomId.Value);
+                if (!string.IsNullOrWhiteSpace(session.Room)) defenseOccupiedRoomCodes.Add(session.Room.Trim());
+            }
+
+            var overlappingGates = await db.Set<GateSessionScript>().AsNoTracking()
+                .Where(s => s.Mode == "OFFLINE" && s.ScheduledStartAt < endOffsetUtc && s.ScheduledEndAt > startOffsetUtc)
+                .Select(s => new { s.ProjectGateInstanceId, s.RoomId })
+                .ToArrayAsync(ct);
+
+            foreach (var gate in overlappingGates)
+            {
+                if (gate.RoomId.HasValue) gateOccupiedRoomIds.Add(gate.RoomId.Value);
+            }
+
+            if (committeeMemberUserIds.Length > 0)
+            {
+                var overlapCommitteeIds = overlappingDefenses.Select(s => s.CommitteeId).Distinct().ToArray();
+                var overlapGateIds = overlappingGates.Select(g => g.ProjectGateInstanceId).Distinct().ToArray();
+
+                var conflictDefenseUserIds = overlapCommitteeIds.Length == 0
+                    ? []
+                    : await db.Set<DefenseCommitteeMember>().AsNoTracking()
+                        .Where(m => overlapCommitteeIds.Contains(m.CommitteeId) && committeeMemberUserIds.Contains(m.UserId))
+                        .Select(m => m.UserId)
+                        .Distinct()
+                        .ToArrayAsync(ct);
+
+                var conflictGateUserIds = overlapGateIds.Length == 0
+                    ? []
+                    : await db.GateReviewerAssignments.AsNoTracking()
+                        .Where(a => overlapGateIds.Contains(a.GateInstanceId) && a.Status != "REVOKED" && committeeMemberUserIds.Contains(a.ReviewerId))
+                        .Select(a => a.ReviewerId)
+                        .Distinct()
+                        .ToArrayAsync(ct);
+
+                var conflictingUserIds = conflictDefenseUserIds.Concat(conflictGateUserIds).Distinct().ToArray();
+                if (conflictingUserIds.Length > 0)
+                {
+                    var names = await db.Users.AsNoTracking()
+                        .Where(u => conflictingUserIds.Contains(u.Id))
+                        .Select(u => u.FullName)
+                        .ToArrayAsync(ct);
+                    committeeHasConflict = true;
+                    committeeConflictMessage = names.Length > 0
+                        ? $"Trùng lịch giảng viên hội đồng trong khung giờ này: {string.Join(", ", names)}."
+                        : "Một hoặc nhiều thành viên hội đồng đang trùng lịch bảo vệ trong khung giờ này.";
+                }
+            }
+        }
+
+        var normalizedMajorCodes = projectInfo.MajorCodes
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim().ToUpperInvariant())
+            .ToArray();
+        var isItProject = !isInterdisciplinary && normalizedMajorCodes.Any(c => c is "IT" or "SE" or "AI" or "IS" or "IA" or "CS" or "CNTT");
+        var isMktProject = !isInterdisciplinary && normalizedMajorCodes.Any(c => c is "MKT" or "DM" or "MK" or "MARKETING");
+
+        var scored = activeRooms.Select(room =>
+        {
+            var occupiedByDefense = defenseOccupiedRoomIds.Contains(room.Id) || defenseOccupiedRoomCodes.Contains(room.Code);
+            var occupiedByGate = gateOccupiedRoomIds.Contains(room.Id);
+            var isAvailable = !occupiedByDefense && !occupiedByGate;
+            var hasCapacity = room.Capacity >= requiredSeats;
+            var isCatalogRoom = !string.Equals(room.Building?.Trim(), "Chưa xác định", StringComparison.OrdinalIgnoreCase) && room.Floor > 0;
+            var cluster = room.RoomClusterType?.Trim().ToUpperInvariant();
+
+            var clusterScore = isInterdisciplinary
+                ? cluster switch { "INTERDISCIPLINARY" => 3, "GENERAL" => 2, null or "" => 1, _ => 0 }
+                : isItProject
+                    ? cluster switch { "IT" => 3, "GENERAL" => 2, "INTERDISCIPLINARY" => 1, null or "" => 1, _ => 0 }
+                    : isMktProject
+                        ? cluster switch { "MKT" => 3, "GENERAL" => 2, "INTERDISCIPLINARY" => 1, null or "" => 1, _ => 0 }
+                        : cluster switch { "GENERAL" => 3, "INTERDISCIPLINARY" => 2, null or "" => 1, _ => 1 };
+
+            var isRecommended = isAvailable && hasCapacity && isCatalogRoom && clusterScore >= 2;
+
+            string? conflictReason = occupiedByDefense
+                ? "Phòng đã có lịch bảo vệ trùng khung giờ"
+                : occupiedByGate
+                    ? "Phòng đang dùng cho cổng kiểm duyệt Offline"
+                    : !hasCapacity
+                        ? $"Sức chứa nhỏ hơn nhu cầu ({room.Capacity}/{requiredSeats} chỗ)"
+                        : null;
+
+            string? matchReason = null;
+            if (isAvailable)
+            {
+                var clusterNote = cluster switch
+                {
+                    "INTERDISCIPLINARY" when isInterdisciplinary => "Phù hợp đồ án liên ngành",
+                    "IT" when isItProject => "Phù hợp chuyên ngành IT",
+                    "MKT" when isMktProject => "Phù hợp chuyên ngành MKT",
+                    "GENERAL" => "Phòng hội đồng dùng chung",
+                    "INTERDISCIPLINARY" => "Phòng hội đồng liên ngành",
+                    "IT" => "Phòng cụm IT",
+                    "MKT" => "Phòng cụm MKT",
+                    _ => isCatalogRoom ? "Phòng sẵn sàng" : "Phòng nhập tay trước đó"
+                };
+                matchReason = hasTimeFilter
+                    ? (hasCapacity ? $"Còn trống · {clusterNote}" : $"Còn trống · Thiếu sức chứa ({room.Capacity}/{requiredSeats})")
+                    : clusterNote;
+            }
+
+            var dto = new DefenseRoomSuggestionDto(
+                room.Id,
+                room.Code,
+                room.Building ?? string.Empty,
+                room.Floor,
+                room.Capacity,
+                room.RoomClusterType,
+                DefenseCatalogService.ParseEquipmentTags(room.EquipmentTagsJson),
+                isAvailable,
+                isRecommended,
+                matchReason,
+                conflictReason);
+
+            return (Dto: dto, IsAvailable: isAvailable, IsRecommended: isRecommended, HasCapacity: hasCapacity, IsCatalogRoom: isCatalogRoom, ClusterScore: clusterScore);
+        })
+        .OrderByDescending(x => x.IsAvailable)
+        .ThenByDescending(x => x.IsRecommended)
+        .ThenByDescending(x => x.IsCatalogRoom)
+        .ThenByDescending(x => x.HasCapacity)
+        .ThenByDescending(x => x.ClusterScore)
+        .ThenBy(x => x.Dto.Building, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(x => x.Dto.Floor)
+        .ThenBy(x => x.Dto.Code, StringComparer.OrdinalIgnoreCase)
+        .Select(x => x.Dto)
+        .ToArray();
+
+        return new DefenseRoomSuggestionsResponse(
+            projectId,
+            isInterdisciplinary,
+            requiredSeats,
+            windowStart,
+            windowEnd,
+            hasTimeFilter,
+            committeeHasConflict,
+            committeeConflictMessage,
+            scored);
     }, ct);
     private async Task QueueDefenseNotification(DefenseSession row, Access access, CancellationToken ct)
     {

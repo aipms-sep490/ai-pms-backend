@@ -967,10 +967,39 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.False(ca.GrantsEvaluatorAuthority);
         ca = await Body<CommitteeDto>(await staffA.PostAsJsonAsync($"/api/v1/defense-committees/{ca.Id}/confirm", new ConfirmCommitteeRequest(ca.ConcurrencyToken!)));
         cb = await Body<CommitteeDto>(await staffB.PostAsJsonAsync($"/api/v1/defense-committees/{cb.Id}/confirm", new ConfirmCommitteeRequest(cb.ConcurrencyToken!)));
-        var beforeCold = await staffA.PostAsJsonAsync(Project(a.S.ProjectId) + "/defense-sessions",
-            new ScheduleDefenseRequest(ca.Id, new(Now.AddHours(1)), new(Now.AddHours(2)), "COLD-BLOCKED-" + Guid.NewGuid().ToString("N")));
-        Assert.Equal(HttpStatusCode.Conflict, beforeCold.StatusCode);
-        Assert.Contains("COLD_NOT_READY", await beforeCold.Content.ReadAsStringAsync());
+
+        // Scheduling defense & attaching a room now succeeds immediately after confirming committee (without waiting for COLD grading).
+        string freeRoomCode = "FREE-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+        string busyRoomCode = "BUSY-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+        await using (var db = database.CreateContext())
+        {
+            db.Set<Room>().AddRange(
+                new Room { Code = freeRoomCode, Building = "ALPHA", Floor = 3, Capacity = 30, Status = "ACTIVE", RoomClusterType = "GENERAL", CreatedAt = Now, UpdatedAt = Now },
+                new Room { Code = busyRoomCode, Building = "ALPHA", Floor = 3, Capacity = 30, Status = "ACTIVE", RoomClusterType = "GENERAL", CreatedAt = Now, UpdatedAt = Now });
+            await db.SaveChangesAsync();
+        }
+        var preColdStart = new DateTimeOffset(Now.AddHours(1));
+        var preColdEnd = new DateTimeOffset(Now.AddHours(2));
+        var beforeColdRes = await staffA.PostAsJsonAsync(Project(a.S.ProjectId) + "/defense-sessions",
+            new ScheduleDefenseRequest(ca.Id, preColdStart, preColdEnd, busyRoomCode));
+        Assert.True(beforeColdRes.IsSuccessStatusCode, await beforeColdRes.Content.ReadAsStringAsync());
+        var preColdSession = await Body<DefenseSessionDto>(beforeColdRes);
+        Assert.Equal("SCHEDULED", preColdSession.Status);
+        Assert.Equal(busyRoomCode, preColdSession.Room);
+
+        // Room suggestions reflect occupied room as unavailable and free room as available + recommended.
+        var suggestUrl = Project(b.S.ProjectId) + $"/defense-room-suggestions?startAt={Uri.EscapeDataString(preColdStart.ToString("O"))}&endAt={Uri.EscapeDataString(preColdEnd.ToString("O"))}&committeeId={cb.Id}";
+        var suggestions = await Body<DefenseRoomSuggestionsResponse>(await staffB.GetAsync(suggestUrl));
+        Assert.True(suggestions.HasTimeFilter);
+        Assert.Contains(suggestions.Rooms, r => r.Code == busyRoomCode && !r.IsAvailable && !string.IsNullOrWhiteSpace(r.ConflictReason));
+        Assert.Contains(suggestions.Rooms, r => r.Code == freeRoomCode && r.IsAvailable && r.IsRecommended);
+
+        // Cancel pre-Cold session so the remaining race/Gate-3/notification checks can schedule fresh sessions.
+        var cancelledPreCold = await Body<DefenseSessionDto>(await staffA.PostAsJsonAsync(
+            $"/api/v1/defense-sessions/{preColdSession.Id}/cancel",
+            new CancelDefenseRequest(preColdSession.ConcurrencyToken, "Reschedule after preview")));
+        Assert.Equal("CANCELLED", cancelledPreCold.Status);
+
         await CompleteCold(app, a.S, a.Major, a.S.Scope.Users.NewLecturer);
         await CompleteCold(app, b.S, b.Major, b.S.Scope.Users.NewLecturer);
         var room = "E2E-" + Guid.NewGuid().ToString("N");

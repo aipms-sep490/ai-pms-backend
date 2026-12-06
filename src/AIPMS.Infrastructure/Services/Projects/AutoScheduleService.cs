@@ -15,7 +15,7 @@ using Microsoft.EntityFrameworkCore;
 namespace AIPMS.Infrastructure.Services.Projects;
 
 internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser current, IAuditTrail audit,
-    TimeProvider clock, ColdSubmissionService cold) : IAutoScheduleService
+    TimeProvider clock) : IAutoScheduleService
 {
     private long Actor => current.IsAuthenticated && current.UserId.HasValue ? current.UserId.Value : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
@@ -217,9 +217,6 @@ internal sealed class AutoScheduleService(AipmsDbContext db, ICurrentUser curren
             { issues.Add(new(project.Id, "DEFENSE_GATE_WINDOW_REQUIRED", project.Code, project.Title)); continue; }
             var committee = committees.SingleOrDefault(c => c.ProjectId == project.Id);
             if (committee is null) { issues.Add(new(project.Id, "DEFENSE_COMMITTEE_REQUIRED", project.Code, project.Title)); continue; }
-            var coldProgress = await cold.ProgressCore(project.Id, ct, system: true);
-            if (!coldProgress.Ready)
-            { issues.Add(new(project.Id, "COLD_NOT_READY:" + string.Join(',', coldProgress.Blockers), project.Code, project.Title)); continue; }
             var members = committee.Members.Select(m => m.UserId).Distinct().ToArray();
             var projMajors = majors.Where(m => m.ProjectId == project.Id).Select(m => m.MajorId).Distinct().ToArray();
             var isInterdisciplinary = string.Equals(project.TrackCode, "IT_MKT", StringComparison.OrdinalIgnoreCase) || projMajors.Length > 1;

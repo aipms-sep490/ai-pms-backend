@@ -65,4 +65,12 @@ public sealed class AcademicTrackingController(IAcademicTrackingService service)
     [HttpGet("api/v1/defense-sessions/{id:long}")]
     [ProducesResponseType<DefenseSessionDto>(200)]
     public Task<DefenseSessionDto> DefenseSession(long id, CancellationToken ct) => service.DefenseSession(id, ct);
+    [HttpGet("api/v1/projects/{projectId:long}/defense-room-suggestions")]
+    [ProducesResponseType<DefenseRoomSuggestionsResponse>(200)]
+    public Task<DefenseRoomSuggestionsResponse> DefenseRoomSuggestions(
+        long projectId,
+        [FromQuery] DateTimeOffset? startAt = null,
+        [FromQuery] DateTimeOffset? endAt = null,
+        [FromQuery] long? committeeId = null,
+        CancellationToken ct = default) => service.DefenseRoomSuggestions(projectId, startAt, endAt, committeeId, ct);
 }

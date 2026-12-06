@@ -281,21 +281,6 @@ internal sealed partial class DefenseSchedulerV4Service(
                 $"Defense start must be at least {period.DefenseBufferHours} hours after the Cold evaluation window closes.",
                 WorkflowErrorCodes.ColdWindowNotCompleted);
 
-        // If active COLD assignments exist for this project, require all of them to have FINALIZED evaluations
-        var coldAssignIds = await db.Set<EvaluationAssignment>().AsNoTracking()
-            .Where(a => a.ProjectId == input.ProjectId && a.Stage == "COLD" && a.Status != "REVOKED")
-            .Select(a => a.Id).ToArrayAsync(ct);
-        if (coldAssignIds.Length > 0)
-        {
-            var finalizedColdCount = await (
-                from ds in db.Set<EvaluationDraftState>().AsNoTracking()
-                join e in db.Evaluations.AsNoTracking() on ds.EvaluationId equals e.Id
-                where coldAssignIds.Contains(ds.AssignmentId) && e.Status == "FINALIZED"
-                select ds.AssignmentId).Distinct().CountAsync(ct);
-            if (finalizedColdCount < coldAssignIds.Length)
-                throw new ConflictException("All Cold evaluation assignments must be FINALIZED before scheduling a defense room.", WorkflowErrorCodes.ColdWindowNotCompleted);
-        }
-
         var committee = await db.Set<DefenseCommittee>()
             .Include(c => c.Members)
             .SingleOrDefaultAsync(c => c.Id == input.CommitteeId && c.ProjectId == input.ProjectId, ct)
