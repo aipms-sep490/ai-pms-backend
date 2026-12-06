@@ -228,35 +228,99 @@ internal static class AssistantTaskTaxonomyHelper
             .Select((m, idx) => (m.UserId, idx))
             .ToDictionary(x => x.UserId, x => x.idx);
 
-        // Pass 1: Resolve valid AI-proposed assignees against real active team members and tally initial load.
+        // Pass 1: Resolve valid AI-proposed assignees strictly within each task's required major scope and tally initial load.
+        var taskPrimaryPools = new IReadOnlyList<SetupMemberInfo>[taxonomyEnriched.Length];
+        var taskSupportingPools = new List<IReadOnlyList<SetupMemberInfo>>[taxonomyEnriched.Length];
         var resolvedPerTask = new List<SetupMemberInfo>[taxonomyEnriched.Length];
+
         for (var i = 0; i < taxonomyEnriched.Length; i++)
         {
             var t = taxonomyEnriched[i];
-            var resolved = new List<SetupMemberInfo>();
-            var seen = new HashSet<long>();
+            var primaryPool = FilterMembersByMajor(projectMembers, t.PrimaryMajorName, projectMajors);
+            var supportingMajorNames = (t.SupportingMajorNames ?? [])
+                .Where(s => !string.IsNullOrWhiteSpace(s)
+                    && (string.IsNullOrWhiteSpace(t.PrimaryMajorName)
+                        || !string.Equals(NormalizeKey(s), NormalizeKey(t.PrimaryMajorName), StringComparison.Ordinal)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var supportingPools = supportingMajorNames
+                .Select(sm => FilterMembersByMajor(projectMembers, sm, projectMajors))
+                .Where(pool => pool.Count > 0)
+                .ToList();
 
+            taskPrimaryPools[i] = primaryPool;
+            taskSupportingPools[i] = supportingPools;
+
+            // Collect raw AI-proposed valid active members
+            var rawProposed = new List<SetupMemberInfo>();
+            var rawSeen = new HashSet<long>();
             if (t.AssigneeUserIds is { Count: > 0 })
             {
                 foreach (var uid in t.AssigneeUserIds)
                 {
-                    if (memberById.TryGetValue(uid, out var member) && seen.Add(member.UserId))
+                    if (memberById.TryGetValue(uid, out var member) && rawSeen.Add(member.UserId))
+                        rawProposed.Add(member);
+                }
+            }
+            if (rawProposed.Count == 0 && t.AssigneeNames is { Count: > 0 })
+            {
+                foreach (var rawName in t.AssigneeNames)
+                {
+                    var matched = MatchMemberByName(projectMembers, rawName);
+                    if (matched is not null && rawSeen.Add(matched.UserId))
+                        rawProposed.Add(matched);
+                }
+            }
+
+            var resolved = new List<SetupMemberInfo>();
+            var chosenIds = new HashSet<long>();
+
+            if (supportingPools.Count > 0)
+            {
+                // Dual/multi-major task: keep at most 1 valid proposed member from primaryMajor and 1 from each supportingMajor.
+                if (primaryPool.Count > 0)
+                {
+                    var primaryIds = primaryPool.Select(m => m.UserId).ToHashSet();
+                    var matchedPrimary = rawProposed.FirstOrDefault(m => primaryIds.Contains(m.UserId));
+                    if (matchedPrimary is not null && chosenIds.Add(matchedPrimary.UserId))
+                    {
+                        resolved.Add(matchedPrimary);
+                        loadByUserId[matchedPrimary.UserId]++;
+                    }
+                }
+                foreach (var suppPool in supportingPools)
+                {
+                    var suppIds = suppPool.Select(m => m.UserId).ToHashSet();
+                    var matchedSupp = rawProposed.FirstOrDefault(m => suppIds.Contains(m.UserId) && !chosenIds.Contains(m.UserId));
+                    if (matchedSupp is not null && chosenIds.Add(matchedSupp.UserId))
+                    {
+                        resolved.Add(matchedSupp);
+                        loadByUserId[matchedSupp.UserId]++;
+                    }
+                }
+            }
+            else if (primaryPool.Count > 0)
+            {
+                // Single-major task: strictly keep ONLY proposed members belonging to primaryMajor (drop cross-major assignees).
+                var primaryIds = primaryPool.Select(m => m.UserId).ToHashSet();
+                foreach (var member in rawProposed.Where(m => primaryIds.Contains(m.UserId)))
+                {
+                    if (chosenIds.Add(member.UserId))
                     {
                         resolved.Add(member);
                         loadByUserId[member.UserId]++;
                     }
                 }
             }
-
-            if (resolved.Count == 0 && t.AssigneeNames is { Count: > 0 })
+            else
             {
-                foreach (var rawName in t.AssigneeNames)
+                // Unscoped task (no major matched): keep valid active team members.
+                foreach (var member in rawProposed)
                 {
-                    var matched = MatchMemberByName(projectMembers, rawName);
-                    if (matched is not null && seen.Add(matched.UserId))
+                    if (chosenIds.Add(member.UserId))
                     {
-                        resolved.Add(matched);
-                        loadByUserId[matched.UserId]++;
+                        resolved.Add(member);
+                        loadByUserId[member.UserId]++;
                     }
                 }
             }
@@ -271,38 +335,59 @@ internal static class AssistantTaskTaxonomyHelper
                 .ThenBy(m => orderByUserId[m.UserId])
                 .First();
 
-        // Pass 2: Auto-assign balanced team member(s) by major for any task still unassigned.
+        // Pass 2: Fill every missing major slot so single-major tasks get 1 same-major member
+        // and dual-major tasks ALWAYS get 1 primary-major member + 1 supporting-major member (2 different majors).
         var finalTasks = new AssistantSetupTaskDto[taxonomyEnriched.Length];
         for (var i = 0; i < taxonomyEnriched.Length; i++)
         {
             var t = taxonomyEnriched[i];
+            var primaryPool = taskPrimaryPools[i];
+            var supportingPools = taskSupportingPools[i];
             var resolved = resolvedPerTask[i];
+            var seen = resolved.Select(m => m.UserId).ToHashSet();
+
+            if (supportingPools.Count > 0)
+            {
+                if (primaryPool.Count > 0)
+                {
+                    var primaryIds = primaryPool.Select(m => m.UserId).ToHashSet();
+                    if (!resolved.Any(m => primaryIds.Contains(m.UserId)))
+                    {
+                        var availablePrimary = primaryPool.Where(m => !seen.Contains(m.UserId)).ToArray();
+                        if (availablePrimary.Length > 0)
+                        {
+                            var chosenPrimary = PickLeastLoaded(availablePrimary);
+                            resolved.Insert(0, chosenPrimary);
+                            seen.Add(chosenPrimary.UserId);
+                            loadByUserId[chosenPrimary.UserId]++;
+                        }
+                    }
+                }
+
+                foreach (var suppPool in supportingPools)
+                {
+                    var suppIds = suppPool.Select(m => m.UserId).ToHashSet();
+                    if (!resolved.Any(m => suppIds.Contains(m.UserId)))
+                    {
+                        var availableSupp = suppPool.Where(m => !seen.Contains(m.UserId)).ToArray();
+                        if (availableSupp.Length > 0)
+                        {
+                            var chosenSupp = PickLeastLoaded(availableSupp);
+                            resolved.Add(chosenSupp);
+                            seen.Add(chosenSupp.UserId);
+                            loadByUserId[chosenSupp.UserId]++;
+                        }
+                    }
+                }
+            }
+
             if (resolved.Count == 0)
             {
-                var seen = new HashSet<long>();
-                var primaryPool = FilterMembersByMajor(projectMembers, t.PrimaryMajorName, projectMajors);
-                var chosenPrimary = PickLeastLoaded(primaryPool.Count > 0 ? primaryPool : projectMembers);
+                var pool = primaryPool.Count > 0 ? primaryPool : projectMembers;
+                var chosenPrimary = PickLeastLoaded(pool);
                 resolved.Add(chosenPrimary);
                 seen.Add(chosenPrimary.UserId);
                 loadByUserId[chosenPrimary.UserId]++;
-
-                var isCrossDisciplineTask = isInterdisciplinary
-                    && t.SupportingMajorNames is { Count: > 0 }
-                    && (TaskTaxonomyCatalog.ResolveCategoryDiscipline(t.TaskCategory) == "INTEGRATION"
-                        || t.HandoffFlag is "WAITING_FOR_IT" or "WAITING_FOR_MKT");
-                if (isCrossDisciplineTask)
-                {
-                    var supportingPool = FilterMembersByMajor(projectMembers, t.SupportingMajorNames![0], projectMajors)
-                        .Where(m => !seen.Contains(m.UserId))
-                        .ToArray();
-                    if (supportingPool.Length > 0)
-                    {
-                        var chosenSupport = PickLeastLoaded(supportingPool, seen);
-                        resolved.Add(chosenSupport);
-                        seen.Add(chosenSupport.UserId);
-                        loadByUserId[chosenSupport.UserId]++;
-                    }
-                }
             }
 
             finalTasks[i] = t with

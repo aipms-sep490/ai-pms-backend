@@ -311,11 +311,13 @@ public sealed class AiChatbotContextAndSetupTests
             [],
             [
                 new("T1", "Thiết kế API Backend", "Xây dựng REST API", "HIGH", "M1", null, [], "Software Engineering", ["Pass test"], []),
-                new("T2", "Xây dựng Frontend React", "Tạo giao diện", "MEDIUM", "M1", null, ["Người không tồn tại"], "Software Engineering", ["Đủ responsive"], []),
+                new("T2", "Xây dựng Frontend React", "Tạo giao diện", "MEDIUM", "M1", null, ["Trần Thảo Vy"], "Software Engineering", ["Đủ responsive"], []),
                 new("T3", "Nghiên cứu thị trường STP", "Khảo sát khách hàng", "HIGH", "M1", null, [], "Marketing", ["Có báo cáo STP"], []),
-                new("T4", "Gắn tracking landing page liên ngành", "Tích hợp đo lường IT và MKT", "HIGH", "M1", null, [], "Software Engineering", ["Sự kiện GA4 bắn chuẩn"], [],
+                new("T4", "Gắn tracking landing page liên ngành", "Tích hợp đo lường IT và MKT", "HIGH", "M1", null, ["Nguyễn Khải", "Võ Tín"], "Software Engineering", ["Sự kiện GA4 bắn chuẩn"], [],
                     TaskCategory: "Tracking & Analytics Spec", HandoffFlag: "WAITING_FOR_MKT", SupportingMajorNames: ["Marketing"]),
-                new("T5", "Kiểm thử tích hợp", "Chạy bộ test E2E", "MEDIUM", "M1", null, ["Vo Tin"], "Software Engineering", ["Pass 100%"], [])
+                new("T5", "Kiểm thử tích hợp", "Chạy bộ test E2E", "MEDIUM", "M1", null, ["Vo Tin"], "Software Engineering", ["Pass 100%"], []),
+                new("T6", "Thử nghiệm A/B landing page", "Chạy pilot đo chuyển đổi", "MEDIUM", "M1", null, ["Trần Thảo Vy", "Vũ Hà My"], "Marketing", ["Đủ mẫu khảo sát"], [],
+                    TaskCategory: "Pilot & A/B Experiment", HandoffFlag: "WAITING_FOR_IT", SupportingMajorNames: ["Software Engineering"])
             ],
             []);
 
@@ -324,7 +326,8 @@ public sealed class AiChatbotContextAndSetupTests
         {
             new SetupMemberInfo(1, "Nguyễn Khải", "SE", "Software Engineering", true),
             new SetupMemberInfo(2, "Võ Tín", "SE", "Software Engineering", false),
-            new SetupMemberInfo(3, "Trần Thảo Vy", "MKT", "Marketing", false)
+            new SetupMemberInfo(3, "Trần Thảo Vy", "MKT", "Marketing", false),
+            new SetupMemberInfo(4, "Vũ Hà My", "MKT", "Marketing", false)
         };
 
         var enriched = AssistantTaskTaxonomyHelper.EnrichSetupPlanForAssistant(
@@ -337,30 +340,34 @@ public sealed class AiChatbotContextAndSetupTests
             Assert.NotEmpty(t.AssigneeUserIds!);
         });
 
-        // T5 kept exact accent-insensitive match for Võ Tín (userId 2)
+        // T5 kept exact accent-insensitive match for Võ Tín (userId 2, SE)
         var t5 = enriched.Tasks.Single(t => t.TempKey == "T5");
         Assert.Equal(["Võ Tín"], t5.AssigneeNames);
         Assert.Equal([2L], t5.AssigneeUserIds);
 
-        // T1 & T2 balanced across SE members (Nguyễn Khải gets T1 since Võ Tín already has T5; hallucinated name replaced)
+        // T1 & T2 are pure SE tasks: cross-major MKT member on T2 must be stripped and replaced with SE member
         var t1 = enriched.Tasks.Single(t => t.TempKey == "T1");
-        Assert.Equal(["Nguyễn Khải"], t1.AssigneeNames);
-        Assert.Equal([1L], t1.AssigneeUserIds);
+        Assert.Contains(t1.AssigneeUserIds!.Single(), new[] { 1L, 2L });
 
         var t2 = enriched.Tasks.Single(t => t.TempKey == "T2");
-        Assert.DoesNotContain("Người không tồn tại", t2.AssigneeNames);
+        Assert.DoesNotContain("Trần Thảo Vy", t2.AssigneeNames);
         Assert.Contains(t2.AssigneeUserIds!.Single(), new[] { 1L, 2L });
 
-        // T3 (Marketing) assigned strictly to Marketing member Trần Thảo Vy (userId 3)
+        // T3 is pure MKT task: assigned strictly to an MKT member (userId 3 or 4)
         var t3 = enriched.Tasks.Single(t => t.TempKey == "T3");
-        Assert.Equal(["Trần Thảo Vy"], t3.AssigneeNames);
-        Assert.Equal([3L], t3.AssigneeUserIds);
+        Assert.Contains(t3.AssigneeUserIds!.Single(), new[] { 3L, 4L });
 
-        // T4 (Cross-discipline IT + MKT integration task) gets both SE and MKT assignees
+        // T4 (SE + MKT): AI mistakenly proposed 2 SE members -> normalized to 1 SE + 1 MKT (2 different majors!)
         var t4 = enriched.Tasks.Single(t => t.TempKey == "T4");
         Assert.Equal(2, t4.AssigneeUserIds!.Count);
-        Assert.Contains(3L, t4.AssigneeUserIds!);
-        Assert.Contains(t4.AssigneeUserIds!, id => id is 1L or 2L);
+        Assert.Single(t4.AssigneeUserIds!, id => id is 1L or 2L);
+        Assert.Single(t4.AssigneeUserIds!, id => id is 3L or 4L);
+
+        // T6 (MKT + SE): AI mistakenly proposed 2 MKT members -> normalized to 1 MKT + 1 SE (2 different majors!)
+        var t6 = enriched.Tasks.Single(t => t.TempKey == "T6");
+        Assert.Equal(2, t6.AssigneeUserIds!.Count);
+        Assert.Single(t6.AssigneeUserIds!, id => id is 3L or 4L);
+        Assert.Single(t6.AssigneeUserIds!, id => id is 1L or 2L);
     }
 
     [Fact]
