@@ -342,6 +342,72 @@ public sealed class CoreWorkflowHardeningIntegrationTests(EvaluationDraftDatabas
     }
 
     [Fact]
+    public async Task GatePanelAssignment_AssignsTwoReviewersAcrossG1ToG3IncludingLockedGates_EndToEnd()
+    {
+        using var app = new HardeningFactory(database);
+        var s = await database.Seed(lockedSubmission: false);
+
+        await using (var db = database.CreateContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == s.ProjectId);
+            project.Status = "ACTIVE";
+            var gateTpl = new ReviewGateTemplate
+            {
+                ProjectPeriodId = s.PeriodId, Code = "GT3-" + Guid.NewGuid().ToString("N")[..8], Name = "3-Gate Tpl",
+                Mode = "SINGLE_MAJOR", Major = "", Status = "PUBLISHED", Version = 1,
+                CreatedBy = s.Scope.Users.Staff, CreatedAt = Now, UpdatedAt = Now
+            };
+            db.ReviewGateTemplates.Add(gateTpl);
+            await db.SaveChangesAsync();
+
+            db.ProjectGateInstances.AddRange(
+                new ProjectGateInstance
+                {
+                    ProjectId = project.Id, TemplateId = gateTpl.Id, TemplateVersion = 1, Code = "G1", Sequence = 1,
+                    Title = "Gate 1", Objective = "Proposal", Status = "PLANNED", ReviewEligibility = "READY",
+                    Required = true, CreatedAt = Now, ConcurrencyToken = Guid.NewGuid()
+                },
+                new ProjectGateInstance
+                {
+                    ProjectId = project.Id, TemplateId = gateTpl.Id, TemplateVersion = 1, Code = "G2", Sequence = 2,
+                    Title = "Gate 2", Objective = "MVP", Status = "LOCKED", ReviewEligibility = "BLOCKED",
+                    Required = true, CreatedAt = Now, ConcurrencyToken = Guid.NewGuid()
+                },
+                new ProjectGateInstance
+                {
+                    ProjectId = project.Id, TemplateId = gateTpl.Id, TemplateVersion = 1, Code = "G3", Sequence = 3,
+                    Title = "Gate 3", Objective = "Final", Status = "LOCKED", ReviewEligibility = "BLOCKED",
+                    Required = true, BlocksDefense = true, CreatedAt = Now, ConcurrencyToken = Guid.NewGuid()
+                });
+            await db.SaveChangesAsync();
+        }
+
+        using var staff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: "DEPARTMENT_STAFF");
+        var res = await ReadJsonAsync<AssignGatePanelResultDto>(
+            await staff.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/review-gates/panel-assignments",
+                new AssignGatePanelRequest([
+                    new GatePanelReviewerInput(s.Scope.Users.Lecturer, "COMMON", null, null, "CHAIR"),
+                    new GatePanelReviewerInput(s.Scope.Users.NewLecturer, "COMMON", null, null, "MEMBER"),
+                ], ApplyToAllOpenGates: true)));
+
+        Assert.Equal(["G1", "G2", "G3"], res.AppliedGateCodes);
+        Assert.Empty(res.SkippedClosedGateCodes);
+        Assert.Equal(6, res.Assignments.Count);
+
+        // Verify G3 (still LOCKED) already has both reviewers assigned via GET assignments endpoint
+        var g3Assignments = await ReadJsonAsync<List<GateAssignmentSummaryDto>>(
+            await staff.GetAsync($"/api/v1/projects/{s.ProjectId}/review-gates/G3/assignments"));
+        Assert.Equal(2, g3Assignments.Count);
+        Assert.Contains(g3Assignments, a => a.ReviewerId == s.Scope.Users.Lecturer && a.SessionRole == "CHAIR");
+        Assert.Contains(g3Assignments, a => a.ReviewerId == s.Scope.Users.NewLecturer && a.SessionRole == "MEMBER");
+
+        await using (var db = database.CreateContext())
+        {
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Action == "REVIEW_GATE_PANEL_ASSIGNED" && a.EntityId == s.ProjectId.ToString()));
+        }
+    }
+
+    [Fact]
     public async Task ColdDeadlineExtend_And_ColdReuseFile_EndToEnd()
     {
         using var app = new HardeningFactory(database);

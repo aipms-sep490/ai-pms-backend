@@ -91,8 +91,11 @@ public sealed record ReviewGateUserCapabilitiesDto(long ProjectId,
 public sealed record UpdateReviewGateScopeRequest(string NewStatus, string? ConcurrencyToken);
 public sealed record CreateReviewGateAssignmentRequest(string ProjectId, string GateCode, long ReviewerId,
     string Scope, long? MajorId, long? StudentId, string? ConcurrencyToken, string SessionRole = "MEMBER",
-    long? ReplacingReviewerId = null, string? ReplacementReason = null);
-public sealed record RevokeReviewGateAssignmentRequest(string ConcurrencyToken, string Reason);
+    long? ReplacingReviewerId = null, string? ReplacementReason = null, bool ApplyToAllGates = false);
+public sealed record RevokeReviewGateAssignmentRequest(string ConcurrencyToken, string Reason, bool RevokeAcrossUnfinishedGates = false);
+public sealed record GatePanelReviewerInput(long ReviewerId, string Scope, long? MajorId = null, long? StudentId = null, string SessionRole = "MEMBER");
+public sealed record AssignGatePanelRequest(IReadOnlyList<GatePanelReviewerInput> Reviewers, IReadOnlyList<string>? GateCodes = null, bool ApplyToAllOpenGates = true);
+public sealed record AssignGatePanelResultDto(long ProjectId, IReadOnlyList<string> AppliedGateCodes, IReadOnlyList<string> SkippedClosedGateCodes, IReadOnlyList<AssignedReviewItemDto> Assignments);
 
 public sealed record ProjectReviewMatrixRowDto(string ProjectId, string ProjectName, string Mode, string Major, string Dept,
     decimal TaskProgress, IReadOnlyDictionary<string, string> GateStatuses,

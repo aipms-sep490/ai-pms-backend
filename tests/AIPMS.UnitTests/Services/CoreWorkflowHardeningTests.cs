@@ -249,6 +249,135 @@ public sealed class CoreWorkflowHardeningTests
         Assert.True(await db.Set<NotificationEmailDelivery>().AnyAsync(e => e.NotificationRecipientId == staffRecipId, Ct));
     }
 
+    [Fact]
+    public async Task AssignPanel_AssignsTwoReviewersAcrossAllThreeGatesInOneShot_EnforcesCoiAndExcludesLockedFromTriage()
+    {
+        await using var db = CreateInMemoryDb();
+        SeedReviewGateScenario(db, out var staffLeadId, out _, out var rev1Id, out var rev2Id, out var rev3Id, out var primarySupId);
+
+        // Reset to fresh G1=PLANNED, G2=LOCKED, G3=LOCKED with zero existing assignments
+        db.GateReviewerAssignments.RemoveRange(db.GateReviewerAssignments);
+        var g1 = await db.ProjectGateInstances.SingleAsync(g => g.Id == 601, Ct);
+        var g2 = await db.ProjectGateInstances.SingleAsync(g => g.Id == 602, Ct);
+        g1.Status = "PLANNED";
+        g1.ReviewEligibility = "READY";
+        g2.Status = "LOCKED";
+        g2.ReviewEligibility = "BLOCKED";
+        db.ProjectGateInstances.Add(new ProjectGateInstance
+        {
+            Id = 603, ProjectId = 500, TemplateId = 1, TemplateVersion = 1, Code = "G3", Sequence = 3,
+            Title = "Gate 3", Objective = "Final", Status = "LOCKED", ReviewEligibility = "BLOCKED",
+            Required = true, BlocksDefense = true, CreatedAt = Now, ConcurrencyToken = Guid.NewGuid()
+        });
+        await db.SaveChangesAsync(Ct);
+
+        var audit = new RecordingAudit();
+        var storage = new MemoryStorage();
+        var leadSvc = CreateReviewGateService(db, staffLeadId, [AppRoles.DepartmentStaff], audit, storage);
+
+        // Negative 1: D17 COI — Primary Supervisor inside batch panel is rejected atomically (0 rows written)
+        var coiEx = await Assert.ThrowsAsync<ConflictException>(() =>
+            leadSvc.AssignPanel(500, new AssignGatePanelRequest([
+                new GatePanelReviewerInput(rev1Id, "COMMON", null, null, "CHAIR"),
+                new GatePanelReviewerInput(primarySupId, "COMMON", null, null, "MEMBER"),
+            ]), Ct));
+        Assert.Equal(WorkflowErrorCodes.EvaluatorRoleConflict, coiEx.Code);
+        Assert.Empty(await db.GateReviewerAssignments.ToListAsync(Ct));
+
+        // Negative 2: Duplicate reviewer inside batch panel -> ValidationException
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            leadSvc.AssignPanel(500, new AssignGatePanelRequest([
+                new GatePanelReviewerInput(rev1Id, "COMMON"),
+                new GatePanelReviewerInput(rev1Id, "COMMON"),
+            ]), Ct));
+
+        // Positive: Assign BOTH rev1 (CHAIR) & rev2 (MEMBER) across G1 (PLANNED), G2 (LOCKED), G3 (LOCKED) in ONE call!
+        var panelResult = await leadSvc.AssignPanel(500, new AssignGatePanelRequest([
+            new GatePanelReviewerInput(rev1Id, "COMMON", null, null, "CHAIR"),
+            new GatePanelReviewerInput(rev2Id, "COMMON", null, null, "MEMBER"),
+        ]), Ct);
+
+        Assert.Equal(["G1", "G2", "G3"], panelResult.AppliedGateCodes);
+        Assert.Empty(panelResult.SkippedClosedGateCodes);
+        Assert.Equal(6, panelResult.Assignments.Count);
+
+        var allRows = await db.GateReviewerAssignments.OrderBy(a => a.GateInstanceId).ThenBy(a => a.ReviewerId).ToListAsync(Ct);
+        Assert.Equal(6, allRows.Count);
+        Assert.Equal(3, allRows.Count(a => a.ReviewerId == rev1Id && a.SessionRole == "CHAIR"));
+        Assert.Equal(3, allRows.Count(a => a.ReviewerId == rev2Id && a.SessionRole == "MEMBER"));
+
+        // Consolidated notification: 1 notification per reviewer (NOT 3 per reviewer)
+        var rev1Notifs = await db.Notifications.Include(n => n.NotificationRecipients)
+            .Where(n => n.NotificationType == "REVIEW_GATE_ASSIGNED" && n.NotificationRecipients.Any(r => r.UserId == rev1Id))
+            .ToListAsync(Ct);
+        Assert.Single(rev1Notifs);
+        Assert.Contains("G1, G2, G3", rev1Notifs[0].Title);
+        Assert.Contains(audit.Entries, e => e.Action == "REVIEW_GATE_PANEL_ASSIGNED");
+
+        // Negative 3: Adding a 3rd reviewer to G1-G3 panel still throws GATE_FIXED_PANEL_CONFLICT
+        var conflictEx = await Assert.ThrowsAsync<ConflictException>(() =>
+            leadSvc.AssignPanel(500, new AssignGatePanelRequest([new GatePanelReviewerInput(rev3Id, "COMMON")]), Ct));
+        Assert.Equal("GATE_FIXED_PANEL_CONFLICT", conflictEx.Code);
+
+        // Security: Pre-assigned reviewer CANNOT decide on LOCKED gate G2 -> 409 GATE_NOT_IN_REVIEW
+        var rev1Svc = CreateReviewGateService(db, rev1Id, [AppRoles.Lecturer], audit, storage);
+        var rev1G2Row = allRows.Single(a => a.GateInstanceId == 602 && a.ReviewerId == rev1Id);
+        var decideEx = await Assert.ThrowsAsync<ConflictException>(() =>
+            rev1Svc.Decide(rev1G2Row.Id, new SubmitReviewGateDecisionRequest("PASSED", "Chấm sớm cổng bị khóa", rev1G2Row.ConcurrencyToken.ToString("N")), Ct));
+        Assert.Equal(WorkflowErrorCodes.GateNotInReview, decideEx.Code);
+
+        // Triage: ActionAggregatorService excludes pre-assigned LOCKED gates (G2, G3) so lecturer only sees open G1
+        var aggregator = new ActionAggregatorService(db, new FixedUser(rev1Id, [AppRoles.Lecturer]), new FixedClock());
+        var triage = await aggregator.SupervisorTriage(Ct);
+        var gateActions = triage.Items.Where(i => i.Kind == "GATE_REVIEW_ASSIGNMENT").ToArray();
+        Assert.Single(gateActions);
+        Assert.Contains("G1", gateActions[0].Title);
+
+        // Revoke across unfinished gates: revokes rev2 on ALL 3 unfinished gates G1, G2, G3 in ONE call
+        var rev2G1Row = allRows.Single(a => a.GateInstanceId == 601 && a.ReviewerId == rev2Id);
+        await leadSvc.Revoke(rev2G1Row.Id, new RevokeReviewGateAssignmentRequest(
+            rev2G1Row.ConcurrencyToken.ToString("N"),
+            "Giảng viên bận lịch công tác cả học kỳ",
+            RevokeAcrossUnfinishedGates: true), Ct);
+        Assert.Equal(3, await db.GateReviewerAssignments.CountAsync(a => a.ReviewerId == rev2Id && a.Status == "REVOKED", Ct));
+        Assert.Equal(3, await db.GateReviewerAssignments.CountAsync(a => a.ReviewerId == rev1Id && a.Status != "REVOKED", Ct));
+    }
+
+    [Fact]
+    public async Task Assign_WithApplyToAllGates_PropagatesToLockedG2G3_AndSkipsPassedG1DuringReplacement()
+    {
+        await using var db = CreateInMemoryDb();
+        SeedReviewGateScenario(db, out var staffLeadId, out _, out var rev1Id, out var rev2Id, out var rev3Id, out _);
+        db.ProjectGateInstances.Add(new ProjectGateInstance
+        {
+            Id = 603, ProjectId = 500, TemplateId = 1, TemplateVersion = 1, Code = "G3", Sequence = 3,
+            Title = "Gate 3", Objective = "Final", Status = "LOCKED", ReviewEligibility = "BLOCKED",
+            Required = true, BlocksDefense = true, CreatedAt = Now, ConcurrencyToken = Guid.NewGuid()
+        });
+        db.GateReviewerAssignments.AddRange(
+            new GateReviewerAssignment { Id = 805, GateInstanceId = 603, ReviewerId = rev1Id, Scope = "COMMON", Status = "PENDING_REVIEW", CreatedAt = Now, ConcurrencyToken = Guid.NewGuid() },
+            new GateReviewerAssignment { Id = 806, GateInstanceId = 603, ReviewerId = rev2Id, Scope = "COMMON", Status = "PENDING_REVIEW", CreatedAt = Now, ConcurrencyToken = Guid.NewGuid() });
+        await db.SaveChangesAsync(Ct);
+
+        var audit = new RecordingAudit();
+        var storage = new MemoryStorage();
+        var leadSvc = CreateReviewGateService(db, staffLeadId, [AppRoles.DepartmentStaff], audit, storage);
+
+        // Replace rev2 with rev3 across ALL remaining unfinished gates (G2=PLANNED and G3=LOCKED) while keeping G1=PASSED untouched
+        await leadSvc.Assign(new CreateReviewGateAssignmentRequest(
+            "500", "G2", rev3Id, "COMMON", null, null, null, "MEMBER",
+            rev2Id, "Giảng viên phản biện 2 đi công tác từ G2 đến hết kỳ",
+            ApplyToAllGates: true), Ct);
+
+        // G1 DECIDED history for rev2 stays intact
+        Assert.Equal("DECIDED", (await db.GateReviewerAssignments.SingleAsync(a => a.GateInstanceId == 601 && a.ReviewerId == rev2Id, Ct)).Status);
+        // G2 & G3 for rev2 are BOTH revoked; rev3 is assigned on BOTH G2 & G3
+        Assert.Equal("REVOKED", (await db.GateReviewerAssignments.SingleAsync(a => a.GateInstanceId == 602 && a.ReviewerId == rev2Id, Ct)).Status);
+        Assert.Equal("REVOKED", (await db.GateReviewerAssignments.SingleAsync(a => a.GateInstanceId == 603 && a.ReviewerId == rev2Id, Ct)).Status);
+        Assert.True(await db.GateReviewerAssignments.AnyAsync(a => a.GateInstanceId == 602 && a.ReviewerId == rev3Id && a.Status == "PENDING_REVIEW", Ct));
+        Assert.True(await db.GateReviewerAssignments.AnyAsync(a => a.GateInstanceId == 603 && a.ReviewerId == rev3Id && a.Status == "PENDING_REVIEW", Ct));
+    }
+
     // =========================================================================
     // TICKET 3: Safe Leader Withdrawal + Leaderless Transfer Rescue
     // =========================================================================

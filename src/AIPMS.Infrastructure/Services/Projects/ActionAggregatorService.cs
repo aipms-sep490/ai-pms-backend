@@ -144,10 +144,11 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
                 $"/supervisor/projects/{m.ProjectId}/meetings/{m.Id}")));
         }
 
-        // 4. Hat 3: Assigned Gate Reviews (PENDING_REVIEW / IN_REVIEW within valid window)
+        // 4. Hat 3: Assigned Gate Reviews (PENDING_REVIEW / IN_REVIEW within valid window; exclude pre-assigned future LOCKED gates)
         var gateAssignQuery = db.GateReviewerAssignments.AsNoTracking()
             .Where(a => a.ReviewerId == Actor
                 && (a.Status == "PENDING_REVIEW" || a.Status == "IN_REVIEW")
+                && a.GateInstance.Status != "LOCKED"
                 && (a.ValidFrom == null || a.ValidFrom <= now)
                 && (a.ValidUntil == null || now <= a.ValidUntil));
         var gateAssignCount = await gateAssignQuery.LongCountAsync(ct);

@@ -85,6 +85,8 @@ public sealed class ReviewGatesController(IReviewGateService service) : Controll
     public async Task<ActionResult<AssignedReviewItemDto>> Decide(long assignmentId, SubmitReviewGateDecisionRequest request, CancellationToken ct) => Ok(await service.Decide(assignmentId, request, ct));
     [HttpPost("api/v1/review-gates/assignments")]
     public async Task<ActionResult<AssignedReviewItemDto>> Assign(CreateReviewGateAssignmentRequest request, CancellationToken ct) => Ok(await service.Assign(request, ct));
+    [HttpPost("api/v1/projects/{projectId:long}/review-gates/panel-assignments")]
+    public async Task<ActionResult<AssignGatePanelResultDto>> AssignPanel(long projectId, AssignGatePanelRequest request, CancellationToken ct) => Ok(await service.AssignPanel(projectId, request, ct));
     [HttpPost("api/v1/review-gates/assignments/{assignmentId:long}/revoke")]
     public async Task<ActionResult<AssignedReviewItemDto>> Revoke(long assignmentId, RevokeReviewGateAssignmentRequest request, CancellationToken ct) => Ok(await service.Revoke(assignmentId, request, ct));
     [HttpPost("api/v1/projects/{projectId:long}/review-gates/{gateCode}/decision")]

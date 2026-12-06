@@ -697,7 +697,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     && a.SupervisorProfile.UserId == Actor));
         var total = await query.LongCountAsync(ct);
         var ids = await query
-            .OrderBy(x => x.Status == "DECIDED" ? 1 : 0)
+            .OrderBy(x => x.Status == "DECIDED" ? 2 : x.GateInstance.Status == "LOCKED" ? 1 : 0)
+            .ThenBy(x => x.GateInstance.Sequence)
             .ThenBy(x => x.GateInstance.WindowEnd)
             .ThenBy(x => x.Id)
             .Skip((page - 1) * pageSize).Take(pageSize).Select(x => x.Id).ToArrayAsync(ct);
@@ -1172,10 +1173,24 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await RequireProjectRead(projectId, scope, token);
         var gate = await db.ProjectGateInstances.Include(x => x.Requirements).ThenInclude(x => x.Evidence).SingleOrDefaultAsync(x => x.ProjectId == projectId && x.Code == input.GateCode, token)
             ?? throw new NotFoundException("ProjectGate", 0);
-        if (gate.Status == "LOCKED")
-            throw new ConflictException("Cổng thẩm định chưa mở do cổng trước chưa đạt, chưa thể phân công phản biện.", WorkflowErrorCodes.GateNotInReview);
         if (gate.Status is "PASSED" or "FAILED")
             throw new ConflictException("Cổng thẩm định đã kết thúc và bị khóa, không thể phân công thêm phản biện.", WorkflowErrorCodes.GateImmutableLocked);
+        ProjectGateInstance[] targetGates;
+        if (input.ApplyToAllGates && gate.Sequence is >= 1 and <= 3)
+        {
+            targetGates = await db.ProjectGateInstances
+                .Include(x => x.Requirements).ThenInclude(x => x.Evidence)
+                .Where(x => x.ProjectId == projectId && x.Sequence >= 1 && x.Sequence <= 3
+                    && x.Status != "PASSED" && x.Status != "FAILED")
+                .OrderBy(x => x.Sequence)
+                .ToArrayAsync(token);
+            if (targetGates.All(g => g.Id != gate.Id))
+                targetGates = [.. targetGates, gate];
+        }
+        else
+        {
+            targetGates = [gate];
+        }
         if (input.Scope is not ("COMMON" or "MAJOR_SPECIFIC" or "INDIVIDUAL")) throw new ValidationException(new Dictionary<string, string[]> { ["scope"] = ["Unsupported review scope."] });
         if (input.Scope == "MAJOR_SPECIFIC" && (!input.MajorId.HasValue || !scope.MajorIds.Contains(input.MajorId.Value))) throw new ValidationException(new Dictionary<string, string[]> { ["majorId"] = ["Major is outside the frozen project scope."] });
         if (input.Scope == "INDIVIDUAL" && (!input.StudentId.HasValue || !await db.TeamMembers.AnyAsync(m => m.Team.Project != null && m.Team.Project.Id == projectId && m.UserId == input.StudentId && m.LeftAt == null, token)))
@@ -1188,9 +1203,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         await RequireScopeMutationAuthority(scope, normalizedAssignmentScope, token);
         if (input.SessionRole is not ("MEMBER" or "CHAIR" or "SECRETARY"))
             throw new ValidationException(new Dictionary<string, string[]> { ["sessionRole"] = ["Unsupported gate session role."] });
-        if (input.SessionRole is "CHAIR" or "SECRETARY" && !await db.Users.AsNoTracking().AnyAsync(u =>
+        var isLeadStaff = await db.Users.AsNoTracking().AnyAsync(u =>
             u.Id == Actor && u.Status == "ACTIVE" && u.DepartmentId == scope.LeadDepartmentId
-            && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token))
+            && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token);
+        if (input.SessionRole is "CHAIR" or "SECRETARY" && !isLeadStaff)
             throw new ForbiddenException("Only lead department staff can appoint a session chair or secretary.");
         var reviewer = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == input.ReviewerId && x.Status == "ACTIVE"
             && x.UserRoleUsers.Any(r => r.Role.Code == "LECTURER" || r.Role.Code == "DEPARTMENT_STAFF"), token)
@@ -1199,6 +1215,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             throw new ConflictException("A project's current or former primary supervisor or discipline mentor cannot review its own gate (D17).", WorkflowErrorCodes.EvaluatorRoleConflict);
         long? replacedReviewerId = null;
         string? normalizedReplacementReason = null;
+        var revokedReplacementGateIds = new HashSet<long>();
+        var skippedDecidedReplacementGateIds = new HashSet<long>();
         if (gate.Sequence is >= 1 and <= 3)
         {
             var fixedPanelRows = await db.GateReviewerAssignments.AsNoTracking()
@@ -1213,9 +1231,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
             if (input.ReplacingReviewerId is long replacingId)
             {
-                if (!await db.Users.AsNoTracking().AnyAsync(u =>
-                    u.Id == Actor && u.Status == "ACTIVE" && u.DepartmentId == scope.LeadDepartmentId
-                    && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token))
+                if (!isLeadStaff)
                     throw new ForbiddenException("Only lead department staff can replace a fixed gate panel reviewer.", WorkflowErrorCodes.ScopeAccessDenied);
 
                 normalizedReplacementReason = input.ReplacementReason?.Trim();
@@ -1234,19 +1250,24 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 if (!fixedPanel.Contains(replacingId))
                     throw new ConflictException("The specified reviewer to replace is not currently on this project's Gate 1–3 panel.", "REVIEW_ASSIGNMENT_INACTIVE");
 
+                var targetGateIds = targetGates.Select(g => g.Id).ToArray();
                 var targetGateReplacedRows = await db.GateReviewerAssignments
-                    .Where(a => a.GateInstanceId == gate.Id && a.ReviewerId == replacingId && a.Status != "REVOKED")
+                    .Where(a => targetGateIds.Contains(a.GateInstanceId) && a.ReviewerId == replacingId && a.Status != "REVOKED")
                     .ToListAsync(token);
-                if (targetGateReplacedRows.Any(a => a.Status == "DECIDED"))
+                if (targetGateReplacedRows.Any(a => a.GateInstanceId == gate.Id && a.Status == "DECIDED"))
                     throw new ConflictException("Cannot replace a reviewer who has already decided on this gate.", "REVIEW_ASSIGNMENT_INACTIVE");
 
-                foreach (var oldRow in targetGateReplacedRows)
+                foreach (var decidedGateId in targetGateReplacedRows.Where(a => a.Status == "DECIDED").Select(a => a.GateInstanceId).Distinct())
+                    skippedDecidedReplacementGateIds.Add(decidedGateId);
+
+                foreach (var oldRow in targetGateReplacedRows.Where(a => a.Status != "DECIDED"))
                 {
                     oldRow.Status = "REVOKED";
                     oldRow.RevokedAt = Now;
                     oldRow.RevokedBy = Actor;
                     oldRow.RevocationReason = $"Thay thế bởi giảng viên #{reviewer.Id}: {normalizedReplacementReason}";
                     oldRow.ConcurrencyToken = Guid.NewGuid();
+                    revokedReplacementGateIds.Add(oldRow.GateInstanceId);
                 }
 
                 // For QD-09 checks during replacement, prefer active reviewers already on this target gate
@@ -1279,15 +1300,19 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             }
 
             // Hard per-gate cap: each Gate 1-3 may have at most 2 active distinct reviewers at any time.
-            var activeOtherOnTargetGate = fixedPanelRows
-                .Where(a => a.GateInstanceId == gate.Id
-                    && a.ReviewerId != reviewer.Id
-                    && (!replacedReviewerId.HasValue || a.ReviewerId != replacedReviewerId.Value))
-                .Select(a => a.ReviewerId)
-                .Distinct()
-                .Count();
-            if (activeOtherOnTargetGate >= 2)
-                throw new ConflictException("Each gate can have at most two active reviewers.", "GATE_FIXED_PANEL_CONFLICT");
+            var effectiveTargetGates = targetGates.Where(g => !skippedDecidedReplacementGateIds.Contains(g.Id)).ToArray();
+            foreach (var targetGate in effectiveTargetGates)
+            {
+                var activeOtherOnTargetGate = fixedPanelRows
+                    .Where(a => a.GateInstanceId == targetGate.Id
+                        && a.ReviewerId != reviewer.Id
+                        && (!replacedReviewerId.HasValue || !revokedReplacementGateIds.Contains(targetGate.Id) || a.ReviewerId != replacedReviewerId.Value))
+                    .Select(a => a.ReviewerId)
+                    .Distinct()
+                    .Count();
+                if (activeOtherOnTargetGate >= 2)
+                    throw new ConflictException("Each gate can have at most two active reviewers.", "GATE_FIXED_PANEL_CONFLICT");
+            }
 
             // QD-09: Interdisciplinary projects (IT_MKT) allow at most 1 reviewer per major/department across Gates 1–3.
             if (scope.MajorIds.Count >= 2 && !effectivePanel.Contains(reviewer.Id))
@@ -1312,24 +1337,71 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                 && a.SupervisorProfile.UserId == reviewer.Id && a.MajorId == input.MajorId, token);
             if (!sameDepartment && !assignedMajor) throw new ForbiddenException("Reviewer is outside the requested major scope.");
         }
-        var row = await db.GateReviewerAssignments.Include(x => x.GateInstance).ThenInclude(x => x.Requirements).ThenInclude(x => x.Evidence).SingleOrDefaultAsync(x => x.GateInstanceId == gate.Id && x.ReviewerId == reviewer.Id && x.Scope == input.Scope && x.MajorId == input.MajorId && x.StudentId == input.StudentId, token);
-        if (row is { SessionRole: "CHAIR" or "SECRETARY" } && row.SessionRole != input.SessionRole
-            && !await db.Users.AsNoTracking().AnyAsync(u => u.Id == Actor && u.Status == "ACTIVE"
-                && u.DepartmentId == scope.LeadDepartmentId
-                && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token))
-            throw new ForbiddenException("Only lead department staff can change a gate session officer.");
-        if (row is null)
+
+        var gatesToAssign = targetGates.Where(g => !skippedDecidedReplacementGateIds.Contains(g.Id)).ToArray();
+        var gatesToAssignIds = gatesToAssign.Select(g => g.Id).ToArray();
+        var existingRows = await db.GateReviewerAssignments
+            .Include(x => x.GateInstance).ThenInclude(x => x.Requirements).ThenInclude(x => x.Evidence)
+            .Where(x => gatesToAssignIds.Contains(x.GateInstanceId) && x.ReviewerId == reviewer.Id
+                && x.Scope == input.Scope && x.MajorId == input.MajorId && x.StudentId == input.StudentId)
+            .ToListAsync(token);
+        var existingByGate = existingRows.ToDictionary(x => x.GateInstanceId);
+
+        GateReviewerAssignment? primaryRow = null;
+        var appliedGates = new List<ProjectGateInstance>(gatesToAssign.Length);
+        foreach (var targetGate in gatesToAssign)
         {
-            row = new GateReviewerAssignment { GateInstanceId = gate.Id, ReviewerId = reviewer.Id, Scope = input.Scope, MajorId = input.MajorId, StudentId = input.StudentId, SessionRole = input.SessionRole, CreatedAt = Now };
-            db.GateReviewerAssignments.Add(row);
+            var isPrimaryTarget = targetGate.Id == gate.Id;
+            existingByGate.TryGetValue(targetGate.Id, out var row);
+            if (row is { SessionRole: "CHAIR" or "SECRETARY" } && row.SessionRole != input.SessionRole && !isLeadStaff)
+                throw new ForbiddenException("Only lead department staff can change a gate session officer.");
+
+            if (row is null)
+            {
+                row = new GateReviewerAssignment
+                {
+                    GateInstanceId = targetGate.Id,
+                    GateInstance = targetGate,
+                    ReviewerId = reviewer.Id,
+                    Scope = input.Scope,
+                    MajorId = input.MajorId,
+                    StudentId = input.StudentId,
+                    SessionRole = input.SessionRole,
+                    CreatedAt = Now
+                };
+                db.GateReviewerAssignments.Add(row);
+            }
+            else if (!isPrimaryTarget && row.Status == "DECIDED")
+            {
+                // Preserve completed historical decision on another gate when propagating.
+                continue;
+            }
+            else if (!isPrimaryTarget && row.Status != "REVOKED")
+            {
+                row.SessionRole = input.SessionRole;
+                row.ConcurrencyToken = Guid.NewGuid();
+            }
+            else
+            {
+                row.MajorId = input.MajorId;
+                row.StudentId = input.StudentId;
+                row.SessionRole = input.SessionRole;
+                row.Status = "PENDING_REVIEW";
+                row.LatestDecision = null;
+                row.ReviewerNotes = null;
+                row.RevokedAt = null;
+                row.RevokedBy = null;
+                row.RevocationReason = null;
+                row.ConcurrencyToken = Guid.NewGuid();
+            }
+
+            appliedGates.Add(targetGate);
+            if (isPrimaryTarget) primaryRow = row;
         }
-        else
-        {
-            row.MajorId = input.MajorId; row.StudentId = input.StudentId; row.SessionRole = input.SessionRole; row.Status = "PENDING_REVIEW";
-            row.LatestDecision = null; row.ReviewerNotes = null; row.RevokedAt = null; row.RevokedBy = null; row.RevocationReason = null;
-            row.ConcurrencyToken = Guid.NewGuid();
-        }
+
         await db.SaveChangesAsync(token);
+        primaryRow ??= existingByGate[gate.Id];
+        var appliedGateCodes = appliedGates.Select(g => g.Code).ToArray();
         var project = await db.Projects.AsNoTracking().Include(x => x.Team).SingleAsync(x => x.Id == projectId, token);
         var majorName = input.MajorId.HasValue
             ? await db.Majors.AsNoTracking().Where(m => m.Id == input.MajorId.Value).Select(m => m.Name).FirstOrDefaultAsync(token)
@@ -1339,10 +1411,19 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             : null;
         var assignerName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(token);
         var assignProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
-        var assignGateLabel = string.IsNullOrWhiteSpace(gate.Title) ? gate.Code : $"{gate.Code} – {gate.Title}";
+        var isMultiGate = appliedGateCodes.Length > 1;
+        var assignGateLabel = isMultiGate
+            ? string.Join(", ", appliedGates.Select(g => string.IsNullOrWhiteSpace(g.Title) ? g.Code : $"{g.Code} – {g.Title}"))
+            : (string.IsNullOrWhiteSpace(gate.Title) ? gate.Code : $"{gate.Code} – {gate.Title}");
         var assignDeadline = gate.ReviewWindowEndAt ?? gate.WindowEnd;
+        var assignTitle = isMultiGate
+            ? $"Phân công phản biện các cổng {string.Join(", ", appliedGateCodes)} - Đồ án {project.Code}"
+            : $"Phân công phản biện cổng {gate.Code} - Đồ án {project.Code}";
+        var assignLead = isMultiGate
+            ? $"Bạn đã được phân công làm Hội đồng Phản biện cố định cho các cổng {string.Join(", ", appliedGateCodes)} của đồ án {assignProjectFull}."
+            : $"Bạn đã được phân công thẩm định cổng kiểm duyệt {gate.Code} cho đồ án {assignProjectFull}.";
         var assignBody = NotificationDetailFormatter.BuildBody(
-            $"Bạn đã được phân công thẩm định cổng kiểm duyệt {gate.Code} cho đồ án {assignProjectFull}.",
+            assignLead,
             [
                 ("Đồ án", assignProjectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team?.Code, project.Team?.Name)),
@@ -1354,22 +1435,310 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, Actor, "REVIEW_GATE_ASSIGNED",
-            NotificationDetailFormatter.Truncate($"Phân công phản biện cổng {gate.Code} - Đồ án {project.Code}"),
+            NotificationDetailFormatter.Truncate(assignTitle),
             assignBody,
-            "REVIEW_GATE_ASSIGNMENT", row.Id, [reviewer.Id], Now, enqueueEmail: true, token);
+            "REVIEW_GATE_ASSIGNMENT", primaryRow.Id, [reviewer.Id], Now, enqueueEmail: true, token);
         await audit.RecordAsync(new(Actor,
             replacedReviewerId.HasValue ? "REVIEW_GATE_REVIEWER_REPLACED" : "REVIEW_GATE_ASSIGNMENT_CREATED",
-            "REVIEW_GATE_ASSIGNMENT", row.Id,
+            "REVIEW_GATE_ASSIGNMENT", primaryRow.Id,
             new Dictionary<string, object?>
             {
                 ["projectId"] = projectId,
                 ["gateCode"] = gate.Code,
+                ["appliedGateCodes"] = appliedGateCodes,
                 ["reviewerId"] = reviewer.Id,
                 ["scope"] = input.Scope,
                 ["replacingReviewerId"] = replacedReviewerId,
                 ["replacementReason"] = normalizedReplacementReason
             }), token);
-        return AssignmentDto(row, project, await LoadSubmitterNamesAsync([gate], token));
+        return AssignmentDto(primaryRow, project, await LoadSubmitterNamesAsync([gate], token));
+    }, ct);
+
+    public Task<AssignGatePanelResultDto> AssignPanel(long projectId, AssignGatePanelRequest input, CancellationToken ct) => transactions.InTransactionAsync(async token =>
+    {
+        await RequireDepartmentStaff(token);
+        if (projectId <= 0 || input.Reviewers is null || input.Reviewers.Count is < 1 or > 2)
+            throw new ValidationException(new Dictionary<string, string[]> { ["reviewers"] = ["Phải chọn từ 1 đến 2 phản biện hợp lệ cho Hội đồng Phản biện G1–G3."] });
+        if (input.Reviewers.Any(r => r.ReviewerId <= 0) || input.Reviewers.Select(r => r.ReviewerId).Distinct().Count() != input.Reviewers.Count)
+            throw new ValidationException(new Dictionary<string, string[]> { ["reviewers"] = ["Danh sách phản biện không hợp lệ hoặc bị trùng giảng viên."] });
+        if (db.Database.IsRelational())
+            await AcademicAssignmentGuard.LockProjectAsync(db, projectId, token);
+
+        var project = await db.Projects.Include(x => x.Team).SingleOrDefaultAsync(p => p.Id == projectId, token)
+            ?? throw new NotFoundException("Project", projectId);
+        if (project.Status is not ("ACTIVE" or "FINAL_SUBMISSION"))
+            throw new ConflictException("Review gate reviewers can only be assigned while the project is ACTIVE (D18).", WorkflowErrorCodes.ProjectNotActive);
+        var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, token, true);
+        await RequireProjectRead(projectId, scope, token);
+
+        var allGates = await db.ProjectGateInstances
+            .Include(x => x.Requirements).ThenInclude(x => x.Evidence)
+            .Where(x => x.ProjectId == projectId)
+            .OrderBy(x => x.Sequence)
+            .ToArrayAsync(token);
+        if (allGates.Length == 0)
+            allGates = await EnsureInstances(project, scope, token);
+
+        ProjectGateInstance[] requestedGates;
+        if (input.GateCodes is { Count: > 0 })
+        {
+            var normalizedCodes = input.GateCodes
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (normalizedCodes.Length == 0)
+                throw new ValidationException(new Dictionary<string, string[]> { ["gateCodes"] = ["Cần ít nhất một mã cổng hợp lệ."] });
+            requestedGates = allGates
+                .Where(g => normalizedCodes.Contains(g.Code, StringComparer.OrdinalIgnoreCase))
+                .OrderBy(g => g.Sequence)
+                .ToArray();
+            if (requestedGates.Length != normalizedCodes.Length)
+                throw new NotFoundException("ProjectGate", 0);
+        }
+        else
+        {
+            requestedGates = allGates
+                .Where(g => g.Sequence is >= 1 and <= 3)
+                .OrderBy(g => g.Sequence)
+                .ToArray();
+            if (requestedGates.Length == 0)
+                throw new NotFoundException("ProjectGate", 0);
+        }
+
+        var closedGates = requestedGates.Where(g => g.Status is "PASSED" or "FAILED").ToArray();
+        var openGates = input.ApplyToAllOpenGates
+            ? requestedGates.Where(g => g.Status is not ("PASSED" or "FAILED")).ToArray()
+            : requestedGates.Where(g => g.Status is not ("PASSED" or "FAILED")).Take(1).ToArray();
+        if (openGates.Length == 0)
+            throw new ConflictException("Tất cả các cổng thẩm định mục tiêu đã kết thúc và bị khóa, không thể phân công thêm phản biện.", WorkflowErrorCodes.GateImmutableLocked);
+
+        var isLeadStaff = await db.Users.AsNoTracking().AnyAsync(u =>
+            u.Id == Actor && u.Status == "ACTIVE" && u.DepartmentId == scope.LeadDepartmentId
+            && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token);
+
+        var validatedItems = new List<(GatePanelReviewerInput Input, UserModel User)>(input.Reviewers.Count);
+        foreach (var item in input.Reviewers)
+        {
+            if (item.Scope is not ("COMMON" or "MAJOR_SPECIFIC" or "INDIVIDUAL"))
+                throw new ValidationException(new Dictionary<string, string[]> { ["scope"] = ["Unsupported review scope."] });
+            if (item.Scope == "MAJOR_SPECIFIC" && (!item.MajorId.HasValue || !scope.MajorIds.Contains(item.MajorId.Value)))
+                throw new ValidationException(new Dictionary<string, string[]> { ["majorId"] = ["Major is outside the frozen project scope."] });
+            if (item.Scope == "INDIVIDUAL" && (!item.StudentId.HasValue || !await db.TeamMembers.AnyAsync(m => m.Team.Project != null && m.Team.Project.Id == projectId && m.UserId == item.StudentId && m.LeftAt == null, token)))
+                throw new ValidationException(new Dictionary<string, string[]> { ["studentId"] = ["Individual assignment must target an active project member."] });
+            var normalizedScope = item.Scope == "COMMON" ? "COMMON" : item.Scope == "MAJOR_SPECIFIC"
+                ? item.MajorId?.ToString() ?? item.Scope
+                : (item.StudentId.HasValue ? (await db.Users.Where(x => x.Id == item.StudentId.Value).Select(x => x.MajorId).SingleOrDefaultAsync(token))?.ToString() ?? item.Scope : item.Scope);
+            if (item.Scope == "INDIVIDUAL" && normalizedScope == "INDIVIDUAL")
+                throw new ValidationException(new Dictionary<string, string[]> { ["studentId"] = ["The target student's academic major is required for an individual assignment."] });
+            await RequireScopeMutationAuthority(scope, normalizedScope, token);
+            if (item.SessionRole is not ("MEMBER" or "CHAIR" or "SECRETARY"))
+                throw new ValidationException(new Dictionary<string, string[]> { ["sessionRole"] = ["Unsupported gate session role."] });
+            if (item.SessionRole is "CHAIR" or "SECRETARY" && !isLeadStaff)
+                throw new ForbiddenException("Only lead department staff can appoint a session chair or secretary.");
+
+            var reviewer = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == item.ReviewerId && x.Status == "ACTIVE"
+                && x.UserRoleUsers.Any(r => r.Role.Code == "LECTURER" || r.Role.Code == "DEPARTMENT_STAFF"), token)
+                ?? throw new NotFoundException("EligibleReviewer", item.ReviewerId);
+            if (await AcademicAssignmentGuard.HasSupervisorOrMentorConflictAsync(db, projectId, reviewer.Id, token))
+                throw new ConflictException("A project's current or former primary supervisor or discipline mentor cannot review its own gate (D17).", WorkflowErrorCodes.EvaluatorRoleConflict);
+
+            if (item.Scope == "MAJOR_SPECIFIC" && item.MajorId is not null)
+            {
+                var majorDepartment = await db.Majors.Where(m => m.Id == item.MajorId).Select(m => (long?)m.DepartmentId).SingleOrDefaultAsync(token);
+                var sameDepartment = majorDepartment.HasValue && reviewer.DepartmentId == majorDepartment.Value;
+                if (!sameDepartment)
+                    throw new ForbiddenException("Reviewer is outside the requested major scope.");
+            }
+
+            validatedItems.Add((item, reviewer));
+        }
+
+        var touchesFixedGates = openGates.Any(g => g.Sequence is >= 1 and <= 3);
+        if (touchesFixedGates)
+        {
+            var fixedPanelRows = await db.GateReviewerAssignments.AsNoTracking()
+                .Where(a => a.GateInstance.ProjectId == projectId && a.GateInstance.Sequence >= 1
+                    && a.GateInstance.Sequence <= 3 && a.Status != "REVOKED")
+                .Select(a => new { a.GateInstanceId, a.ReviewerId, a.MajorId })
+                .ToArrayAsync(token);
+
+            var combinedPanelIds = fixedPanelRows.Select(a => a.ReviewerId)
+                .Concat(validatedItems.Select(v => v.User.Id))
+                .Distinct()
+                .ToArray();
+            if (combinedPanelIds.Length > 2)
+                throw new ConflictException("Gate 1–3 use the same two evaluators for this project.", "GATE_FIXED_PANEL_CONFLICT");
+
+            foreach (var openGate in openGates.Where(g => g.Sequence is >= 1 and <= 3))
+            {
+                var gateDistinct = fixedPanelRows
+                    .Where(a => a.GateInstanceId == openGate.Id)
+                    .Select(a => a.ReviewerId)
+                    .Concat(validatedItems.Select(v => v.User.Id))
+                    .Distinct()
+                    .Count();
+                if (gateDistinct > 2)
+                    throw new ConflictException("Each gate can have at most two active reviewers.", "GATE_FIXED_PANEL_CONFLICT");
+            }
+
+            if (scope.MajorIds.Count >= 2)
+            {
+                var majorOwners = fixedPanelRows
+                    .Where(a => a.MajorId.HasValue)
+                    .Select(a => (MajorId: a.MajorId!.Value, a.ReviewerId))
+                    .Concat(validatedItems.Where(v => v.Input.MajorId.HasValue).Select(v => (MajorId: v.Input.MajorId!.Value, ReviewerId: v.User.Id)))
+                    .GroupBy(x => x.MajorId);
+                if (majorOwners.Any(grp => grp.Select(x => x.ReviewerId).Distinct().Count() > 1))
+                    throw new ConflictException("Interdisciplinary projects allow at most one reviewer per major (QD-09).", WorkflowErrorCodes.GateMajorReviewerLimit);
+
+                var existingIds = fixedPanelRows.Select(a => a.ReviewerId).Distinct().ToArray();
+                var deptByUser = existingIds.Length == 0
+                    ? new Dictionary<long, long?>()
+                    : await db.Users.AsNoTracking().Where(u => existingIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.DepartmentId, token);
+                foreach (var v in validatedItems)
+                    deptByUser[v.User.Id] = v.User.DepartmentId;
+
+                var deptOwners = combinedPanelIds
+                    .Where(uid => deptByUser.TryGetValue(uid, out var d) && d.HasValue)
+                    .GroupBy(uid => deptByUser[uid]!.Value);
+                if (deptOwners.Any(grp => grp.Distinct().Count() > 1))
+                    throw new ConflictException("Interdisciplinary projects require one reviewer from each participating department/major (QD-09).", WorkflowErrorCodes.GateMajorReviewerLimit);
+            }
+        }
+
+        var openGateIds = openGates.Select(g => g.Id).ToArray();
+        var requestedReviewerIds = validatedItems.Select(v => v.User.Id).ToArray();
+        var existingAssignments = await db.GateReviewerAssignments
+            .Include(x => x.GateInstance).ThenInclude(x => x.Requirements).ThenInclude(x => x.Evidence)
+            .Where(x => openGateIds.Contains(x.GateInstanceId) && requestedReviewerIds.Contains(x.ReviewerId))
+            .ToListAsync(token);
+
+        var touchedAssignments = new List<GateReviewerAssignment>(validatedItems.Count * openGates.Length);
+        var perReviewerGates = new Dictionary<long, (GatePanelReviewerInput Input, List<ProjectGateInstance> Gates, GateReviewerAssignment? AnchorRow)>();
+
+        foreach (var (item, reviewer) in validatedItems)
+        {
+            var assignedForReviewer = new List<ProjectGateInstance>(openGates.Length);
+            GateReviewerAssignment? anchorRow = null;
+            foreach (var openGate in openGates)
+            {
+                var row = existingAssignments.FirstOrDefault(x =>
+                    x.GateInstanceId == openGate.Id && x.ReviewerId == reviewer.Id
+                    && x.Scope == item.Scope && x.MajorId == item.MajorId && x.StudentId == item.StudentId);
+                if (row is { SessionRole: "CHAIR" or "SECRETARY" } && row.SessionRole != item.SessionRole && !isLeadStaff)
+                    throw new ForbiddenException("Only lead department staff can change a gate session officer.");
+
+                if (row is null)
+                {
+                    row = new GateReviewerAssignment
+                    {
+                        GateInstanceId = openGate.Id,
+                        GateInstance = openGate,
+                        ReviewerId = reviewer.Id,
+                        Scope = item.Scope,
+                        MajorId = item.MajorId,
+                        StudentId = item.StudentId,
+                        SessionRole = item.SessionRole,
+                        CreatedAt = Now
+                    };
+                    db.GateReviewerAssignments.Add(row);
+                    existingAssignments.Add(row);
+                }
+                else if (row.Status == "DECIDED")
+                {
+                    touchedAssignments.Add(row);
+                    anchorRow ??= row;
+                    continue;
+                }
+                else if (row.Status == "REVOKED")
+                {
+                    row.SessionRole = item.SessionRole;
+                    row.Status = "PENDING_REVIEW";
+                    row.LatestDecision = null;
+                    row.ReviewerNotes = null;
+                    row.RevokedAt = null;
+                    row.RevokedBy = null;
+                    row.RevocationReason = null;
+                    row.ConcurrencyToken = Guid.NewGuid();
+                }
+                else
+                {
+                    row.SessionRole = item.SessionRole;
+                    row.ConcurrencyToken = Guid.NewGuid();
+                }
+
+                touchedAssignments.Add(row);
+                assignedForReviewer.Add(openGate);
+                anchorRow ??= row;
+            }
+            perReviewerGates[reviewer.Id] = (item, assignedForReviewer, anchorRow);
+        }
+
+        await db.SaveChangesAsync(token);
+
+        var appliedGateCodes = openGates.Select(g => g.Code).ToArray();
+        var skippedClosedGateCodes = closedGates.Select(g => g.Code).ToArray();
+        var assignerName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(token);
+        var majorIds = validatedItems.Where(v => v.Input.MajorId.HasValue).Select(v => v.Input.MajorId!.Value).Distinct().ToArray();
+        var majorNames = majorIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Majors.AsNoTracking().Where(m => majorIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.Name, token);
+        var studentIds = validatedItems.Where(v => v.Input.StudentId.HasValue).Select(v => v.Input.StudentId!.Value).Distinct().ToArray();
+        var studentNames = studentIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Users.AsNoTracking().Where(u => studentIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, token);
+        var projectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
+
+        foreach (var (reviewerId, info) in perReviewerGates)
+        {
+            if (info.Gates.Count == 0 || info.AnchorRow is null) continue;
+            var codes = info.Gates.Select(g => g.Code).ToArray();
+            var isMulti = codes.Length > 1;
+            var gateDisplay = string.Join(", ", info.Gates.Select(g => string.IsNullOrWhiteSpace(g.Title) ? g.Code : $"{g.Code} – {g.Title}"));
+            var firstDeadline = info.Gates.Select(g => g.ReviewWindowEndAt ?? g.WindowEnd).FirstOrDefault(d => d.HasValue);
+            var majorName = info.Input.MajorId.HasValue ? majorNames.GetValueOrDefault(info.Input.MajorId.Value) : null;
+            var targetStudentName = info.Input.StudentId.HasValue ? studentNames.GetValueOrDefault(info.Input.StudentId.Value) : null;
+            var notifTitle = isMulti
+                ? $"Phân công phản biện các cổng {string.Join(", ", codes)} - Đồ án {project.Code}"
+                : $"Phân công phản biện cổng {codes[0]} - Đồ án {project.Code}";
+            var notifLead = isMulti
+                ? $"Bạn đã được phân công làm Hội đồng Phản biện cố định cho các cổng {string.Join(", ", codes)} của đồ án {projectFull}."
+                : $"Bạn đã được phân công thẩm định cổng kiểm duyệt {codes[0]} cho đồ án {projectFull}.";
+            var notifBody = NotificationDetailFormatter.BuildBody(
+                notifLead,
+                [
+                    ("Đồ án", projectFull),
+                    ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team?.Code, project.Team?.Name)),
+                    ("Cổng kiểm duyệt", gateDisplay),
+                    ("Vai trò thẩm định", NotificationDetailFormatter.GateSessionRoleLabel(info.Input.SessionRole)),
+                    ("Phạm vi thẩm định", NotificationDetailFormatter.ScopeLabel(info.Input.Scope, majorName, targetStudentName)),
+                    ("Hạn mốc gần nhất", firstDeadline.HasValue ? $"{NotificationDetailFormatter.FormatVnDateTime(firstDeadline.Value)} (Việt Nam, UTC+7)" : null),
+                    ("Người phân công", assignerName)
+                ]);
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db, Actor, "REVIEW_GATE_ASSIGNED",
+                NotificationDetailFormatter.Truncate(notifTitle),
+                notifBody,
+                "REVIEW_GATE_ASSIGNMENT", info.AnchorRow.Id, [reviewerId], Now, enqueueEmail: true, token);
+        }
+
+        await audit.RecordAsync(new(Actor, "REVIEW_GATE_PANEL_ASSIGNED", "PROJECT", projectId,
+            new Dictionary<string, object?>
+            {
+                ["projectId"] = projectId,
+                ["appliedGateCodes"] = appliedGateCodes,
+                ["skippedClosedGateCodes"] = skippedClosedGateCodes,
+                ["reviewerIds"] = requestedReviewerIds,
+                ["assignmentCount"] = touchedAssignments.Count
+            }), token);
+
+        var submitterNames = await LoadSubmitterNamesAsync(openGates, token);
+        var dtos = touchedAssignments
+            .OrderBy(a => a.GateInstance.Sequence).ThenBy(a => a.Id)
+            .Select(a => AssignmentDto(a, project, submitterNames))
+            .ToArray();
+        return new AssignGatePanelResultDto(projectId, appliedGateCodes, skippedClosedGateCodes, dtos);
     }, ct);
 
     public Task<AssignedReviewItemDto> Revoke(long assignmentId, RevokeReviewGateAssignmentRequest input, CancellationToken ct) => transactions.InTransactionAsync(async token =>
@@ -1387,12 +1756,47 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ? row.MajorId?.ToString() ?? row.Scope
             : (row.StudentId.HasValue ? (await db.Users.AsNoTracking().Where(x => x.Id == row.StudentId.Value).Select(x => x.MajorId).SingleOrDefaultAsync(token))?.ToString() ?? row.Scope : row.Scope);
         await RequireScopeMutationAuthority(scope, normalizedRevokeScope, token);
-        if (row.SessionRole is "CHAIR" or "SECRETARY" && !await db.Users.AsNoTracking().AnyAsync(u =>
+        var isLeadStaff = await db.Users.AsNoTracking().AnyAsync(u =>
             u.Id == Actor && u.Status == "ACTIVE" && u.DepartmentId == scope.LeadDepartmentId
-            && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token))
+            && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"), token);
+        if (row.SessionRole is "CHAIR" or "SECRETARY" && !isLeadStaff)
             throw new ForbiddenException("Only lead department staff can revoke a gate session chair or secretary.", WorkflowErrorCodes.ScopeAccessDenied);
-        row.Status = "REVOKED"; row.RevokedAt = Now; row.RevokedBy = Actor; row.RevocationReason = input.Reason.Trim(); row.ConcurrencyToken = Guid.NewGuid();
+
+        var rowsToRevoke = new List<GateReviewerAssignment> { row };
+        if (input.RevokeAcrossUnfinishedGates && row.GateInstance.Sequence is >= 1 and <= 3)
+        {
+            var siblings = await db.GateReviewerAssignments
+                .Include(x => x.GateInstance)
+                .Where(x => x.Id != row.Id
+                    && x.ReviewerId == row.ReviewerId
+                    && x.GateInstance.ProjectId == row.GateInstance.ProjectId
+                    && x.GateInstance.Sequence >= 1 && x.GateInstance.Sequence <= 3
+                    && x.Status != "REVOKED" && x.Status != "DECIDED"
+                    && x.GateInstance.Status != "PASSED" && x.GateInstance.Status != "FAILED")
+                .ToListAsync(token);
+            foreach (var sib in siblings)
+            {
+                if (sib.SessionRole is "CHAIR" or "SECRETARY" && !isLeadStaff) continue;
+                var sibScope = sib.Scope == "COMMON" ? "COMMON" : sib.Scope == "MAJOR_SPECIFIC"
+                    ? sib.MajorId?.ToString() ?? sib.Scope
+                    : (sib.StudentId.HasValue ? (await db.Users.AsNoTracking().Where(x => x.Id == sib.StudentId.Value).Select(x => x.MajorId).SingleOrDefaultAsync(token))?.ToString() ?? sib.Scope : sib.Scope);
+                if (!string.Equals(sibScope, normalizedRevokeScope, StringComparison.OrdinalIgnoreCase))
+                    await RequireScopeMutationAuthority(scope, sibScope, token);
+                rowsToRevoke.Add(sib);
+            }
+        }
+
+        var trimmedReason = input.Reason.Trim();
+        foreach (var target in rowsToRevoke)
+        {
+            target.Status = "REVOKED";
+            target.RevokedAt = Now;
+            target.RevokedBy = Actor;
+            target.RevocationReason = trimmedReason;
+            target.ConcurrencyToken = Guid.NewGuid();
+        }
         await db.SaveChangesAsync(token);
+        var revokedGateCodes = rowsToRevoke.OrderBy(r => r.GateInstance.Sequence).Select(r => r.GateInstance.Code).Distinct().ToArray();
         var project = await db.Projects.AsNoTracking().Include(x => x.Team).SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
         var revokeMajorName = row.MajorId.HasValue
             ? await db.Majors.AsNoTracking().Where(m => m.Id == row.MajorId.Value).Select(m => m.Name).FirstOrDefaultAsync(token)
@@ -1402,9 +1806,18 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             : null;
         var revokerName = await db.Users.AsNoTracking().Where(u => u.Id == Actor).Select(u => u.FullName).FirstOrDefaultAsync(token);
         var revokeProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
-        var revokeGateLabel = string.IsNullOrWhiteSpace(row.GateInstance.Title) ? row.GateInstance.Code : $"{row.GateInstance.Code} – {row.GateInstance.Title}";
+        var isMultiRevoke = revokedGateCodes.Length > 1;
+        var revokeGateLabel = isMultiRevoke
+            ? string.Join(", ", rowsToRevoke.OrderBy(r => r.GateInstance.Sequence).Select(r => string.IsNullOrWhiteSpace(r.GateInstance.Title) ? r.GateInstance.Code : $"{r.GateInstance.Code} – {r.GateInstance.Title}").Distinct())
+            : (string.IsNullOrWhiteSpace(row.GateInstance.Title) ? row.GateInstance.Code : $"{row.GateInstance.Code} – {row.GateInstance.Title}");
+        var revokeTitle = isMultiRevoke
+            ? $"Thu hồi phân công phản biện các cổng {string.Join(", ", revokedGateCodes)} - Đồ án {project.Code}"
+            : $"Thu hồi phân công phản biện cổng {row.GateInstance.Code} - Đồ án {project.Code}";
+        var revokeLead = isMultiRevoke
+            ? $"Phân công thẩm định các cổng {string.Join(", ", revokedGateCodes)} của bạn cho đồ án {revokeProjectFull} đã được thu hồi."
+            : $"Phân công thẩm định cổng {row.GateInstance.Code} của bạn cho đồ án {revokeProjectFull} đã được thu hồi.";
         var revokeBody = NotificationDetailFormatter.BuildBody(
-            $"Phân công thẩm định cổng {row.GateInstance.Code} của bạn cho đồ án {revokeProjectFull} đã được thu hồi.",
+            revokeLead,
             [
                 ("Đồ án", revokeProjectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team?.Code, project.Team?.Name)),
@@ -1416,11 +1829,16 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, Actor, "REVIEW_GATE_REVOKED",
-            NotificationDetailFormatter.Truncate($"Thu hồi phân công phản biện cổng {row.GateInstance.Code} - Đồ án {project.Code}"),
+            NotificationDetailFormatter.Truncate(revokeTitle),
             revokeBody,
             "REVIEW_GATE_ASSIGNMENT", row.Id, [row.ReviewerId], Now, enqueueEmail: true, token);
         await audit.RecordAsync(new(Actor, "REVIEW_GATE_ASSIGNMENT_REVOKED", "REVIEW_GATE_ASSIGNMENT", row.Id,
-            new Dictionary<string, object?> { ["projectId"] = row.GateInstance.ProjectId, ["reason"] = row.RevocationReason }), token);
+            new Dictionary<string, object?>
+            {
+                ["projectId"] = row.GateInstance.ProjectId,
+                ["revokedGateCodes"] = revokedGateCodes,
+                ["reason"] = row.RevocationReason
+            }), token);
         return AssignmentDto(row, project, await LoadSubmitterNamesAsync([row.GateInstance], token));
     }, ct);
 
