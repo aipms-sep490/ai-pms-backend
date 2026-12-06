@@ -170,7 +170,8 @@ internal sealed class SupervisorCandidateRepository(AipmsDbContext context, Time
                     .Select(a => a.ProjectId).Distinct().Count()
             })
             .Where(c => search.SemesterLimit > 0 && c.SemesterActive - (c.AlreadyAssigned ? 1 : 0) < search.SemesterLimit
-                && (c.Profile.MaxActiveProjects == null || c.SemesterActive - (c.AlreadyAssigned ? 1 : 0) < c.Profile.MaxActiveProjects));
+                && (c.Profile.MaxActiveProjects == null
+                    || (c.Profile.MaxActiveProjects > 0 && c.SemesterActive - (c.AlreadyAssigned ? 1 : 0) < c.Profile.MaxActiveProjects)));
 
         var count = await candidates.LongCountAsync(ct);
         var ordered = search.RankingMajorIds is null
