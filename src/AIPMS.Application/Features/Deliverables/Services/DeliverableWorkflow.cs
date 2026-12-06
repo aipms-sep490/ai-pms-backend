@@ -118,6 +118,11 @@ public sealed class DeliverableWorkflow(IDeliverableRepository repository, IFile
                 throw new ForbiddenException("The requested file is outside your academic major scope.", WorkflowErrorCodes.ScopeAccessDenied);
         }
     }
+    private static bool IsDepartmentManager(SupervisorAccount actor, DeliverableProject project) =>
+        actor.Roles.Contains(AppRoles.Admin)
+        || (actor.HasActiveAcademicScope && actor.Roles.Contains(AppRoles.DepartmentStaff)
+            && (project.IsLeadDepartmentStaff || project.StaffMajorIds is { Count: > 0 }));
+
     private static void RequirePlanner(SupervisorAccount actor, DeliverableProject project)
     {
         if (!(IsStudent(actor, project) && project.IsLeader) && !IsSupervisor(actor, project))
@@ -206,8 +211,15 @@ public sealed class DeliverableWorkflow(IDeliverableRepository repository, IFile
         await repository.LockProjectAsync(before.ProjectId, token);
         var project = await ProjectAsync(actor, before.ProjectId, token);
         RequireMutable(project);
-        RequirePlanner(actor, project);
-        await RequireOwnershipForStudentMutationAsync(actor, project, before, token);
+        if (IsDepartmentManager(actor, project))
+        {
+            RequireDeliverableScope(actor, project, before);
+        }
+        else
+        {
+            RequirePlanner(actor, project);
+            await RequireOwnershipForStudentMutationAsync(actor, project, before, token);
+        }
         if (before.LatestVersion > 0 || before.Status is not ("DRAFT" or "OPEN"))
             throw new ConflictException("Deliverables with submitted history cannot be deleted.", WorkflowErrorCodes.DeliverableHasSubmittedHistory);
         await repository.DeleteAsync(id, token);

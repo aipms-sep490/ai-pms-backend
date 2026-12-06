@@ -352,6 +352,44 @@ public sealed class DeliverableEndpointTests(SupervisorDatabaseFixture database)
         Assert.Equal(HttpStatusCode.NoContent, (await leader.DeleteAsync($"/api/v1/deliverables/{d.Id}")).StatusCode);
     }
 
+    [Fact]
+    public async Task Department_staff_can_delete_unsubmitted_required_deliverable_and_unlinks_final_requirements()
+    {
+        var s = await Seed();
+        using var app = new Factory(database);
+        using var staff = app.CreateAuthenticatedClient(s.Accounts.Staff);
+        using var outsideStaff = app.CreateAuthenticatedClient(s.Accounts.OutsideStaff);
+        using var leader = app.CreateAuthenticatedClient(s.Accounts.Student);
+
+        var created = await staff.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission/requirements/deliverables", new
+        {
+            title = "Hạng mục nháp bộ môn",
+            description = "Chưa có tệp",
+            deliverableType = "REPORT",
+            markAsRequired = true
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var createdJson = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var requiredId = createdJson.RootElement.GetProperty("deliverable").GetProperty("id").GetInt64();
+
+        // Out-of-scope staff cannot delete
+        Assert.Equal(HttpStatusCode.Forbidden, (await outsideStaff.DeleteAsync($"/api/v1/deliverables/{requiredId}")).StatusCode);
+
+        // Managed department staff can delete v0 deliverable even when marked required in FinalSubmissionRequirements
+        Assert.Equal(HttpStatusCode.NoContent, (await staff.DeleteAsync($"/api/v1/deliverables/{requiredId}")).StatusCode);
+
+        await using (var db = database.CreateContext())
+        {
+            Assert.False(await db.Deliverables.AnyAsync(d => d.Id == requiredId));
+            Assert.False(await db.Set<AIPMS.Infrastructure.Persistence.Models.FinalSubmissionRequirement>().AnyAsync(r => r.DeliverableId == requiredId));
+        }
+
+        // Deliverable with submitted version (v1) cannot be deleted by department staff
+        var submittedDeliverable = await Body<DeliverableDto>(await Create(leader, s.ProjectId));
+        Assert.Equal(HttpStatusCode.Created, (await Submit(leader, submittedDeliverable.Id)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await staff.DeleteAsync($"/api/v1/deliverables/{submittedDeliverable.Id}")).StatusCode);
+    }
+
     [Theory]
     [InlineData("report.exe", "application/octet-stream", "fake", HttpStatusCode.BadRequest)]
     [InlineData("report.pdf", "application/pdf", "not a pdf", HttpStatusCode.UnprocessableEntity)]

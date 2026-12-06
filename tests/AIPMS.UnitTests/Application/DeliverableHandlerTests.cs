@@ -371,6 +371,26 @@ public sealed class DeliverableHandlerTests
         Assert.True(await f.Delete(1));
     }
 
+    [Fact]
+    public async Task Lead_department_staff_can_delete_unsubmitted_deliverable_but_not_submitted_or_out_of_scope()
+    {
+        var f = new Fixture();
+        f.Accounts.Actor = new(10, 1, true, true, [AppRoles.DepartmentStaff]);
+        f.Repository.Project = new(20, 30, "ACTIVE", false, false, null, IsLeadDepartmentStaff: true);
+        f.Repository.Item = f.Repository.Item with { Status = "OPEN", LatestVersion = 0, CreatedBy = 99, IsSupervisorCreated = false };
+
+        Assert.True(await f.Delete(1));
+
+        // Submitted deliverable cannot be deleted even by lead department staff
+        f.Repository.Item = f.Repository.Item with { LatestVersion = 1 };
+        await Assert.ThrowsAsync<ConflictException>(() => f.Delete(1));
+
+        // Out-of-scope department staff cannot delete
+        f.Repository.Project = new(20, 30, "ACTIVE", false, false, null, IsLeadDepartmentStaff: false, StaffMajorIds: []);
+        f.Repository.Item = f.Repository.Item with { LatestVersion = 0 };
+        await Assert.ThrowsAsync<ForbiddenException>(() => f.Delete(1));
+    }
+
     private sealed class Actor : ICurrentUser
     {
         public bool IsAuthenticated => true;

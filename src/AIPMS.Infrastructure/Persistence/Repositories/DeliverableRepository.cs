@@ -218,7 +218,25 @@ internal sealed class DeliverableRepository(AipmsDbContext db, IConfiguration co
     public async Task DeleteAsync(long id, CancellationToken ct)
     {
         RequireTransaction();
-        db.Deliverables.Remove(await db.Deliverables.SingleAsync(d => d.Id == id, ct));
+        var deliverable = await db.Deliverables.SingleAsync(d => d.Id == id, ct);
+        var linkedRequirements = await db.Set<FinalSubmissionRequirement>()
+            .Where(r => r.DeliverableId == id)
+            .ToListAsync(ct);
+        if (linkedRequirements.Count > 0)
+        {
+            var projectIds = linkedRequirements.Select(r => r.ProjectId).Distinct().ToArray();
+            db.Set<FinalSubmissionRequirement>().RemoveRange(linkedRequirements);
+            var parents = await db.Set<FinalSubmissionRequirements>()
+                .Where(p => projectIds.Contains(p.ProjectId))
+                .ToListAsync(ct);
+            var now = DateTime.UtcNow;
+            foreach (var parent in parents)
+            {
+                parent.ConcurrencyToken = Guid.NewGuid();
+                parent.UpdatedAt = now;
+            }
+        }
+        db.Deliverables.Remove(deliverable);
         await db.SaveChangesAsync(ct);
     }
 
