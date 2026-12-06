@@ -1021,7 +1021,7 @@ public sealed partial class ProjectRepository(
                 .ThenInclude(static t => t.TaskAssignees)
                     .ThenInclude(static ta => ta.User)
             .Include(static m => m.Tasks)
-                .ThenInclude(static t => t.TaskDependencyTasks)
+                .ThenInclude(static t => t.TaskDependencyTasks.Where(d => d.DependsOnTask.DeletedAt == null))
             .ToListAsync(cancellationToken);
 
         var timelineMilestones = new List<TimelineMilestoneDto>();

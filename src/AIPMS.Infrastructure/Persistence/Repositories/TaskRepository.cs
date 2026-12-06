@@ -26,7 +26,7 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
             .Include(static t => t.CreatedByNavigation)
             .Include(static t => t.TaskAssignees)
                 .ThenInclude(static ta => ta.User)
-            .Include(static t => t.TaskDependencyTasks)
+            .Include(static t => t.TaskDependencyTasks.Where(d => d.DependsOnTask.DeletedAt == null))
             .FirstOrDefaultAsync(t => t.Id == id && t.DeletedAt == null, cancellationToken);
 
         return entity?.ToDto();
@@ -127,7 +127,7 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
             .Include(static t => t.CreatedByNavigation)
             .Include(static t => t.TaskAssignees)
                 .ThenInclude(static ta => ta.User)
-            .Include(static t => t.TaskDependencyTasks)
+            .Include(static t => t.TaskDependencyTasks.Where(d => d.DependsOnTask.DeletedAt == null))
             .Where(t => t.Milestone.ProjectId == projectId && t.DeletedAt == null);
 
         if (allowedMajorIds is not null)
@@ -310,7 +310,9 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
             .FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
         if (entity is not null)
         {
-            if (await HasHistoricalDataAsync(id, cancellationToken))
+            if (await HasHistoricalDataAsync(id, cancellationToken)
+                || await context.Files.AnyAsync(f => f.TaskId == id, cancellationToken)
+                || await context.TaskDependencies.AnyAsync(d => d.DependsOnTaskId == id && d.Task.DeletedAt == null, cancellationToken))
                 throw new AIPMS.Application.Common.Exceptions.ConflictException(
                     "Task evidence, core blueprint gate tasks, and comments must be retained. Cancel the task instead.",
                     AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.RestrictedDelete);
@@ -327,21 +329,28 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
 
     public async Task<bool> HasHistoricalDataAsync(long id, CancellationToken cancellationToken)
     {
+        // Protect core gate tasks and completed (DONE) tasks.
         if (await context.Tasks.AnyAsync(
-                t => t.Id == id && (t.SprintId != null || t.IsCoreGateTask || t.GateRequirementId != null || t.Status == "DONE"),
+                t => t.Id == id && (t.IsCoreGateTask || t.GateRequirementId != null || t.Status == "DONE"),
+                cancellationToken))
+            return true;
+
+        // Protect tasks with immutable burndown history in COMPLETED sprints (allow soft-deleting tasks in PLANNED/ACTIVE sprints).
+        if (await context.Tasks.AnyAsync(
+                t => t.Id == id && t.SprintId != null
+                    && context.Set<AIPMS.Infrastructure.Persistence.Models.Sprint>().Any(s => s.Id == t.SprintId && s.Status == "COMPLETED"),
                 cancellationToken)
-            || await context.Set<AIPMS.Infrastructure.Persistence.Models.SprintTaskEvent>().AnyAsync(e => e.TaskId == id, cancellationToken))
+            || await context.Set<AIPMS.Infrastructure.Persistence.Models.SprintTaskEvent>().AnyAsync(
+                e => e.TaskId == id
+                    && context.Set<AIPMS.Infrastructure.Persistence.Models.Sprint>().Any(s => s.Id == e.SprintId && s.Status == "COMPLETED"),
+                cancellationToken))
             return true;
 
-        if (await context.Files.AnyAsync(f => f.TaskId == id, cancellationToken)
-            || await context.Set<ProjectEvidence>().AnyAsync(e => e.TaskId == id, cancellationToken))
-            return true;
-
-        // Protect tasks that are prerequisites for other active (non-deleted) tasks so soft-deleting never breaks a downstream DAG.
-        var hasActiveDependents = await context.TaskDependencies.AnyAsync(
-            d => d.DependsOnTaskId == id && d.Task.DeletedAt == null,
-            cancellationToken);
-        if (hasActiveDependents)
+        // Protect official verified/ledger project evidence (P0.8 Restricted Delete).
+        // Draft files attached directly to a non-DONE task are safely retained on soft-delete without blocking the leader.
+        if (await context.Set<ProjectEvidence>().AnyAsync(
+                e => e.TaskId == id || (e.FileId != null && context.Files.Any(f => f.Id == e.FileId && f.TaskId == id)),
+                cancellationToken))
             return true;
 
         return false;
@@ -677,7 +686,7 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
     {
         var ids = await context.TaskDependencies
             .AsNoTracking()
-            .Where(d => d.TaskId == taskId)
+            .Where(d => d.TaskId == taskId && d.DependsOnTask.DeletedAt == null)
             .Select(static d => d.DependsOnTaskId)
             .ToListAsync(cancellationToken);
         return ids;
@@ -690,6 +699,7 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         return await context.TaskDependencies
             .AsNoTracking()
             .Where(d => d.TaskId == taskId
+                && d.DependsOnTask.DeletedAt == null
                 && d.DependencyType == "FINISH_TO_START"
                 && d.DependsOnTask.Status != "DONE"
                 && d.DependsOnTask.Status != "COMPLETED"
@@ -725,7 +735,7 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
             .Include(static t => t.CreatedByNavigation)
             .Include(static t => t.TaskAssignees)
                 .ThenInclude(static ta => ta.User)
-            .Include(static t => t.TaskDependencyTasks)
+            .Include(static t => t.TaskDependencyTasks.Where(d => d.DependsOnTask.DeletedAt == null))
             .ToListAsync(cancellationToken);
 
         var utcNow = DateTime.UtcNow;
@@ -913,6 +923,12 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         entity.RestoreUntilAt = utcNow.AddSeconds(7); // 5s UI undo timer + 2s network grace margin
         entity.UpdatedAt = utcNow;
         entity.ConcurrencyToken = Guid.NewGuid();
+        if (entity.SprintId.HasValue
+            && await context.Set<AIPMS.Infrastructure.Persistence.Models.Sprint>().AsNoTracking()
+                .AnyAsync(s => s.Id == entity.SprintId.Value && s.Status == "ACTIVE", cancellationToken))
+        {
+            AIPMS.Infrastructure.Services.Projects.SprintHistory.Record(context, entity, entity.SprintId.Value, "SCOPE", false, actorUserId, utcNow);
+        }
         await context.SaveChangesAsync(cancellationToken);
     }
 
@@ -936,6 +952,12 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
         entity.RestoreUntilAt = null;
         entity.UpdatedAt = utcNow;
         entity.ConcurrencyToken = Guid.NewGuid();
+        if (entity.SprintId.HasValue
+            && await context.Set<AIPMS.Infrastructure.Persistence.Models.Sprint>().AsNoTracking()
+                .AnyAsync(s => s.Id == entity.SprintId.Value && s.Status == "ACTIVE", cancellationToken))
+        {
+            AIPMS.Infrastructure.Services.Projects.SprintHistory.Record(context, entity, entity.SprintId.Value, "SCOPE", true, actorUserId, utcNow);
+        }
         await context.SaveChangesAsync(cancellationToken);
         return (await GetByIdAsync(id, cancellationToken))!;
     }

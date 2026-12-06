@@ -13,7 +13,7 @@ internal static class TaskDependencyImpactRecorder
     {
         var successors = await db.TaskDependencies
             .Where(d => d.DependsOnTaskId == predecessor.Id && d.DependencyType == "FINISH_TO_START"
-                && d.Task.Status == "DONE")
+                && d.Task.DeletedAt == null && d.Task.Status == "DONE")
             .Select(d => d.Task).Distinct().ToListAsync(ct);
         var actorName = await db.Users.AsNoTracking().Where(u => u.Id == history.ChangedBy)
             .Select(u => u.FullName).FirstOrDefaultAsync(ct);

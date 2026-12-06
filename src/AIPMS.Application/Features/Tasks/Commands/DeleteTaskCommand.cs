@@ -78,11 +78,11 @@ public sealed class DeleteTaskCommandHandler(
             }
         }
 
-        // Delete Task Policy: Reject if core gate task or protected historical data (completed, sprint-bound, files/evidence, or active downstream dependents) exist
+        // Delete Task Policy: Reject if core gate task or immutable historical data (completed DONE, completed sprint history, or official verified project evidence) exist.
         if (task.IsCoreGateTask || task.GateRequirementId.HasValue || await repository.HasHistoricalDataAsync(request.Id, cancellationToken))
         {
             throw new ConflictException(
-                "Task cannot be deleted because it is a core gate task, completed, sprint-bound, has attached evidence/files, or blocks another active task. Update the status to CANCELLED instead.",
+                "Task cannot be deleted because it is a core gate task, completed (DONE), belongs to a completed sprint, or is linked to verified project evidence. Update the status to CANCELLED instead.",
                 WorkflowErrorCodes.RestrictedDelete);
         }
 

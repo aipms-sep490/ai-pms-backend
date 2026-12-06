@@ -274,6 +274,26 @@ public sealed class PrP1CExecutionKanbanDagAndUndoTests(EvaluationDraftDatabaseF
         var normalDel = await leader.DeleteAsync($"/api/v1/tasks/{normalTask.Id}?concurrencyToken={refreshedNormal.ConcurrencyToken}");
         Assert.Equal(HttpStatusCode.NoContent, normalDel.StatusCode);
 
+        // 10b. Leader can also soft-delete a non-DONE task that is a prerequisite for another task;
+        // downstream task hides the soft-deleted prerequisite, and 5s undo restores both cleanly.
+        var predTask = await Body<TaskDto>(await leader.PostAsJsonAsync("/api/v1/tasks",
+            new CreateTaskCommand(milestoneId, null, "Prerequisite Deletable Task", null, "MEDIUM", null, null, [memberId])));
+        var succTask = await Body<TaskDto>(await leader.PostAsJsonAsync("/api/v1/tasks",
+            new CreateTaskCommand(milestoneId, null, "Downstream Task", null, "MEDIUM", null, null, [])));
+        await Body<TaskDto>(await leader.PostAsJsonAsync("/api/v1/tasks/dependency",
+            new AddTaskDependencyCommand(succTask.Id, predTask.Id, "FINISH_TO_START", succTask.ConcurrencyToken)));
+        var predCaps = await Body<AIPMS.Application.Features.ExecutionCapabilities.DTOs.ExecutionCapabilityDto>(
+            await leader.GetAsync($"/api/v1/tasks/{predTask.Id}/execution-actions"));
+        Assert.True(predCaps.Actions.Single(a => a.Code == "delete_task").Allowed);
+        var predDel = await leader.DeleteAsync($"/api/v1/tasks/{predTask.Id}?concurrencyToken={predTask.ConcurrencyToken}");
+        Assert.Equal(HttpStatusCode.NoContent, predDel.StatusCode);
+        var succAfterDel = await Body<TaskDto>(await leader.GetAsync($"/api/v1/tasks/{succTask.Id}"));
+        Assert.DoesNotContain(succAfterDel.Dependencies, d => d.DependsOnTaskId == predTask.Id);
+        var predRestored = await Body<TaskDto>(await leader.PostAsync($"/api/v1/tasks/{predTask.Id}/restore", null));
+        Assert.Equal(predTask.Id, predRestored.Id);
+        var succAfterRestore = await Body<TaskDto>(await leader.GetAsync($"/api/v1/tasks/{succTask.Id}"));
+        Assert.Contains(succAfterRestore.Dependencies, d => d.DependsOnTaskId == predTask.Id);
+
         // 11. Core gate task reports delete_task.allowed = false on /execution-actions and rejects DELETE with 409 RESTRICTED_DELETE.
         var coreCaps = await Body<AIPMS.Application.Features.ExecutionCapabilities.DTOs.ExecutionCapabilityDto>(
             await leader.GetAsync($"/api/v1/tasks/{gateTask.Id}/execution-actions"));
