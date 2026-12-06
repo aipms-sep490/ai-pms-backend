@@ -6,6 +6,6 @@ public sealed record SupervisorCapacity(
     public int RemainingSlots => SemesterLimit < 1 || ProfileLimit is <= 0
         ? 0
         : Math.Max(0, Math.Min(
-            ProfileLimit.HasValue ? ProfileLimit.Value - ActiveProjects : int.MaxValue,
+            ProfileLimit.HasValue ? ProfileLimit.Value - SemesterActiveProjects : int.MaxValue,
             SemesterLimit - SemesterActiveProjects));
 }

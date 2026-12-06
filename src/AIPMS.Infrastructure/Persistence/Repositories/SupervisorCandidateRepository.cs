@@ -156,22 +156,21 @@ internal sealed class SupervisorCandidateRepository(AipmsDbContext context, Time
                 && p.SupervisorExpertises.Any(e => EF.Functions.Collate(e.ExpertiseName.Trim().ToUpper(), "Latin1_General_100_BIN2") == m.Code.Trim().ToUpper()
                     || EF.Functions.Collate(e.ExpertiseName.Trim().ToUpper(), "Latin1_General_100_BIN2") == m.Name.Trim().ToUpper())));
 
-        // Count unended assignments across all semesters for the profile cap, and within
-        // this semester for BE-12. Pending requests do not reserve a capacity slot.
+        // Count active unended assignments strictly within the target semester so
+        // projects from other semesters do not affect current-semester capacity or display.
+        // Pending requests do not reserve a capacity slot.
         var candidates = profiles.Include(p => p.User).ThenInclude(u => u.Department)
             .Include(p => p.SupervisorExpertises)
             .Select(p => new
             {
                 Profile = p,
                 AlreadyAssigned = p.SupervisorAssignments.Any(a => a.EndedAt == null && a.ProjectId == search.ProjectId),
-                Active = p.SupervisorAssignments.Where(a => a.EndedAt == null && a.Project.Status != "COMPLETED" && a.Project.Status != "ARCHIVED")
-                    .Select(a => a.ProjectId).Distinct().Count(),
                 SemesterActive = p.SupervisorAssignments.Where(a => a.EndedAt == null && a.Project.Status != "COMPLETED" && a.Project.Status != "ARCHIVED"
                     && a.Project.Team.AcademicSemesterId == search.AcademicSemesterId)
                     .Select(a => a.ProjectId).Distinct().Count()
             })
             .Where(c => search.SemesterLimit > 0 && c.SemesterActive - (c.AlreadyAssigned ? 1 : 0) < search.SemesterLimit
-                && (c.Profile.MaxActiveProjects == null || c.Active - (c.AlreadyAssigned ? 1 : 0) < c.Profile.MaxActiveProjects));
+                && (c.Profile.MaxActiveProjects == null || c.SemesterActive - (c.AlreadyAssigned ? 1 : 0) < c.Profile.MaxActiveProjects));
 
         var count = await candidates.LongCountAsync(ct);
         var ordered = search.RankingMajorIds is null
@@ -180,13 +179,13 @@ internal sealed class SupervisorCandidateRepository(AipmsDbContext context, Time
                 && c.Profile.SupervisorExpertises.Any(e => EF.Functions.Collate(e.ExpertiseName.Trim().ToUpper(), "Latin1_General_100_BIN2") == m.Code.Trim().ToUpper()
                     || EF.Functions.Collate(e.ExpertiseName.Trim().ToUpper(), "Latin1_General_100_BIN2") == m.Name.Trim().ToUpper())))
                 .ThenByDescending(c => c.Profile.MaxActiveProjects.HasValue
-                    && c.Profile.MaxActiveProjects.Value - c.Active < search.SemesterLimit - c.SemesterActive
-                    ? c.Profile.MaxActiveProjects.Value - c.Active + (c.AlreadyAssigned ? 1 : 0)
+                    && c.Profile.MaxActiveProjects.Value < search.SemesterLimit
+                    ? c.Profile.MaxActiveProjects.Value - c.SemesterActive + (c.AlreadyAssigned ? 1 : 0)
                     : search.SemesterLimit - c.SemesterActive + (c.AlreadyAssigned ? 1 : 0))
                 .ThenBy(c => c.Profile.Id);
         var items = await ordered
             .Skip((search.Page - 1) * search.PageSize).Take(search.PageSize).ToListAsync(ct);
         return new(items.Select(c => new SupervisorCandidateModel(c.Profile.ToApplication(),
-            c.Profile.MaxActiveProjects, c.Active, c.SemesterActive, c.AlreadyAssigned)).ToArray(), search.Page, search.PageSize, count);
+            c.Profile.MaxActiveProjects, c.SemesterActive, c.SemesterActive, c.AlreadyAssigned)).ToArray(), search.Page, search.PageSize, count);
     }
 }
