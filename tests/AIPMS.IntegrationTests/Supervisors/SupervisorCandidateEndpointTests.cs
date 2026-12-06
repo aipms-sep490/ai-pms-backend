@@ -126,6 +126,7 @@ public sealed class SupervisorCandidateEndpointTests(SupervisorDatabaseFixture d
             await db.SaveChangesAsync();
         }
         await AddAssignment(s, project.SemesterId);
+        await AddAssignment(s, other.SemesterId, status: "ACTIVE");
         await AddAssignment(s, other.SemesterId, status: "COMPLETED");
         await AddAssignment(s, project.SemesterId, ended: true);
         using var app = new SupervisorFactory(database, clock: new Clock());

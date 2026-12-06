@@ -27,7 +27,7 @@ public sealed class SupervisorProfileTests
         Assert.Equal(new SupervisorCandidateSearch(7, 3, candidates.Project.DepartmentIds, 5,
             "Lecturer", "AI", 2, 5), candidates.Search);
         var candidate = Assert.Single(result.Items);
-        Assert.Equal(1, candidate.RemainingSlots);
+        Assert.Equal(2, candidate.RemainingSlots);
         Assert.Equal(4, candidate.SelectionPeriodId);
         Assert.Equal(2, result.Page);
         Assert.Equal(12, result.TotalCount);

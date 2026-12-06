@@ -301,16 +301,16 @@ public sealed partial class SupervisorRequestEndpointTests(SupervisorDatabaseFix
     }
 
     [Theory]
-    [InlineData(false)]
     [InlineData(true)]
-    public async Task Concurrent_accepts_cannot_exceed_last_global_or_semester_slot(bool sameSemester)
+    [InlineData(false)]
+    public async Task Concurrent_accepts_cannot_exceed_last_profile_or_semester_slot(bool profileBound)
     {
         var s = await database.SeedAsync();
-        var first = await SeedProject(s, quota: sameSemester ? 1 : 5);
-        var second = await SeedProject(s, sameSemester ? first.SemesterId : null);
+        var first = await SeedProject(s, quota: profileBound ? 5 : 1);
+        var second = await SeedProject(s, first.SemesterId);
         await using (var db = database.CreateContext())
         {
-            (await db.SupervisorProfiles.FindAsync(s.ProfileId))!.MaxActiveProjects = sameSemester ? 10 : 1;
+            (await db.SupervisorProfiles.FindAsync(s.ProfileId))!.MaxActiveProjects = profileBound ? 1 : 10;
             await db.SaveChangesAsync();
         }
         using var setup = new SupervisorFactory(database, clock: new Clock());
@@ -326,6 +326,40 @@ public sealed partial class SupervisorRequestEndpointTests(SupervisorDatabaseFix
         Assert.Equal(1, await verify.SupervisorAssignments.CountAsync(x => x.SupervisorProfileId == s.ProfileId && x.EndedAt == null));
         Assert.Equal(1, await verify.SupervisorRequests.CountAsync(r => (r.Id == r1.Id || r.Id == r2.Id) && r.Status == "ACCEPTED"));
         Assert.Equal(1, await verify.Projects.CountAsync(p => (p.Id == first.Id || p.Id == second.Id) && p.Status == "ACTIVE"));
+    }
+
+    [Fact]
+    public async Task Active_assignment_in_another_semester_does_not_block_current_semester_capacity()
+    {
+        var s = await database.SeedAsync();
+        var otherSemesterProject = await SeedProject(s, quota: 5);
+        var currentProject1 = await SeedProject(s, quota: 5);
+        var currentProject2 = await SeedProject(s, currentProject1.SemesterId);
+        await using (var db = database.CreateContext())
+        {
+            (await db.SupervisorProfiles.FindAsync(s.ProfileId))!.MaxActiveProjects = 1;
+            await db.SaveChangesAsync();
+        }
+        using var app = new SupervisorFactory(database, clock: new Clock());
+        using var otherLeader = app.CreateAuthenticatedClient(otherSemesterProject.LeaderId);
+        using var leader1 = app.CreateAuthenticatedClient(currentProject1.LeaderId);
+        using var leader2 = app.CreateAuthenticatedClient(currentProject2.LeaderId);
+        using var lecturer = app.CreateAuthenticatedClient(s.Lecturer);
+
+        var rOther = await Body<SupervisorRequestDto>(await Send(otherLeader, otherSemesterProject.Id, s.ProfileId));
+        var acceptedOther = await Body<SupervisorRequestDto>(await Respond(lecturer, rOther.Id, "accept"));
+        Assert.Equal("ACCEPTED", acceptedOther.Status);
+
+        // An active project in another semester must not consume current-semester capacity.
+        var r1 = await Body<SupervisorRequestDto>(await Send(leader1, currentProject1.Id, s.ProfileId));
+        var accepted1 = await Body<SupervisorRequestDto>(await Respond(lecturer, r1.Id, "accept"));
+        Assert.Equal("ACCEPTED", accepted1.Status);
+
+        // A second project in the same current semester is still blocked by MaxActiveProjects = 1.
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(leader2, currentProject2.Id, s.ProfileId)).StatusCode);
+
+        await using var verify = database.CreateContext();
+        Assert.Equal(2, await verify.SupervisorAssignments.CountAsync(x => x.SupervisorProfileId == s.ProfileId && x.EndedAt == null));
     }
 
     [Fact]
