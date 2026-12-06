@@ -122,7 +122,15 @@ internal sealed partial class AiSuiteService
                 && m.StartAt >= startUtc.AddDays(-7) && m.StartAt <= endUtc.AddDays(7))
             .OrderByDescending(m => m.StartAt)
             .Take(5)
-            .Select(m => new { m.Title, m.Status, m.StartAt })
+            .Select(m => new
+            {
+                m.Title,
+                m.Status,
+                m.StartAt,
+                MeetingNotes = Clip(m.MeetingNotes ?? m.Minutes, 800),
+                Decisions = Clip(m.Decisions, 400),
+                Blockers = Clip(m.Blockers, 400)
+            })
             .ToListAsync(ct);
 
         var evidence = new List<ProgressReportDraftEvidenceDto>();
@@ -130,8 +138,14 @@ internal sealed partial class AiSuiteService
             evidence.Add(new("TASK", t.Title, $"Hoàn thành ({t.MilestoneTitle}) · Phụ trách: {(t.Assignees.Length > 0 ? string.Join(", ", t.Assignees) : "Nhóm")}"));
         foreach (var g in reviewGates.Where(g => g.Status is "PASSED" or "IN_REVIEW" or "REVISION_REQUIRED").Take(3))
             evidence.Add(new("MILESTONE", $"Cổng {g.Code}: {g.Title}", $"Trạng thái: {g.Status} · {g.AcceptedRequirements}/{g.TotalRequirements} minh chứng đạt"));
+        foreach (var m in recentMeetings.Where(m => !string.IsNullOrWhiteSpace(m.MeetingNotes)).Take(3))
+            evidence.Add(new("MEETING_AI", $"Biên bản họp: {m.Title}", Clip(m.MeetingNotes, 180)));
         foreach (var m in meetingInsights.Take(3))
+        {
+            if (evidence.Any(e => e.SourceType == "MEETING_AI" && e.Title.EndsWith(m.Title, StringComparison.OrdinalIgnoreCase)))
+                continue;
             evidence.Add(new("MEETING_AI", $"Biên bản AI: {m.Title}", Clip(m.Summary, 180)));
+        }
         foreach (var d in deliverables.Take(3))
             evidence.Add(new("DELIVERABLE", d.Title, $"Trạng thái: {d.Status}"));
 

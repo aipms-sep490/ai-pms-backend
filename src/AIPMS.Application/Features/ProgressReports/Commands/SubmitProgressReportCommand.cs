@@ -25,7 +25,8 @@ public sealed class SubmitProgressReportCommandHandler(
     ICurrentUser currentUser,
     IAuditTrail audit,
     TimeProvider? clock = null,
-    IPublisher? publisher = null) : IRequestHandler<SubmitProgressReportCommand, ProgressReportDto>
+    IPublisher? publisher = null,
+    IProgressReportEvidenceService? evidenceService = null) : IRequestHandler<SubmitProgressReportCommand, ProgressReportDto>
 {
     public async Task<ProgressReportDto> Handle(SubmitProgressReportCommand command, CancellationToken cancellationToken)
     {
@@ -74,6 +75,15 @@ public sealed class SubmitProgressReportCommandHandler(
                 }
             },
             cancellationToken);
+
+        if (evidenceService is not null)
+        {
+            var addedFiles = await evidenceService.AutoAttachPeriodMeetingMinutesOnSubmitAsync(command.Id, actorId, cancellationToken);
+            if (addedFiles > 0)
+            {
+                result = result with { AttachmentCount = result.AttachmentCount + addedFiles };
+            }
+        }
 
         return result;
     }

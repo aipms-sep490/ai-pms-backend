@@ -121,6 +121,152 @@ public sealed class ProgressReportEvidenceServiceTests
             supervisorSvc.BundleEvidenceAsync(100, new BundleProgressReportEvidenceRequest([501]), Ct));
     }
 
+    [Fact]
+    public async Task GetEvidence_And_Bundle_IncludesPostMeetingNotesAndAiMinutes_AndAutoAttachesOnSubmit()
+    {
+        await using var db = SeedDb(out var storage);
+        var now = new DateTime(2026, 12, 6, 8, 0, 0, DateTimeKind.Utc);
+
+        // Meeting 51: SCHEDULED meeting in report window with saved MeetingNotes (0 uploaded dbo.files)
+        db.Meetings.Add(new M.Meeting
+        {
+            Id = 51,
+            ProjectId = 10,
+            Title = "Họp nhóm đồ án TripMate AI",
+            Agenda = "Kiểm tra tiến độ tuần G1",
+            MeetingNotes = "BIÊN BẢN CUỘC HỌP\n1. Đã thống nhất phạm vi hệ thống.\n2. Chốt nộp G1 trước thứ 6.",
+            Status = "SCHEDULED",
+            StartAt = new DateTime(2026, 12, 6, 7, 47, 0, DateTimeKind.Utc),
+            EndAt = new DateTime(2026, 12, 6, 9, 46, 0, DateTimeKind.Utc),
+            CreatedBy = 1,
+            CreatedAt = now,
+            UpdatedAt = new DateTime(2026, 12, 6, 7, 56, 0, DateTimeKind.Utc),
+            ConcurrencyToken = Guid.NewGuid()
+        });
+
+        // Meeting 52: COMPLETED meeting in report window with ONLY AI FULL_MINUTES (no MeetingNotes saved yet)
+        db.Meetings.Add(new M.Meeting
+        {
+            Id = 52,
+            ProjectId = 10,
+            Title = "Họp kỹ thuật kiến trúc API",
+            Status = "COMPLETED",
+            StartAt = new DateTime(2026, 12, 7, 2, 0, 0, DateTimeKind.Utc),
+            CreatedBy = 1,
+            CreatedAt = now,
+            UpdatedAt = new DateTime(2026, 12, 7, 3, 0, 0, DateTimeKind.Utc),
+            ConcurrencyToken = Guid.NewGuid()
+        });
+        db.MeetingAiInsights.Add(new AIPMS.Infrastructure.Persistence.Models.MeetingAiInsight
+        {
+            Id = 701,
+            MeetingId = 52,
+            InsightType = "FULL_MINUTES",
+            Status = "COMPLETED",
+            SummaryText = "Thống nhất tách dịch vụ chấm điểm và API báo cáo.",
+            PayloadJson = "{\"executiveSummary\":\"Thống nhất tách dịch vụ chấm điểm và API báo cáo.\",\"formattedMinutes\":\"1. Tóm tắt\\nThống nhất tách dịch vụ chấm điểm và API báo cáo.\"}",
+            CreatedBy = 1,
+            CreatedAt = new DateTime(2026, 12, 7, 3, 5, 0, DateTimeKind.Utc)
+        });
+
+        // Meeting 53: Future meeting AFTER report submission (must NOT leak into submitted report)
+        db.Meetings.Add(new M.Meeting
+        {
+            Id = 53,
+            ProjectId = 10,
+            Title = "Họp sau khi đã nộp báo cáo",
+            MeetingNotes = "Nội dung họp diễn ra sau khi báo cáo đã nộp.",
+            Status = "COMPLETED",
+            StartAt = new DateTime(2026, 12, 10, 7, 0, 0, DateTimeKind.Utc),
+            CreatedBy = 1,
+            CreatedAt = new DateTime(2026, 12, 10, 7, 0, 0, DateTimeKind.Utc),
+            UpdatedAt = new DateTime(2026, 12, 10, 8, 0, 0, DateTimeKind.Utc),
+            ConcurrencyToken = Guid.NewGuid()
+        });
+
+        await db.SaveChangesAsync(Ct);
+
+        var audit = new FakeAudit();
+        var clock = new FixedClock(); // 2026-12-08 09:00 UTC
+        var scanner = new SafeScanner();
+        var studentSvc = new ProgressReportEvidenceService(
+            db, storage, scanner, new FakeUser(1, ["STUDENT"]), new AllowAccess(), new PassGuard(), audit, clock);
+
+        // 1. Draft student discovers BOTH saved MeetingNotes and AI-only meeting minutes
+        var evidence = await studentSvc.GetEvidenceAsync(100, Ct);
+        Assert.NotNull(evidence.MeetingMinutes);
+        var mtg51 = Assert.Single(evidence.MeetingMinutes!, m => m.MeetingId == 51);
+        Assert.True(mtg51.InReportWindow);
+        Assert.Equal("Biên bản cuộc họp", mtg51.SourceLabel);
+        Assert.Contains("Đã thống nhất phạm vi hệ thống", mtg51.FullMinutesText);
+        Assert.EndsWith("_M51.txt", mtg51.SuggestedFileName);
+        Assert.False(mtg51.IncludedInBundle);
+
+        var mtg52 = Assert.Single(evidence.MeetingMinutes!, m => m.MeetingId == 52);
+        Assert.True(mtg52.InReportWindow);
+        Assert.Equal("Biên bản AI sau cuộc họp", mtg52.SourceLabel);
+        Assert.Contains("Thống nhất tách dịch vụ chấm điểm", mtg52.FullMinutesText);
+
+        // 2. Student bundles ONLY meeting 51 (with empty FileIds!) -> succeeds & puts file in 03_CuocHop/
+        var onlyMinutesBundle = await studentSvc.BundleEvidenceAsync(
+            100,
+            new BundleProgressReportEvidenceRequest([], IncludeReportSummary: true, ReplacePreviousBundles: true, MeetingIds: [51]),
+            Ct);
+        Assert.Equal(1, onlyMinutesBundle.IncludedFileCount);
+
+        var bundleEntity = await db.Files.SingleAsync(f => f.Id == onlyMinutesBundle.BundleFile.Id, Ct);
+        await using (var zipStream = await storage.OpenReadAsync(bundleEntity.StoragePath, Ct))
+        {
+            using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
+            var minutesEntry = archive.Entries.Single(e => e.FullName.StartsWith("03_CuocHop/BienBan_") && e.FullName.EndsWith("_M51.txt"));
+            using var reader = new StreamReader(minutesEntry.Open(), Encoding.UTF8);
+            var text = await reader.ReadToEndAsync(Ct);
+            Assert.Contains("Họp nhóm đồ án TripMate AI", text);
+            Assert.Contains("Đã thống nhất phạm vi hệ thống", text);
+
+            using var manifestReader = new StreamReader(archive.GetEntry("00_MucLuc_BaoCao_Tuan.txt")!.Open(), Encoding.UTF8);
+            var manifest = await manifestReader.ReadToEndAsync(Ct);
+            Assert.Contains("3. TÓM TẮT BIÊN BẢN CUỘC HỌP TRONG GÓI", manifest);
+            Assert.Contains("Họp nhóm đồ án TripMate AI", manifest);
+        }
+
+        // 3. Re-reading evidence marks meeting 51 as IncludedInBundle = true and meeting 52 as false
+        var afterBundle = await studentSvc.GetEvidenceAsync(100, Ct);
+        Assert.True(afterBundle.MeetingMinutes!.Single(m => m.MeetingId == 51).IncludedInBundle);
+        Assert.False(afterBundle.MeetingMinutes!.Single(m => m.MeetingId == 52).IncludedInBundle);
+
+        // 4. Report is submitted at 2026-12-08 09:00 UTC -> AutoAttach attaches ONLY missing in-period meeting 52 (not 51, not future 53!)
+        var report = await db.ProgressReports.SingleAsync(r => r.Id == 100, Ct);
+        report.Status = "SUBMITTED";
+        report.SubmittedAt = clock.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(Ct);
+
+        var addedCount = await studentSvc.AutoAttachPeriodMeetingMinutesOnSubmitAsync(100, 1, Ct);
+        Assert.Equal(1, addedCount);
+
+        var autoZip = await db.Files.SingleAsync(f => f.ProgressReportId == 100 && f.OriginalFileName.StartsWith("BienBanCuocHop_BaoCao_"), Ct);
+        await using (var autoStream = await storage.OpenReadAsync(autoZip.StoragePath, Ct))
+        {
+            using var autoArchive = new ZipArchive(autoStream, ZipArchiveMode.Read, leaveOpen: true);
+            Assert.Contains(autoArchive.Entries, e => e.FullName.EndsWith("_M52.txt"));
+            Assert.DoesNotContain(autoArchive.Entries, e => e.FullName.EndsWith("_M51.txt"));
+            Assert.DoesNotContain(autoArchive.Entries, e => e.FullName.EndsWith("_M53.txt"));
+        }
+
+        // Running auto-attach a second time is idempotent (0 new files)
+        Assert.Equal(0, await studentSvc.AutoAttachPeriodMeetingMinutesOnSubmitAsync(100, 1, Ct));
+
+        // 5. Primary supervisor viewing submitted report sees meetings 51 & 52 (both IncludedInBundle = true), NOT future meeting 53
+        var supervisorSvc = new ProgressReportEvidenceService(
+            db, storage, scanner, new FakeUser(99, ["LECTURER"]), new AllowAccess(), new PassGuard(), audit, clock);
+        var supView = await supervisorSvc.GetEvidenceAsync(100, Ct);
+        Assert.NotNull(supView.MeetingMinutes);
+        Assert.Equal(2, supView.MeetingMinutes!.Count);
+        Assert.Contains(supView.MeetingMinutes!, m => m.MeetingId == 51 && m.IncludedInBundle);
+        Assert.Contains(supView.MeetingMinutes!, m => m.MeetingId == 52 && m.IncludedInBundle);
+        Assert.DoesNotContain(supView.MeetingMinutes!, m => m.MeetingId == 53);
+    }
+
     private static AipmsDbContext SeedDb(out MemoryStorage storage)
     {
         storage = new MemoryStorage();

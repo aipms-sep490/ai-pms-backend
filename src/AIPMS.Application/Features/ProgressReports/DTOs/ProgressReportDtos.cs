@@ -133,19 +133,37 @@ public sealed record ProgressReportEvidenceCandidateDto(
     DateTime CreatedAt,
     bool InReportWindow);
 
+public sealed record ProgressReportMeetingMinutesDto(
+    long MeetingId,
+    string Title,
+    string Status,
+    DateTime StartAt,
+    DateTime? EndAt,
+    bool InReportWindow,
+    bool IsLocked,
+    string SourceLabel,
+    string SuggestedFileName,
+    string SummaryPreview,
+    string FullMinutesText,
+    long EstimatedSizeBytes,
+    DateTime UpdatedAt,
+    bool IncludedInBundle = false);
+
 public sealed record ProgressReportEvidenceCandidatesResponse(
     long ReportId,
     long ProjectId,
     DateOnly PeriodStart,
     DateOnly PeriodEnd,
     IReadOnlyList<ProgressReportEvidenceCandidateDto> Candidates,
-    IReadOnlyList<ProjectFileDto> AttachedFiles);
+    IReadOnlyList<ProjectFileDto> AttachedFiles,
+    IReadOnlyList<ProgressReportMeetingMinutesDto>? MeetingMinutes = null);
 
 public sealed record BundleProgressReportEvidenceRequest(
     IReadOnlyList<long> FileIds,
     string? BundleFileName = null,
     bool IncludeReportSummary = true,
-    bool ReplacePreviousBundles = true);
+    bool ReplacePreviousBundles = true,
+    IReadOnlyList<long>? MeetingIds = null);
 
 public sealed record BundleProgressReportEvidenceResultDto(
     ProjectFileDto BundleFile,

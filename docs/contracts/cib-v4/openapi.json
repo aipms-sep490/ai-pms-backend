@@ -87771,6 +87771,14 @@
           },
           "replacePreviousBundles": {
             "type": "boolean"
+          },
+          "meetingIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -100429,6 +100437,13 @@
               "$ref": "#/components/schemas/ProjectFileDto"
             },
             "nullable": true
+          },
+          "meetingMinutes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProgressReportMeetingMinutesDto"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -100472,6 +100487,66 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProgressReportMeetingMinutesDto": {
+        "type": "object",
+        "properties": {
+          "meetingId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "nullable": true
+          },
+          "startAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "inReportWindow": {
+            "type": "boolean"
+          },
+          "isLocked": {
+            "type": "boolean"
+          },
+          "sourceLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "suggestedFileName": {
+            "type": "string",
+            "nullable": true
+          },
+          "summaryPreview": {
+            "type": "string",
+            "nullable": true
+          },
+          "fullMinutesText": {
+            "type": "string",
+            "nullable": true
+          },
+          "estimatedSizeBytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "includedInBundle": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

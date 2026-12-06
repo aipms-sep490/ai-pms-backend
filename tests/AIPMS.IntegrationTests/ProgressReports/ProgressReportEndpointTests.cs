@@ -933,5 +933,104 @@ public sealed class ProgressReportEndpointTests(SupervisorDatabaseFixture databa
         Assert.Equal(HttpStatusCode.OK, downloadRes.StatusCode);
     }
 
+    [Fact]
+    public async Task WeeklyReportSubmit_AutoAttachesInPeriodMeetingMinutes_ForPrimarySupervisor()
+    {
+        var s = await SeedAsync();
+        long reportId;
+        long meetingId;
+
+        await using (var db = database.CreateContext())
+        {
+            var projectPeriod = await db.ProjectPeriods.FirstAsync();
+            var periodStart = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-2));
+            var periodEnd = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(4));
+            var cycle = new ProgressReportPeriod
+            {
+                ProjectId = s.ProjectId,
+                ProjectPeriodId = projectPeriod.Id,
+                ReportType = "WEEKLY",
+                PeriodStart = periodStart.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                PeriodEnd = periodEnd.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                Deadline = DateTime.UtcNow.AddDays(14),
+                LatePolicy = "FLAG",
+                ConcurrencyToken = Guid.NewGuid(),
+                CreatedBy = s.Accounts.Student,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+            db.Add(cycle);
+            await db.SaveChangesAsync();
+
+            var meeting = new M.Meeting
+            {
+                ProjectId = s.ProjectId,
+                Title = "Họp nhóm chốt tiến độ tuần",
+                Agenda = "Chốt kết quả tuần và vướng mắc",
+                MeetingNotes = "BIÊN BẢN CUỘC HỌP TUẦN\n1. Hoàn thành API đăng nhập.\n2. Tiếp tục tích hợp báo cáo tuần.",
+                Status = "SCHEDULED",
+                StartAt = DateTime.UtcNow.AddHours(-2),
+                EndAt = DateTime.UtcNow.AddHours(-1),
+                CreatedBy = s.Accounts.Student,
+                CreatedAt = DateTime.UtcNow.AddHours(-3),
+                UpdatedAt = DateTime.UtcNow.AddMinutes(-30),
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.Add(meeting);
+
+            var report = new M.ProgressReport
+            {
+                ProjectId = s.ProjectId,
+                SubmittedBy = s.Accounts.Student,
+                ProgressReportPeriodId = cycle.Id,
+                ReportType = "WEEKLY",
+                PeriodStart = periodStart,
+                PeriodEnd = periodEnd,
+                Summary = "Báo cáo tuần có biên bản cuộc họp sau cuộc họp",
+                CompletedWork = "- Hoàn thành API đăng nhập",
+                InProgressWork = "- Tích hợp báo cáo tuần",
+                Blockers = "Không có",
+                Risks = "Không có",
+                NextActions = "- Kiểm thử tổng thể",
+                Status = "DRAFT",
+                ConcurrencyToken = Guid.NewGuid()
+            };
+            db.Add(report);
+            await db.SaveChangesAsync();
+            meetingId = meeting.Id;
+            reportId = report.Id;
+        }
+
+        using var app = new Factory(database);
+        using var leaderClient = app.CreateAuthenticatedClient(s.Accounts.Student);
+        using var supervisorClient = app.CreateAuthenticatedClient(s.Accounts.Lecturer);
+
+        // Leader submits weekly report directly without manually bundling -> backend auto-attaches meeting minutes ZIP
+        var submitRes = await leaderClient.PostAsync($"/api/v1/progress-reports/{reportId}/submit", null);
+        Assert.Equal(HttpStatusCode.OK, submitRes.StatusCode);
+        var submitted = await submitRes.Content.ReadFromJsonAsync<ProgressReportDto>();
+        Assert.NotNull(submitted);
+        Assert.Equal(1, submitted!.AttachmentCount);
+
+        // Primary supervisor inspects evidence & receives both readable MeetingMinutes and previewable ZIP
+        var supEvRes = await supervisorClient.GetAsync($"/api/v1/progress-reports/{reportId}/evidence");
+        Assert.Equal(HttpStatusCode.OK, supEvRes.StatusCode);
+        var supEv = await supEvRes.Content.ReadFromJsonAsync<ProgressReportEvidenceCandidatesResponse>();
+        Assert.NotNull(supEv);
+        var attachedZip = Assert.Single(supEv!.AttachedFiles);
+        Assert.EndsWith(".zip", attachedZip.FileName);
+        Assert.False(attachedZip.CanDelete);
+
+        Assert.NotNull(supEv.MeetingMinutes);
+        var minutes = Assert.Single(supEv.MeetingMinutes!, m => m.MeetingId == meetingId);
+        Assert.True(minutes.IncludedInBundle);
+        Assert.Contains("Hoàn thành API đăng nhập", minutes.FullMinutesText);
+
+        var previewRes = await supervisorClient.GetAsync($"/api/v1/files/{attachedZip.Id}/safe-preview");
+        Assert.Equal(HttpStatusCode.OK, previewRes.StatusCode);
+        var previewBody = await previewRes.Content.ReadAsStringAsync();
+        Assert.Contains($"_M{meetingId}.txt", previewBody);
+    }
+
     #endregion
 }
