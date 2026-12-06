@@ -33,7 +33,8 @@ internal sealed partial class CalendarService
             case 2: return db.Meetings.AsNoTracking().Where(m => whole.Contains(m.ProjectId)
                 || scope.Lecturer && projects.Contains(m.ProjectId) && m.MeetingParticipants.Any(p => p.UserId == actor)
                     && (db.SupervisorAssignments.Any(a => a.ProjectId == m.ProjectId && a.EndedAt == null && a.SupervisorProfile.UserId == actor)
-                        || db.Set<EvaluationAssignment>().Any(a => a.ProjectId == m.ProjectId && a.Status == "ACTIVE" && a.EvaluatorId == actor)))
+                        || db.Set<EvaluationAssignment>().Any(a => a.ProjectId == m.ProjectId && a.Status == "ACTIVE" && a.EvaluatorId == actor)
+                        || db.GateReviewerAssignments.Any(a => a.GateInstance.ProjectId == m.ProjectId && a.ReviewerId == actor && a.Status != "REVOKED")))
                 .Select(m => new CalendarRow { SourceOrder = 2, SourceType = "MEETING", SourceId = m.Id, ProjectId = m.ProjectId,
                     ProjectCode = m.Project.Code, ProjectTitle = m.Project.Title, Title = m.Title, StartAt = m.StartAt,
                     EndAt = m.EndAt, DueAt = m.StartAt, Status = m.Status,

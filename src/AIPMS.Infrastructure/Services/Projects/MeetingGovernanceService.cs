@@ -29,7 +29,9 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
         var actor = Actor;
         var meeting = await db.Meetings.AsNoTracking().SingleOrDefaultAsync(m => m.Id == id, ct)
             ?? throw new NotFoundException("Meeting", id);
-        if (!await access.CanAccessAsync(actor, meeting.ProjectId, ct)) throw new ForbiddenException();
+        if (!await access.CanAccessAsync(actor, meeting.ProjectId, ct)
+            && !await MeetingAccessHelper.CanReadMeetingAsGateReviewerAsync(db, meeting.Id, meeting.ProjectId, actor, ct))
+            throw new ForbiddenException();
         return meeting;
     }
 

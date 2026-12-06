@@ -77,7 +77,7 @@ internal static class NotificationEmailEnricher
         {
             var script = await db.Set<GateSessionScript>().AsNoTracking()
                 .Where(s => s.Id == entityId)
-                .Select(s => new { s.ProjectGateInstanceId })
+                .Select(s => new { s.ProjectGateInstanceId, s.Mode })
                 .FirstOrDefaultAsync(ct);
             if (script is null) return currentBody;
 
@@ -87,8 +87,9 @@ internal static class NotificationEmailEnricher
                 .FirstOrDefaultAsync(ct);
             if (gate is null) return currentBody;
 
-            var details = await NotificationDetailFormatter.LoadGate3DetailsAsync(
-                db, gate.ProjectId, gate.Id, entityId, ct);
+            var details = string.Equals(script.Mode, "ONLINE", StringComparison.OrdinalIgnoreCase)
+                ? await NotificationDetailFormatter.LoadGateOnlineDetailsAsync(db, gate.ProjectId, gate.Id, entityId, null, ct)
+                : await NotificationDetailFormatter.LoadGate3DetailsAsync(db, gate.ProjectId, gate.Id, entityId, ct);
             if (details.Count == 0) return currentBody;
 
             return NotificationDetailFormatter.BuildBody(currentBody, details);
@@ -176,16 +177,26 @@ internal static class NotificationEmailEnricher
         {
             var gate = await db.Set<GateSessionScript>().AsNoTracking()
                 .Where(s => s.Id == id)
-                .Join(db.ProjectGateInstances.AsNoTracking(), s => s.ProjectGateInstanceId, g => g.Id, (s, g) => new { g.Id, g.ProjectId })
+                .Join(db.ProjectGateInstances.AsNoTracking(), s => s.ProjectGateInstanceId, g => g.Id,
+                    (s, g) => new { g.Id, g.ProjectId, g.Code, s.Mode, s.MeetingId })
                 .FirstOrDefaultAsync(ct);
             var ctx = await LoadProjectContextAsync(db, userId, roles, gate?.ProjectId, ct);
+            var isOnlineMeeting = gate is not null
+                && string.Equals(gate.Mode, "ONLINE", StringComparison.OrdinalIgnoreCase)
+                && gate.MeetingId.HasValue;
+            var gateCodeLabel = string.IsNullOrWhiteSpace(gate?.Code) ? "G3" : gate!.Code;
+
             if (ctx.IsActiveStudentMember || (ctx.IsStudent && !ctx.IsLecturer && !ctx.IsDepartmentStaff))
-                return ("/project/timeline", "Xem lịch Cổng kiểm duyệt 3 (G3)");
+                return isOnlineMeeting
+                    ? ($"/project/meetings/{gate!.MeetingId!.Value}", $"Mở phòng họp trực tuyến Cổng {gateCodeLabel}")
+                    : ("/project/timeline", $"Xem lịch Cổng kiểm duyệt {gateCodeLabel}");
 
             var isAssignedReviewer = gate is not null && await db.GateReviewerAssignments.AsNoTracking()
                 .AnyAsync(a => a.GateInstanceId == gate.Id && a.ReviewerId == userId && a.Status != "REVOKED", ct);
             if (isAssignedReviewer)
-                return ("/review/gate-assignments", "Xem lịch thẩm định G3 được phân công");
+                return isOnlineMeeting
+                    ? ($"/review/projects/{gate!.ProjectId}/meetings/{gate.MeetingId!.Value}", $"Mở phòng họp trực tuyến Cổng {gateCodeLabel}")
+                    : ("/review/gate-assignments", $"Xem lịch thẩm định {gateCodeLabel} được phân công");
 
             if (gate is not null && ctx.IsPrimarySupervisor)
                 return ($"/supervisor/projects/{gate.ProjectId}/review-gates", "Xem tiến trình Cổng kiểm duyệt");
@@ -194,10 +205,12 @@ internal static class NotificationEmailEnricher
                 return ($"/mentor/projects/{gate.ProjectId}/majors/{mentorMajorId}/review-gates", "Xem tiến trình Cổng kiểm duyệt");
 
             if (gate is not null && ctx.IsDepartmentStaff)
-                return ($"/department/projects/{gate.ProjectId}/review-gates", "Xem tiến trình Cổng kiểm duyệt");
+                return isOnlineMeeting
+                    ? ("/department/projects/progress-matrix?tab=online-schedule", $"Quản lý lịch họp trực tuyến {gateCodeLabel}")
+                    : ($"/department/projects/{gate.ProjectId}/review-gates", "Xem tiến trình Cổng kiểm duyệt");
 
             if (ctx.IsLecturer)
-                return ("/review/gate-assignments", "Xem lịch thẩm định G3");
+                return ("/review/gate-assignments", $"Xem lịch thẩm định {gateCodeLabel}");
         }
 
         if (entity == "REVIEW_GATE_ASSIGNMENT" || type is "REVIEW_GATE_ASSIGNED" or "REVIEW_GATE_REVOKED")

@@ -640,11 +640,19 @@ public sealed class MeetingRepository(AipmsDbContext context, ICurrentUser? curr
 
     public async Task<bool> IsProjectMemberOrSupervisorAsync(long projectId, long userId, CancellationToken cancellationToken)
     {
-        return await context.Projects
+        var memberOrSupervisor = await context.Projects
             .AsNoTracking()
             .Where(p => p.Id == projectId)
             .AnyAsync(p => p.Team.TeamMembers.Any(m => m.UserId == userId && m.LeftAt == null)
                 || p.SupervisorAssignments.Any(a => a.EndedAt == null && a.SupervisorProfile.UserId == userId),
+                cancellationToken);
+        if (memberOrSupervisor) return true;
+
+        return await context.GateReviewerAssignments
+            .AsNoTracking()
+            .AnyAsync(a => a.GateInstance.ProjectId == projectId
+                && a.ReviewerId == userId
+                && a.Status != "REVOKED",
                 cancellationToken);
     }
 
@@ -660,13 +668,17 @@ public sealed class MeetingRepository(AipmsDbContext context, ICurrentUser? curr
 
     public async Task<bool> CanManageMeetingAsync(long meetingId, long userId, CancellationToken cancellationToken)
     {
-        return await context.Meetings
+        var regularManager = await context.Meetings
             .AsNoTracking()
             .Where(m => m.Id == meetingId)
             .AnyAsync(m => m.CreatedBy == userId
                 || m.Project.Team.TeamMembers.Any(tm => tm.UserId == userId && tm.IsLeader && tm.LeftAt == null)
                 || m.Project.SupervisorAssignments.Any(a => a.EndedAt == null && a.SupervisorProfile.UserId == userId),
                 cancellationToken);
+        if (regularManager) return true;
+
+        return await AIPMS.Infrastructure.Services.Projects.MeetingAccessHelper
+            .IsActiveGateReviewerForMeetingAsync(context, meetingId, userId, cancellationToken);
     }
 
     public async Task<bool> IsParticipantAsync(long meetingId, long userId, CancellationToken cancellationToken)
@@ -674,6 +686,38 @@ public sealed class MeetingRepository(AipmsDbContext context, ICurrentUser? curr
         return await context.MeetingParticipants
             .AsNoTracking()
             .AnyAsync(p => p.MeetingId == meetingId && p.UserId == userId, cancellationToken);
+    }
+
+    public Task<bool> CanAccessMeetingAsGateReviewerAsync(long meetingId, long projectId, long userId, CancellationToken cancellationToken) =>
+        AIPMS.Infrastructure.Services.Projects.MeetingAccessHelper
+            .CanReadMeetingAsGateReviewerAsync(context, meetingId, projectId, userId, cancellationToken);
+
+    public async Task<IReadOnlyList<AIPMS.Application.Features.Meetings.Queries.MeetingReviewerCandidateDto>> GetActiveGateReviewerCandidatesAsync(
+        long projectId, CancellationToken cancellationToken)
+    {
+        var rows = await context.GateReviewerAssignments
+            .AsNoTracking()
+            .Where(a => a.GateInstance.ProjectId == projectId && a.Status != "REVOKED")
+            .Join(context.Users.AsNoTracking().Where(u => u.Status == "ACTIVE"),
+                a => a.ReviewerId, u => u.Id,
+                (a, u) => new { a.ReviewerId, u.FullName, a.SessionRole, GateCode = a.GateInstance.Code })
+            .ToArrayAsync(cancellationToken);
+
+        return rows
+            .GroupBy(r => r.ReviewerId)
+            .Select(g =>
+            {
+                var best = g.OrderBy(x => x.SessionRole == "CHAIR" ? 0 : x.SessionRole == "SECRETARY" ? 1 : 2).First();
+                var roleLabel = best.SessionRole switch
+                {
+                    "CHAIR" => "Phản biện cổng (Chủ tọa)",
+                    "SECRETARY" => "Phản biện cổng (Thư ký)",
+                    _ => "Giảng viên phản biện cổng"
+                };
+                return new AIPMS.Application.Features.Meetings.Queries.MeetingReviewerCandidateDto(best.ReviewerId, best.FullName, roleLabel);
+            })
+            .OrderBy(x => x.FullName)
+            .ToArray();
     }
 
     public async Task<long?> GetActiveSupervisorAssignmentIdAsync(long projectId, long supervisorUserId, CancellationToken cancellationToken)

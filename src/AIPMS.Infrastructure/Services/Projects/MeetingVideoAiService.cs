@@ -646,7 +646,8 @@ internal sealed class MeetingVideoAiService(
             ?? throw new NotFoundException("Meeting", meetingId);
 
         if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == actor && x.Status == "ACTIVE", ct)
-            || !await projectAccess.CanAccessAsync(actor, meeting.ProjectId, ct))
+            || (!await projectAccess.CanAccessAsync(actor, meeting.ProjectId, ct)
+                && !await MeetingAccessHelper.CanReadMeetingAsGateReviewerAsync(db, meeting.Id, meeting.ProjectId, actor, ct)))
         {
             throw new ForbiddenException("Bạn không có quyền truy cập cuộc họp này.");
         }

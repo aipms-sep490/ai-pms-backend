@@ -14,6 +14,8 @@ public partial class AipmsDbContext
             e.HasIndex(x => x.ProjectGateInstanceId).IsUnique();
             e.HasOne<ProjectGateInstance>().WithMany().HasForeignKey(x => x.ProjectGateInstanceId).OnDelete(DeleteBehavior.NoAction);
             e.HasOne<Room>().WithMany().HasForeignKey(x => x.RoomId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<AIPMS.Infrastructure.Persistence.Generated.Models.Meeting>().WithMany().HasForeignKey(x => x.MeetingId).OnDelete(DeleteBehavior.NoAction);
+            e.HasIndex(x => x.MeetingId).IsUnique().HasFilter("[meeting_id] IS NOT NULL");
             e.Property(x => x.Mode).HasMaxLength(20).IsUnicode(false);
             e.Property(x => x.LiveKitRoomName).HasMaxLength(100);
             e.Property(x => x.LiveKitSessionId).HasMaxLength(100);

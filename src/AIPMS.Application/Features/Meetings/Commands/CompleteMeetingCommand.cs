@@ -35,7 +35,8 @@ public sealed class CompleteMeetingCommandHandler(
 
         await executionGuard.MustBeActiveAsync(projectId, cancellationToken);
 
-        if (!await projectAccess.CanAccessAsync(actorId, projectId, cancellationToken))
+        if (!await projectAccess.CanAccessAsync(actorId, projectId, cancellationToken)
+            && !await repository.CanAccessMeetingAsGateReviewerAsync(command.Id, projectId, actorId, cancellationToken))
             throw new ForbiddenException("You cannot access this project's meetings.");
 
         if (!currentUser.Roles.Contains(AppRoles.Admin) && !await repository.CanManageMeetingAsync(command.Id, actorId, cancellationToken))

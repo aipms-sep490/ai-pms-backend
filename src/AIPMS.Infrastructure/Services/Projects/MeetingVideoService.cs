@@ -102,6 +102,17 @@ internal sealed class MeetingVideoService(AipmsDbContext db, ICurrentUser curren
                 row.StartedAt ??= Now;
                 row.UpdatedAt = Now;
                 row.ConcurrencyToken = Guid.NewGuid();
+                // Automatically link the live room to any scheduled Online Review Gate script for this meeting.
+                var linkedScript = await db.Set<AIPMS.Infrastructure.Persistence.Models.GateSessionScript>()
+                    .SingleOrDefaultAsync(s => s.MeetingId == meetingId && s.Mode == "ONLINE", ct);
+                if (linkedScript is not null)
+                {
+                    linkedScript.LiveKitRoomName = row.ProviderRoomKey;
+                    linkedScript.LiveKitSessionId = row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    linkedScript.ActualStartAt ??= new DateTimeOffset(DateTime.SpecifyKind(row.StartedAt.Value, DateTimeKind.Utc));
+                    linkedScript.UpdatedAt = new DateTimeOffset(DateTime.SpecifyKind(Now, DateTimeKind.Utc));
+                    linkedScript.ConcurrencyToken = Guid.NewGuid();
+                }
             }
             else await cleanup.EnqueueForMeetingAsync(meetingId, ct);
             await db.SaveChangesAsync(ct);
@@ -160,6 +171,17 @@ internal sealed class MeetingVideoService(AipmsDbContext db, ICurrentUser curren
             session.EndedAt = Now;
             session.UpdatedAt = Now;
             session.ConcurrencyToken = Guid.NewGuid();
+            var linkedScript = await db.Set<AIPMS.Infrastructure.Persistence.Models.GateSessionScript>()
+                .SingleOrDefaultAsync(s => s.MeetingId == meetingId && s.Mode == "ONLINE", ct);
+            if (linkedScript is not null)
+            {
+                var endedOffset = new DateTimeOffset(DateTime.SpecifyKind(Now, DateTimeKind.Utc));
+                linkedScript.ActualEndAt = endedOffset;
+                if (linkedScript.ActualStartAt.HasValue && endedOffset >= linkedScript.ActualStartAt.Value)
+                    linkedScript.TotalDurationMinutes = (int)Math.Round((endedOffset - linkedScript.ActualStartAt.Value).TotalMinutes);
+                linkedScript.UpdatedAt = endedOffset;
+                linkedScript.ConcurrencyToken = Guid.NewGuid();
+            }
             await cleanup.EnqueueForMeetingAsync(meetingId, ct);
             await Record(actor, "VIDEO_SESSION_ENDED", session.Id, ct);
             await db.SaveChangesAsync(ct);
@@ -200,7 +222,10 @@ internal sealed class MeetingVideoService(AipmsDbContext db, ICurrentUser curren
     {
         var actor = current.UserId ?? throw new UnauthorizedException();
         var meeting = await db.Meetings.Include(x => x.Project).SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Meeting", id);
-        if (!await db.Users.AnyAsync(x => x.Id == actor && x.Status == "ACTIVE", ct) || !await access.CanAccessAsync(actor, meeting.ProjectId, ct)) throw Denied("VIDEO_JOIN_FORBIDDEN");
+        if (!await db.Users.AnyAsync(x => x.Id == actor && x.Status == "ACTIVE", ct)
+            || (!await access.CanAccessAsync(actor, meeting.ProjectId, ct)
+                && !await MeetingAccessHelper.CanReadMeetingAsGateReviewerAsync(db, meeting.Id, meeting.ProjectId, actor, ct)))
+            throw Denied("VIDEO_JOIN_FORBIDDEN");
         return (meeting, actor);
     }
     private Task<MeetingVideoSession?> Latest(long id, CancellationToken ct) => db.MeetingVideoSessions.Where(x => x.MeetingId == id).OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
@@ -211,6 +236,7 @@ internal sealed class MeetingVideoService(AipmsDbContext db, ICurrentUser curren
         if (isActiveLeader) return true;
         var isActivePrimary = await db.SupervisorAssignments.AnyAsync(x => x.ProjectId == m.ProjectId && x.EndedAt == null && x.IsPrimary && x.SupervisorProfile.UserId == actor, ct);
         if (isActivePrimary) return true;
+        if (await MeetingAccessHelper.IsActiveGateReviewerForMeetingAsync(db, m.Id, actor, ct)) return true;
         if (m.CreatedBy != actor) return false;
         // TK-W2-04: Former members (LeftAt != null) or ended supervisors lose management authority even if they created the meeting.
         var isActiveMember = await db.TeamMembers.AnyAsync(x => x.TeamId == m.Project.TeamId && x.UserId == actor && x.LeftAt == null, ct);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using AIPMS.Application.Common.Models;
@@ -35,6 +36,16 @@ public sealed class MeetingsController(ISender sender) : ControllerBase
     {
         var result = await sender.Send(new GetMeetingsQuery(
             projectId, status, from, to, page, pageSize), cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpGet("/api/v1/projects/{projectId:long}/meetings/reviewer-candidates")]
+    [ProducesResponseType<IReadOnlyList<MeetingReviewerCandidateDto>>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<MeetingReviewerCandidateDto>>> ReviewerCandidates(
+        long projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await sender.Send(new GetMeetingReviewerCandidatesQuery(projectId), cancellationToken);
         return Ok(result);
     }
 

@@ -28,7 +28,9 @@ internal sealed class MeetingCollaborationService(AipmsDbContext db, ICurrentUse
     {
         var meeting = await db.Meetings.AsNoTracking().SingleOrDefaultAsync(m => m.Id == id, ct) ?? throw new NotFoundException("Meeting", id);
         if (!await db.Users.AnyAsync(u => u.Id == Actor && u.Status == "ACTIVE", ct)
-            || !await access.CanAccessAsync(Actor, meeting.ProjectId, ct)) throw new ForbiddenException();
+            || (!await access.CanAccessAsync(Actor, meeting.ProjectId, ct)
+                && !await MeetingAccessHelper.CanReadMeetingAsGateReviewerAsync(db, meeting.Id, meeting.ProjectId, Actor, ct)))
+            throw new ForbiddenException();
         return meeting;
     }
     private async Task<M.Project> LockProject(long id, CancellationToken ct)

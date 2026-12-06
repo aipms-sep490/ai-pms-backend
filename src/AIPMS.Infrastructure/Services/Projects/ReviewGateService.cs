@@ -733,12 +733,14 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var (verificationsByReq, requiredCountByReq) = await LoadRequirementVerificationMetaAsync(gates, latestPackageByGate, ct);
         var templateDocs = await LoadTemplateDocMetaAsync(
             gates.SelectMany(g => g.Requirements).Select(r => r.TemplateDocumentId), ct);
+        var scheduledSessions = await LoadScheduledSessionsByGateAsync(gateIds, ct);
         return new(ids.Where(byId.ContainsKey).Select(id =>
             AssignmentDto(byId[id], projects[byId[id].GateInstance.ProjectId], submitterNames,
                 latestPackageByGate.TryGetValue(byId[id].GateInstanceId, out var pkgId) ? pkgId : null,
                 verificationsByReq, requiredCountByReq,
                 pinnedEvidenceByGate.GetValueOrDefault(byId[id].GateInstanceId),
-                templateDocs)).ToArray(), page, pageSize, total);
+                templateDocs,
+                scheduledSessions.GetValueOrDefault(byId[id].GateInstanceId))).ToArray(), page, pageSize, total);
     }
 
     public async Task<FileDownload> DownloadEvidence(long projectId, string gateCode, long requirementId, int version, CancellationToken ct)
@@ -1400,6 +1402,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         }
 
         await db.SaveChangesAsync(token);
+        await MeetingAccessHelper.SyncGateMeetingParticipantsAsync(
+            db,
+            appliedGates.Select(g => g.Id).Concat(revokedReplacementGateIds).Distinct().ToArray(),
+            Now,
+            token);
         primaryRow ??= existingByGate[gate.Id];
         var appliedGateCodes = appliedGates.Select(g => g.Code).ToArray();
         var project = await db.Projects.AsNoTracking().Include(x => x.Team).SingleAsync(x => x.Id == projectId, token);
@@ -1676,6 +1683,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         }
 
         await db.SaveChangesAsync(token);
+        await MeetingAccessHelper.SyncGateMeetingParticipantsAsync(
+            db,
+            openGates.Select(g => g.Id).Distinct().ToArray(),
+            Now,
+            token);
 
         var appliedGateCodes = openGates.Select(g => g.Code).ToArray();
         var skippedClosedGateCodes = closedGates.Select(g => g.Code).ToArray();
@@ -1796,6 +1808,11 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             target.ConcurrencyToken = Guid.NewGuid();
         }
         await db.SaveChangesAsync(token);
+        await MeetingAccessHelper.SyncGateMeetingParticipantsAsync(
+            db,
+            rowsToRevoke.Select(r => r.GateInstanceId).Distinct().ToArray(),
+            Now,
+            token);
         var revokedGateCodes = rowsToRevoke.OrderBy(r => r.GateInstance.Sequence).Select(r => r.GateInstance.Code).Distinct().ToArray();
         var project = await db.Projects.AsNoTracking().Include(x => x.Team).SingleAsync(x => x.Id == row.GateInstance.ProjectId, token);
         var revokeMajorName = row.MajorId.HasValue
@@ -2387,6 +2404,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                     .ToArray());
         var templateDocs = await LoadTemplateDocMetaAsync(
             gates.SelectMany(g => g.Requirements).Select(r => r.TemplateDocumentId), ct);
+        var scheduledSessions = await LoadScheduledSessionsByGateAsync(gates.Select(g => g.Id).ToArray(), ct);
         var timelineGatesList = new List<StudentGateInstanceDto>(gates.Length);
         foreach (var g in gates)
         {
@@ -2414,7 +2432,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                         r.TemplateDocumentId, docMeta.Title, docMeta.FileName);
                 }).ToArray(),
                 g.ConcurrencyToken.ToString("N"), g.Weight, g.DecisionSource, pkg?.Id, pkg?.RoundNumber,
-                g.SubmissionDueAt, g.ReviewWindowEndAt, g.RevisionDueAt, gateFeedbacks));
+                g.SubmissionDueAt, g.ReviewWindowEndAt, g.RevisionDueAt, gateFeedbacks,
+                scheduledSessions.GetValueOrDefault(g.Id)));
         }
         var timelineGates = timelineGatesList.ToArray();
         var weights = gates.Select(g => g.Weight).ToArray();
@@ -2777,6 +2796,68 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         return (verificationsByReq, requiredCounts);
     }
 
+    private async Task<Dictionary<long, GateScheduledSessionSummaryDto>> LoadScheduledSessionsByGateAsync(
+        long[] gateIds, CancellationToken ct)
+    {
+        if (gateIds.Length == 0) return [];
+
+        var scripts = await db.Set<GateSessionScript>().AsNoTracking()
+            .Where(s => gateIds.Contains(s.ProjectGateInstanceId) && s.PublishedAt != null)
+            .ToArrayAsync(ct);
+        if (scripts.Length == 0) return [];
+
+        var meetingIds = scripts.Where(s => s.MeetingId.HasValue).Select(s => s.MeetingId!.Value).Distinct().ToArray();
+        var meetingStatuses = meetingIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Meetings.AsNoTracking()
+                .Where(m => meetingIds.Contains(m.Id))
+                .ToDictionaryAsync(m => m.Id, m => m.Status, ct);
+
+        var roomIds = scripts.Where(s => s.RoomId.HasValue).Select(s => s.RoomId!.Value).Distinct().ToArray();
+        var roomCodes = roomIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Set<Room>().AsNoTracking()
+                .Where(r => roomIds.Contains(r.Id))
+                .ToDictionaryAsync(r => r.Id, r => r.Code, ct);
+
+        var scriptGateIds = scripts.Select(s => s.ProjectGateInstanceId).Distinct().ToArray();
+        var reviewers = await db.GateReviewerAssignments.AsNoTracking()
+            .Where(a => scriptGateIds.Contains(a.GateInstanceId) && a.Status != "REVOKED")
+            .Join(db.Users.AsNoTracking(), a => a.ReviewerId, u => u.Id,
+                (a, u) => new { a.GateInstanceId, a.ReviewerId, u.FullName, a.SessionRole })
+            .ToArrayAsync(ct);
+
+        return scripts.ToDictionary(
+            s => s.ProjectGateInstanceId,
+            s =>
+            {
+                var gateReviewers = reviewers
+                    .Where(r => r.GateInstanceId == s.ProjectGateInstanceId)
+                    .GroupBy(r => r.ReviewerId)
+                    .Select(grp =>
+                    {
+                        var best = grp.OrderBy(x => x.SessionRole == "CHAIR" ? 0 : x.SessionRole == "SECRETARY" ? 1 : 2).First();
+                        return new GateScheduledSessionReviewerDto(best.ReviewerId, best.FullName, best.SessionRole);
+                    })
+                    .OrderBy(r => r.SessionRole == "CHAIR" ? 0 : r.SessionRole == "SECRETARY" ? 1 : 2)
+                    .ThenBy(r => r.UserId)
+                    .ToArray();
+
+                string? mStatus = s.MeetingId.HasValue && meetingStatuses.TryGetValue(s.MeetingId.Value, out var ms) ? ms : null;
+                string? rCode = s.RoomId.HasValue && roomCodes.TryGetValue(s.RoomId.Value, out var rc) ? rc : null;
+
+                return new GateScheduledSessionSummaryDto(
+                    s.Id,
+                    s.Mode,
+                    s.MeetingId,
+                    mStatus,
+                    rCode,
+                    s.ScheduledStartAt,
+                    s.ScheduledEndAt,
+                    gateReviewers);
+            });
+    }
+
     private static AssignedReviewItemDto AssignmentDto(
         GateReviewerAssignment x,
         AIPMS.Infrastructure.Persistence.Generated.Models.Project project,
@@ -2785,7 +2866,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         IReadOnlyDictionary<long, IReadOnlyList<GateEvidenceVerificationSummaryDto>>? verificationsByReq = null,
         IReadOnlyDictionary<long, int>? requiredCountByReq = null,
         IReadOnlyDictionary<long, long>? pinnedEvidenceByReq = null,
-        IReadOnlyDictionary<long, (string Title, string FileName)>? templateDocs = null)
+        IReadOnlyDictionary<long, (string Title, string FileName)>? templateDocs = null,
+        GateScheduledSessionSummaryDto? scheduledSession = null)
     {
         // TK-W2-07: Never leak unsubmitted draft uploads to reviewers before the team submits the gate package.
         var hideUnsubmittedDrafts = string.Equals(x.GateInstance.Status, "PLANNED", StringComparison.OrdinalIgnoreCase)
@@ -2832,7 +2914,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             x.Scope, x.GateInstance.WindowEnd, x.Status, x.LatestDecision,
             requirementDtos,
             x.ReviewerNotes, x.ConcurrencyToken.ToString("N"), LatestPackageId: latestPackageId, GateInstanceId: x.GateInstanceId,
-            GateStatus: x.GateInstance.Status);
+            GateStatus: x.GateInstance.Status, ScheduledSession: scheduledSession);
     }
     private async Task<ProjectReviewMatrixRowDto> MatrixRow(long projectId, CancellationToken ct)
     {

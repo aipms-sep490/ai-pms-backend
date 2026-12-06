@@ -76,21 +76,29 @@ internal sealed partial class CalendarService(AipmsDbContext db, ICurrentUser cu
         var link = row.DeepLink;
         if (string.IsNullOrEmpty(link)) return link;
         if (scope.Lecturer && !scope.StudentProjects.Contains(row.ProjectId)
-            && !scope.PrimaryProjects.Contains(row.ProjectId)
-            && scope.MentorMajorByProject.TryGetValue(row.ProjectId, out var majorId))
+            && !scope.PrimaryProjects.Contains(row.ProjectId))
         {
             var supPrefix = $"/supervisor/projects/{row.ProjectId}/";
-            if (link.StartsWith(supPrefix, StringComparison.Ordinal))
+            if (scope.MentorMajorByProject.TryGetValue(row.ProjectId, out var majorId))
+            {
+                if (link.StartsWith(supPrefix, StringComparison.Ordinal))
+                {
+                    var tail = link[supPrefix.Length..];
+                    if (tail.StartsWith("tasks/", StringComparison.Ordinal)
+                        || tail.StartsWith("meetings/", StringComparison.Ordinal)
+                        || tail.StartsWith("reports", StringComparison.Ordinal)
+                        || tail.StartsWith("final-submission", StringComparison.Ordinal))
+                    {
+                        return $"/mentor/projects/{row.ProjectId}/majors/{majorId}/{tail}";
+                    }
+                    return $"/mentor/projects/{row.ProjectId}/majors/{majorId}/workspace";
+                }
+            }
+            else if (row.SourceType == "MEETING" && link.StartsWith(supPrefix, StringComparison.Ordinal))
             {
                 var tail = link[supPrefix.Length..];
-                if (tail.StartsWith("tasks/", StringComparison.Ordinal)
-                    || tail.StartsWith("meetings/", StringComparison.Ordinal)
-                    || tail.StartsWith("reports", StringComparison.Ordinal)
-                    || tail.StartsWith("final-submission", StringComparison.Ordinal))
-                {
-                    return $"/mentor/projects/{row.ProjectId}/majors/{majorId}/{tail}";
-                }
-                return $"/mentor/projects/{row.ProjectId}/majors/{majorId}/workspace";
+                if (tail.StartsWith("meetings/", StringComparison.Ordinal))
+                    return $"/review/projects/{row.ProjectId}/{tail}";
             }
         }
         return link;

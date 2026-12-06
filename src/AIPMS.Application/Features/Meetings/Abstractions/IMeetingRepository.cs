@@ -164,5 +164,12 @@ public interface IMeetingRepository
 
     Task<bool> IsParticipantAsync(long meetingId, long userId, CancellationToken cancellationToken);
 
+    Task<bool> CanAccessMeetingAsGateReviewerAsync(long meetingId, long projectId, long userId, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
+
+    Task<IReadOnlyList<AIPMS.Application.Features.Meetings.Queries.MeetingReviewerCandidateDto>> GetActiveGateReviewerCandidatesAsync(
+        long projectId, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<AIPMS.Application.Features.Meetings.Queries.MeetingReviewerCandidateDto>>([]);
+
     Task<long?> GetActiveSupervisorAssignmentIdAsync(long projectId, long supervisorUserId, CancellationToken cancellationToken);
 }

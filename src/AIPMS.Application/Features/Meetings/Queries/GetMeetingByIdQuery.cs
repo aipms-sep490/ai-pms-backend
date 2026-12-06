@@ -21,7 +21,8 @@ public sealed class GetMeetingByIdQueryHandler(
         var meeting = await repository.GetDetailByIdAsync(query.Id, cancellationToken)
             ?? throw new NotFoundException("Meeting", query.Id);
 
-        if (!await projectAccess.CanAccessAsync(actorId, meeting.ProjectId, cancellationToken))
+        if (!await projectAccess.CanAccessAsync(actorId, meeting.ProjectId, cancellationToken)
+            && !await repository.CanAccessMeetingAsGateReviewerAsync(meeting.Id, meeting.ProjectId, actorId, cancellationToken))
             throw new ForbiddenException("You cannot access this project's meetings.");
 
         return meeting;

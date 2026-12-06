@@ -6,6 +6,7 @@ public sealed class GateSessionScript
     public long ProjectGateInstanceId { get; set; }
     public string Mode { get; set; } = "ONLINE";
     public long? RoomId { get; set; }
+    public long? MeetingId { get; set; }
     public string? LiveKitRoomName { get; set; }
     public string? LiveKitSessionId { get; set; }
     public DateTimeOffset ScheduledStartAt { get; set; }

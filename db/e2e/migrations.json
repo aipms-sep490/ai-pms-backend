@@ -117,5 +117,6 @@
   "20261219_project_gate_checklist_item_reviews.sql",
   "20261220_rooms_cluster_type_general.sql",
   "20261221_add_campus_3d_map.sql",
-  "20261222_add_reporting_cycle_templates.sql"
+  "20261222_add_reporting_cycle_templates.sql",
+  "20261223_gate_session_script_meeting_link.sql"
 ]

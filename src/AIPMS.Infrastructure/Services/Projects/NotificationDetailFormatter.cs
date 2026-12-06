@@ -309,4 +309,69 @@ internal static class NotificationDetailFormatter
 
         return bullets;
     }
+
+    public static async Task<List<(string Label, string? Value)>> LoadGateOnlineDetailsAsync(
+        AipmsDbContext db,
+        long projectId,
+        long gateId,
+        long scriptId,
+        string? extraReason,
+        CancellationToken ct)
+    {
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new
+            {
+                p.Code,
+                p.Title,
+                TeamCode = p.Team != null ? p.Team.Code : null,
+                TeamName = p.Team != null ? p.Team.Name : null
+            })
+            .FirstOrDefaultAsync(ct);
+
+        var gate = await db.ProjectGateInstances.AsNoTracking()
+            .Where(g => g.Id == gateId)
+            .Select(g => new { g.Code, g.Title, g.Sequence })
+            .FirstOrDefaultAsync(ct);
+
+        var script = await db.Set<GateSessionScript>().AsNoTracking()
+            .Where(s => s.Id == scriptId)
+            .Select(s => new { s.Id, s.Mode, s.ScheduledStartAt, s.ScheduledEndAt, s.MeetingId })
+            .FirstOrDefaultAsync(ct);
+
+        var reviewers = await db.GateReviewerAssignments.AsNoTracking()
+            .Where(a => a.GateInstanceId == gateId && a.Status != "REVOKED")
+            .Join(db.Users.AsNoTracking(), a => a.ReviewerId, u => u.Id, (a, u) => new { a.SessionRole, u.FullName })
+            .ToListAsync(ct);
+
+        var reviewerSummary = reviewers.Count == 0
+            ? null
+            : string.Join(", ", reviewers
+                .GroupBy(r => r.FullName)
+                .Select(g => g.OrderBy(x => x.SessionRole == "CHAIR" ? 0 : x.SessionRole == "SECRETARY" ? 1 : 2).First())
+                .OrderBy(r => r.SessionRole == "CHAIR" ? 0 : r.SessionRole == "SECRETARY" ? 1 : 2)
+                .ThenBy(r => r.FullName)
+                .Select(r => $"{CleanInline(r.FullName)} ({GateSessionRoleLabel(r.SessionRole)})"));
+
+        var bullets = new List<(string Label, string? Value)>();
+        if (project is not null)
+            bullets.Add(("Đồ án", FormatProject(project.Code, project.Title)));
+        var teamLabel = FormatTeam(project?.TeamCode, project?.TeamName);
+        if (teamLabel is not null)
+            bullets.Add(("Nhóm thực hiện", teamLabel));
+        if (gate is not null)
+            bullets.Add(("Cổng kiểm duyệt", string.IsNullOrWhiteSpace(gate.Title) ? gate.Code : $"{gate.Code} – {gate.Title}"));
+        if (script is not null)
+        {
+            bullets.Add(("Thời gian họp", FormatVnTimeRange(script.ScheduledStartAt, script.ScheduledEndAt)));
+            bullets.Add(("Hình thức", GateModeLabel(script.Mode)));
+            bullets.Add(("Phòng họp", "Phòng họp video trực tuyến (LiveKit) trên AI-PMS"));
+        }
+        if (!string.IsNullOrWhiteSpace(reviewerSummary))
+            bullets.Add(("Hội đồng phản biện", reviewerSummary));
+        if (!string.IsNullOrWhiteSpace(extraReason))
+            bullets.Add(("Lý do điều chỉnh", CleanInline(extraReason)));
+
+        return bullets;
+    }
 }

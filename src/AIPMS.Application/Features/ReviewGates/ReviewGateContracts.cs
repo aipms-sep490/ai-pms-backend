@@ -32,6 +32,16 @@ public sealed record StudentReviewTimelineDto(string ProjectId, string ProjectCo
     ReviewGateCapabilitiesDto Capabilities, decimal? AcademicProgress = null, string AcademicProgressSource = "NOT_CONFIGURED",
     bool? IsDefenseReady = null, string? DefenseReadinessStatus = null, IReadOnlyList<DisciplineBranchProgressDto>? DisciplineProgress = null,
     IReadOnlyList<SupervisorFeedbackDto>? SupervisorFeedbacks = null, decimal? TaskProgress = null, string? ProjectStatus = null);
+public sealed record GateScheduledSessionReviewerDto(long UserId, string FullName, string SessionRole);
+public sealed record GateScheduledSessionSummaryDto(
+    long ScriptId,
+    string Mode,
+    long? MeetingId,
+    string? MeetingStatus,
+    string? RoomCode,
+    DateTimeOffset ScheduledStartAt,
+    DateTimeOffset ScheduledEndAt,
+    IReadOnlyList<GateScheduledSessionReviewerDto> Reviewers);
 public sealed record GateReviewerSummaryFeedbackDto(long ReviewerId, string ReviewerName, string Scope,
     string? Decision, string Notes, int? RoundNumber = null, DateTime? DecidedAt = null);
 public sealed record StudentGateInstanceDto(string GateInstanceId, string Code, string Title, string Objective, string Status,
@@ -40,7 +50,8 @@ public sealed record StudentGateInstanceDto(string GateInstanceId, string Code, 
     string ConcurrencyToken = "", decimal? Weight = null, string DecisionSource = "REVIEW",
     long? LatestPackageId = null, int? LatestRoundNumber = null,
     DateTime? SubmissionDueAt = null, DateTime? ReviewWindowEndAt = null, DateTime? RevisionDueAt = null,
-    IReadOnlyList<GateReviewerSummaryFeedbackDto>? ReviewerFeedbacks = null);
+    IReadOnlyList<GateReviewerSummaryFeedbackDto>? ReviewerFeedbacks = null,
+    GateScheduledSessionSummaryDto? ScheduledSession = null);
 public sealed record DisciplineBranchProgressDto(string Scope, string Name, decimal? Progress, decimal? Weight = null, string? Status = null);
 public sealed record SupervisorFeedbackDto(string GateCode, string Feedback, DateTime SubmittedAt, string? SupervisorName = null);
 public sealed record AddReviewGateFeedbackRequest(string Feedback);
@@ -72,7 +83,7 @@ public sealed record AssignedReviewItemDto(string Id, string ProjectId, string P
     string GateTitle, string Scope, DateTime? DueAt, string Status, string? LatestDecision,
     IReadOnlyList<StudentGateRequirementDto> Requirements, string? ReviewerNotes, string ConcurrencyToken,
     int Page = 1, int PageSize = 100, long TotalCount = 0, long? LatestPackageId = null, long? GateInstanceId = null,
-    string? GateStatus = null);
+    string? GateStatus = null, GateScheduledSessionSummaryDto? ScheduledSession = null);
 public sealed record VerifyReviewGateEvidenceRequest(string RequirementId, string Decision, string? Feedback, string ConcurrencyToken,
     long? PackageId = null, long? EvidenceId = null, int? EvidenceVersion = null);
 public sealed record SubmitReviewGateDecisionRequest(string Decision, string Notes, string ConcurrencyToken, long? PackageId = null);
