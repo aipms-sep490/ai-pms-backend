@@ -35,6 +35,11 @@ public partial class AipmsDbContext
             e.Property(x => x.EdunextSubmittedAt).HasColumnName("edunext_submitted_at").HasPrecision(0);
         });
 
+        b.Entity<ProjectActionItem>(e =>
+        {
+            e.Property(x => x.MeetingActionItemId).HasColumnName("meeting_action_item_id");
+        });
+
         b.Entity<PeerRound>(e =>
         {
             e.Property(x => x.Status).HasMaxLength(30).IsUnicode(false);

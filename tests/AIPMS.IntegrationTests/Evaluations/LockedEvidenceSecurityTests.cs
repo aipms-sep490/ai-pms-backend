@@ -10,7 +10,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class EvaluationAssignmentEvidenceEndpointTests
 {
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("COMPONENT")]
     [InlineData("PACKAGE")]
     [InlineData("INACTIVE_DEPARTMENT")]
@@ -45,7 +45,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests
         Assert.Equal(change == "MISSING_STORAGE_REFERENCE" ? HttpStatusCode.Conflict : HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("MAJOR_SPECIFIC")]
     [InlineData("INDIVIDUAL")]
     public async Task Locked_targets_filter_other_major_and_student_without_using_live_profiles(string scope)

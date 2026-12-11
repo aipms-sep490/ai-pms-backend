@@ -288,90 +288,18 @@ public sealed class PrP1B2DocsFinalLockAndChecklistTests(EvaluationDraftDatabase
             new SubmitAdvisoryEvaluationRequest([new("IT-01", "ON_TRACK", "Cross-major attempt")]));
         Assert.Equal(HttpStatusCode.Forbidden, mentorCrossMajor.StatusCode);
 
-        // - MKT Mentor trying to write independent reviewer column => 409 EVALUATOR_ROLE_CONFLICT (D17 unified for active & former mentor!)
-        var mentorWriteReviewer = await mktMentor.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("MKT-01", 1.0m, "Mentor overwriting reviewer")]));
-        Assert.Equal(HttpStatusCode.Conflict, mentorWriteReviewer.StatusCode);
-        Assert.Equal(WorkflowErrorCodes.EvaluatorRoleConflict, await ReadProblemCode(mentorWriteReviewer));
+        // - V5.2: Reviewer numerical scoring endpoint is decommissioned (410 FEATURE_DECOMMISSIONED_V5)
+        var decommissionedScore = await reviewer.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
+            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Legacy score attempt")]));
+        Assert.Equal(HttpStatusCode.Gone, decommissionedScore.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.FeatureDecommissionedV5, await ReadProblemCode(decommissionedScore));
 
-        // - Primary Supervisor trying to score independent reviewer column => 409 EVALUATOR_ROLE_CONFLICT (D17!)
-        var supWriteReviewer = await primarySup.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "COI violation")]));
-        Assert.Equal(HttpStatusCode.Conflict, supWriteReviewer.StatusCode);
-        Assert.Equal(WorkflowErrorCodes.EvaluatorRoleConflict, await ReadProblemCode(supWriteReviewer));
-
-        // 10. Normalized 0-10 scoring excluding N/A & Review 3 PENDING_RECOMMENDATIONS -> AGREE:
-        // Primary Supervisor recommends defense (Reviewer still PENDING => MUST stay PENDING_RECOMMENDATIONS!)
+        // 10. Primary Supervisor advisory recommendation still works in V5.2
         var advOnly = await Body<ProjectGateChecklistDto>(await primarySup.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/advisory",
             new SubmitAdvisoryEvaluationRequest([new("IT-01", "READY", "Looks solid")], "RECOMMEND_DEFENSE")));
         Assert.Equal("PENDING_RECOMMENDATIONS", advOnly.Review3ConsensusStatus);
 
-        // Independent Reviewer scores IT-01=1.0 (w=1.0), MKT-01=0.5 (w=1.0); AI-01 is N/A (excluded from denominator!)
-        // Expected normalized score: ((1.0*1.0 + 0.5*1.0) / (1.0 + 1.0)) * 10 = 7.50 => "Good"
-        var revScored = await Body<ProjectGateChecklistDto>(await reviewer.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "All tests pass"), new("MKT-01", 0.5m, "Needs stronger limits")], "RECOMMEND_DEFENSE")));
-        Assert.Equal(7.50m, revScored.ScoreSummary!.NormalizedScoreOutOf10);
-        Assert.Equal("Good", revScored.ScoreSummary.RatingBand);
-        Assert.Equal("AGREE", revScored.Review3ConsensusStatus);
-
-        // 10b. BUG-16 Multi-Reviewer Exact Averaging (0.75/0.25 without SQL 547 crash!), Idempotent Re-Save & Veto Preservation:
-        long reviewer2Id;
-        await using (var db = database.CreateContext())
-        {
-            var lectRoleId = await db.Roles.Where(r => r.Code == "LECTURER").Select(r => r.Id).SingleAsync();
-            var r2User = new M.User
-            {
-                Email = $"rev2_{Guid.NewGuid():N}@e2e.invalid",
-                FullName = "Second Gate Reviewer",
-                PasswordHash = "unused",
-                Status = "ACTIVE",
-                DepartmentId = await db.Users.Where(u => u.Id == reviewerId).Select(u => u.DepartmentId).SingleAsync(),
-                UserRoleUsers = [new() { RoleId = lectRoleId }]
-            };
-            db.Users.Add(r2User);
-            await db.SaveChangesAsync();
-            reviewer2Id = r2User.Id;
-            db.GateReviewerAssignments.Add(new GateReviewerAssignment
-            {
-                GateInstanceId = g3Id,
-                ReviewerId = reviewer2Id,
-                Scope = "COMMON",
-                Status = "PENDING_REVIEW"
-            });
-            await db.SaveChangesAsync();
-        }
-        using var reviewer2 = app.CreateAuthenticatedClient(reviewer2Id, roles: ["LECTURER"]);
-
-        // Reviewer 2 scores IT-01=0.5 (avg with R1=1.0 => 0.75, previously crashed SQL CHECK 547!) and MKT-01=0.0 (avg => 0.25) + VETO
-        var r2First = await Body<ProjectGateChecklistDto>(await reviewer2.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 0.5m, "Need clearer diagram"), new("MKT-01", 0.0m, "Missing KPI")], "NOT_RECOMMENDED")));
-        Assert.Equal(0.75m, r2First.Items.Single(i => i.ItemCode == "IT-01").ReviewerScore);
-        Assert.Equal(0.25m, r2First.Items.Single(i => i.ItemCode == "MKT-01").ReviewerScore);
-        Assert.Equal(2, r2First.Items.Single(i => i.ItemCode == "IT-01").ReviewerEvaluations!.Count);
-        Assert.Equal("NOT_RECOMMENDED", r2First.ReviewerRecommendation);
-        Assert.Equal("DISAGREE", r2First.Review3ConsensusStatus);
-
-        // Reviewer 2 corrects their own scores to IT-01=1.0, MKT-01=0.5 -> exact arithmetic mean (1.00 and 0.50), NOT exponential decay!
-        var r2Corrected = await Body<ProjectGateChecklistDto>(await reviewer2.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Diagram verified"), new("MKT-01", 0.5m, "Partial KPI")], "NOT_RECOMMENDED")));
-        Assert.Equal(1.00m, r2Corrected.Items.Single(i => i.ItemCode == "IT-01").ReviewerScore);
-        Assert.Equal(0.50m, r2Corrected.Items.Single(i => i.ItemCode == "MKT-01").ReviewerScore);
-        Assert.Equal("NOT_RECOMMENDED", r2Corrected.ReviewerRecommendation);
-
-        // Reviewer 1 re-saves RECOMMEND_DEFENSE -> must NOT wipe Reviewer 2's score/notes or overwrite Reviewer 2's NOT_RECOMMENDED veto!
-        var r1Resave = await Body<ProjectGateChecklistDto>(await reviewer.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "All tests pass"), new("MKT-01", 0.5m, "Needs stronger limits")], "RECOMMEND_DEFENSE")));
-        Assert.Equal(2, r1Resave.Items.Single(i => i.ItemCode == "IT-01").ReviewerEvaluations!.Count);
-        Assert.Equal("NOT_RECOMMENDED", r1Resave.ReviewerRecommendation);
-        Assert.Equal("DISAGREE", r1Resave.Review3ConsensusStatus);
-
-        // Reviewer 2 lifts veto -> consensus restores cleanly to AGREE
-        var r2Agree = await Body<ProjectGateChecklistDto>(await reviewer2.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{projChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Diagram verified"), new("MKT-01", 0.5m, "Partial KPI")], "RECOMMEND_DEFENSE")));
-        Assert.Equal("RECOMMEND_DEFENSE", r2Agree.ReviewerRecommendation);
-        Assert.Equal("AGREE", r2Agree.Review3ConsensusStatus);
-
-        // 11. 2-Step Final Lock:
+        // 11. 2-Step / V5.2 Mentor-Check + Supervisor Final Lock:
         // - Blocked with 409 GATE_3_NOT_PASSED while G3 is not PASSED
         var lockBeforeG3 = await leader.PostAsync($"/api/v1/projects/{s.ProjectId}/final-submission/request-lock", null);
         Assert.Equal(HttpStatusCode.Conflict, lockBeforeG3.StatusCode);
@@ -385,18 +313,24 @@ public sealed class PrP1B2DocsFinalLockAndChecklistTests(EvaluationDraftDatabase
             await db.SaveChangesAsync();
         }
 
-        // Step 1: Leader requests lock => PENDING_SUPERVISOR_LOCK
+        // Step 1: Leader requests lock => PENDING_MENTOR_CHECK (project has active MKT Mentor)
         var reqLock = await Body<PreDefenseLockStatusDto>(await leader.PostAsync($"/api/v1/projects/{s.ProjectId}/final-submission/request-lock", null));
-        Assert.Equal("PENDING_SUPERVISOR_LOCK", reqLock.LockWorkflowStatus);
+        Assert.Equal("PENDING_MENTOR_CHECK", reqLock.LockWorkflowStatus);
+
+        // Step 1b: MKT Mentor approves => PENDING_SUPERVISOR_LOCK
+        var afterMentor = await Body<PreDefenseLockStatusDto>(await mktMentor.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission/mentor-review",
+            new MentorFinalReviewRequest("APPROVE_MENTOR_CHECK", "MKT deliverables verified")));
+        Assert.Equal("PENDING_SUPERVISOR_LOCK", afterMentor.LockWorkflowStatus);
 
         // Negative: Leader tries to bypass supervisor and lock directly => 403
         var leaderBypass = await leader.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission/supervisor-lock",
             new SupervisorFinalLockDecisionRequest("LOCK", "Trying to self-lock"));
         Assert.Equal(HttpStatusCode.Forbidden, leaderBypass.StatusCode);
 
-        // Step 2: Primary Supervisor signs LOCK => freezes Final + Cold SHA-256 manifest atomically, project becomes FINAL_SUBMISSION without any DefenseSession!
+        // Step 2: Primary Supervisor signs LOCK => freezes Final SHA-256 manifest atomically, project becomes FINAL_SUBMISSION without any DefenseSession!
         var locked = await Body<PreDefenseLockStatusDto>(await primarySup.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission/supervisor-lock",
-            new SupervisorFinalLockDecisionRequest("LOCK", "Verified final deliverables and 20% scores")));
+            new SupervisorFinalLockDecisionRequest("LOCK", "Verified final deliverables")));
         Assert.Equal("LOCKED", locked.LockWorkflowStatus);
         Assert.Equal("FINAL_SUBMISSION", locked.ProjectStatus);
         Assert.Equal(primarySupId, locked.LockedBySupervisorId);

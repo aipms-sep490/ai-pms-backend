@@ -251,14 +251,17 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
                 $"/supervisor/projects/{d.ProjectId}/final-submission")));
         }
 
-        // 7b. Mentor MKT Check pending reviews (V5.2)
-        var pendingMentorCheckCount = await db.FinalSubmissionDraftReviews.AsNoTracking()
-            .LongCountAsync(r => r.ReviewerUserId == Actor && r.Decision == "PENDING", ct);
+        // 7b. Mentor MKT Check pending reviews (V5.2) — strictly scoped to current SubmissionCycle & PENDING_MENTOR_CHECK
+        var pendingMentorCheckQuery = db.FinalSubmissionDraftReviews.AsNoTracking()
+            .Join(db.Set<FinalSubmissionDraft>().AsNoTracking(), r => r.DraftId, d => d.Id, (r, d) => new { r, d })
+            .Where(x => x.r.ReviewerUserId == Actor
+                && x.r.Decision == "PENDING"
+                && x.d.LockWorkflowStatus == "PENDING_MENTOR_CHECK"
+                && x.r.SubmissionCycle == x.d.SubmissionCycle);
+        var pendingMentorCheckCount = await pendingMentorCheckQuery.LongCountAsync(ct);
         if (pendingMentorCheckCount > 0)
         {
-            var pendingMentorChecks = await db.FinalSubmissionDraftReviews.AsNoTracking()
-                .Join(db.Set<FinalSubmissionDraft>().AsNoTracking(), r => r.DraftId, d => d.Id, (r, d) => new { r, d })
-                .Where(x => x.r.ReviewerUserId == Actor && x.r.Decision == "PENDING" && x.d.LockWorkflowStatus == "PENDING_MENTOR_CHECK")
+            var pendingMentorChecks = await pendingMentorCheckQuery
                 .OrderBy(x => x.d.LockRequestedAt).Take(20)
                 .Select(x => new { x.r.Id, x.d.ProjectId, x.d.LockRequestedAt })
                 .ToArrayAsync(ct);

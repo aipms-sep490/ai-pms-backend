@@ -12,8 +12,6 @@ $required = [ordered]@{
     'expansion-working-agreement-activation' = @{ holdInSupervisorPending = $true; projectStatus = 'ACTIVE'; activeAssignments = 1; currentRosterConsentRequired = $true }
     'expansion-supervisor-recommendations' = @{ audit = $true; noAssignment = $true; staleCapacityDenied = $true; rankingBeforePaging = $true }
     'expansion-peer-lifecycle' = @{ submitted = 2; submissionAuditExactlyOnce = $true; officialScoreWrites = 0 }
-    'expansion-result-revision-foundation' = @{ publicationViaApi = $true; correctionViaInternalStore = $true; auditRollbackVerified = $true; concurrentPublishWinners = 1; historyRedacted = $true }
-    'expansion-appeal-lifecycle' = @{ resultVersion = 2; concurrentWinners = 1; auditRollback = $true; originalResultsUnchanged = $true }
 }
 $projectionFields = @('id', 'status', 'scope', 'stage', 'totalScore', 'canPublish', 'blockers',
     'generationStatus', 'insufficientEvidence', 'errorCode', 'runId', 'projectCount',

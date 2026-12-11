@@ -25,7 +25,8 @@ public interface IV52StageReviewScheduleService
 {
     Task<IReadOnlyList<StageReviewSessionDto>> ListByProjectAsync(long projectId, CancellationToken ct = default);
     Task<StageReviewSessionDto> ScheduleAsync(long projectId, SaveStageReviewSessionRequest request, CancellationToken ct = default);
-    Task<StageReviewSessionDto> PublishAsync(long sessionId, CancellationToken ct = default);
+    Task<StageReviewSessionDto> PublishAsync(long sessionId, string? concurrencyToken = null, CancellationToken ct = default);
+    Task<AutoSlotStageReviewsResultDto> AutoSlotAsync(long periodId, AutoSlotStageReviewsRequest request, CancellationToken ct = default);
 }
 
 public interface IV52CouncilProposalService
@@ -36,8 +37,11 @@ public interface IV52CouncilProposalService
 
     Task<IReadOnlyList<CouncilProposalDto>> ListProposalsAsync(long semesterId, string? defenseRound = null, CancellationToken ct = default);
     Task<CouncilProposalDto> CreateProposalAsync(CreateCouncilProposalRequest request, CancellationToken ct = default);
+    Task<CouncilProposalDto> UpdateProposalAsync(long proposalId, UpdateCouncilProposalRequest request, CancellationToken ct = default);
     Task<CouncilProposalDto> NominateMemberAsync(long proposalId, NominateCouncilMemberRequest request, CancellationToken ct = default);
+    Task<CouncilProposalDto> RemoveMemberAsync(long proposalId, long lecturerUserId, string? concurrencyToken = null, CancellationToken ct = default);
     Task<CouncilProposalDto> AssignProjectAsync(long proposalId, AssignCouncilProjectRequest request, CancellationToken ct = default);
+    Task<CouncilProposalDto> RemoveProjectAsync(long proposalId, long projectId, string? concurrencyToken = null, CancellationToken ct = default);
     Task<AutoSolveCouncilsResultDto> AutoSolveAsync(AutoSolveCouncilsRequest request, CancellationToken ct = default);
     Task<byte[]> ExportExcelAsync(long semesterId, CancellationToken ct = default);
 }

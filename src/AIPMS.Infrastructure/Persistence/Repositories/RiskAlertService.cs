@@ -70,30 +70,72 @@ internal sealed class RiskAlertService(
         var unassignedTasks = summary?.UnassignedTasks ?? 0;
         var progressPercent = summary?.ProgressPercentage ?? 0.0;
 
-        // AI-PMS V5.2: Combine Health Pulse + ONNX ML risk predictor to elevate to CRITICAL when threshold exceeded
-        if (mlPredictor is { IsAvailable: true } && summary is not null)
+        // AI-PMS V5.2: Combine Health Pulse + ONNX ML risk predictor (real 14 operational features matching ProgressRiskEnricher)
+        if (mlPredictor is { IsAvailable: true } && analyzed is not null && summary is not null)
         {
             try
             {
-                var totalTasks = Math.Max(1, summary.TotalTasks);
-                var totalMilestones = summary.TotalMilestones ?? 0;
-                var completedMilestones = summary.CompletedMilestones ?? 0;
-                var overdueMilestones = Math.Max(0, totalMilestones - completedMilestones);
+                var snap = analyzed.FeatureSnapshot;
+                var taskRows = await db.Tasks.AsNoTracking()
+                    .Where(t => t.Milestone.ProjectId == projectId && t.DeletedAt == null)
+                    .Select(t => new
+                    {
+                        t.Status,
+                        t.DueAt,
+                        t.UpdatedAt,
+                        Returns = t.TaskStatusHistories.Count(h => h.OldStatus == "IN_REVIEW" && h.NewStatus == "IN_PROGRESS")
+                    })
+                    .ToArrayAsync(ct);
+
+                var activeTasks = taskRows.Where(t => t.Status is not ("DONE" or "CANCELLED")).ToArray();
+                var totalTasksCount = Math.Max(1, taskRows.Length);
+                var activeCount = Math.Max(1, activeTasks.Length);
+                var missingDeadlines = activeTasks.Count(t => t.DueAt == null);
+                var staleCount = activeTasks.Count(t => t.UpdatedAt < nowUtc.AddDays(-7));
+                var repeatedReturns = activeTasks.Count(t => t.Returns >= 2);
+                var overdueActive = activeTasks.Count(t => t.DueAt < nowUtc);
+                var blockedActive = activeTasks.Count(t => t.Status == "BLOCKED");
+
+                var nearDeliverables = await db.Deliverables.AsNoTracking()
+                    .Where(d => d.ProjectId == projectId && d.DueAt <= nowUtc.AddDays(7))
+                    .Select(d => new { HasVersion = d.DeliverableVersions.Any() })
+                    .ToArrayAsync(ct);
+                var missingDeliverables = nearDeliverables.Count(d => !d.HasVersion);
+
+                var activeMemberIds = await db.TeamMembers.AsNoTracking()
+                    .Where(tm => tm.TeamId == project.TeamId && tm.LeftAt == null)
+                    .Select(tm => tm.UserId)
+                    .ToArrayAsync(ct);
+                var missedMeetings = activeMemberIds.Length == 0
+                    ? 0
+                    : await db.Meetings.AsNoTracking()
+                        .CountAsync(m => m.ProjectId == projectId && m.Status == "COMPLETED"
+                            && m.StartAt >= nowUtc.AddDays(-30) && m.EndAt < nowUtc
+                            && m.MeetingParticipants.Any(p => activeMemberIds.Contains(p.UserId) && p.AttendanceStatus == "ABSENT"), ct);
+
+                var deadlineCoverage = activeTasks.Length == 0 ? 1.0 : (double)(activeTasks.Length - missingDeadlines) / activeTasks.Length;
+                var taskCompletionRate = taskRows.Length == 0 ? (progressPercent / 100.0) : (double)summary.DoneTasks / totalTasksCount;
+                var overdueRatio = snap.OverdueTaskRatio ?? (activeTasks.Length > missingDeadlines
+                    ? (double)overdueActive / Math.Max(1, activeTasks.Length - missingDeadlines)
+                    : 0.0);
+                var blockedRatio = snap.BlockedTaskRatio ?? ((double)blockedActive / activeCount);
+
                 var mlFeatures = new ProgressRiskMlFeatures(
-                    OverdueTaskRatio: (double)overdueTasks / totalTasks,
-                    AverageTaskDelayDays: overdueTasks > 0 ? 5.0 : 0.0,
-                    BlockedTaskRatio: (double)blockedTasks / totalTasks,
-                    MilestoneCompletionRate: totalMilestones > 0 ? (double)completedMilestones / totalMilestones : 1.0,
-                    MilestoneDelayDays: overdueMilestones > 0 ? 5.0 : 0.0,
-                    MilestoneNearDueCount: overdueMilestones,
-                    MeetingFrequencyCount: 1.0,
-                    UnassignedTaskRatio: (double)unassignedTasks / totalTasks,
-                    StaleTaskRatio: 0.0,
-                    MissingDeliverableRatio: 0.0,
-                    RepeatedReturnRatio: 0.0,
-                    MissedMeetingCount: 0.0,
-                    DeadlineCoverageRatio: 1.0,
-                    TaskCompletionRate: progressPercent / 100.0);
+                    OverdueTaskRatio: overdueRatio,
+                    AverageTaskDelayDays: snap.AverageTaskDelayDays ?? 0.0,
+                    BlockedTaskRatio: blockedRatio,
+                    MilestoneCompletionRate: snap.MilestoneCompletionRate ?? 0.0,
+                    MilestoneDelayDays: snap.MilestoneDelayDays ?? 0.0,
+                    MilestoneNearDueCount: snap.MilestoneNearDueCount ?? 0,
+                    MeetingFrequencyCount: snap.MeetingFrequencyCount ?? 0,
+                    UnassignedTaskRatio: snap.UnassignedTaskRatio ?? 0.0,
+                    StaleTaskRatio: activeTasks.Length == 0 ? 0.0 : (double)staleCount / activeCount,
+                    MissingDeliverableRatio: nearDeliverables.Length == 0 ? 0.0 : (double)missingDeliverables / nearDeliverables.Length,
+                    RepeatedReturnRatio: taskRows.Length == 0 ? 0.0 : (double)repeatedReturns / totalTasksCount,
+                    MissedMeetingCount: missedMeetings,
+                    DeadlineCoverageRatio: deadlineCoverage,
+                    TaskCompletionRate: taskCompletionRate);
+
                 var mlScore = mlPredictor.Predict(mlFeatures);
                 if (mlScore is not null)
                 {

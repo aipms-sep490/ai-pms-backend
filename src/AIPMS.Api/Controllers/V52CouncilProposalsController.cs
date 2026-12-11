@@ -42,15 +42,30 @@ public sealed class V52CouncilProposalsController(IV52CouncilProposalService ser
     public async Task<ActionResult<CouncilProposalDto>> Create([FromBody] CreateCouncilProposalRequest request, CancellationToken ct) =>
         StatusCode(201, await service.CreateProposalAsync(request, ct));
 
+    [HttpPut("api/v1/council-proposals/{proposalId:long}")]
+    [ProducesResponseType<CouncilProposalDto>(200)]
+    public Task<CouncilProposalDto> Update(long proposalId, [FromBody] UpdateCouncilProposalRequest request, CancellationToken ct) =>
+        service.UpdateProposalAsync(proposalId, request, ct);
+
     [HttpPost("api/v1/council-proposals/{proposalId:long}/members")]
     [ProducesResponseType<CouncilProposalDto>(200)]
     public Task<CouncilProposalDto> NominateMember(long proposalId, [FromBody] NominateCouncilMemberRequest request, CancellationToken ct) =>
         service.NominateMemberAsync(proposalId, request, ct);
 
+    [HttpDelete("api/v1/council-proposals/{proposalId:long}/members/{lecturerUserId:long}")]
+    [ProducesResponseType<CouncilProposalDto>(200)]
+    public Task<CouncilProposalDto> RemoveMember(long proposalId, long lecturerUserId, [FromQuery] string? concurrencyToken = null, CancellationToken ct = default) =>
+        service.RemoveMemberAsync(proposalId, lecturerUserId, concurrencyToken, ct);
+
     [HttpPost("api/v1/council-proposals/{proposalId:long}/projects")]
     [ProducesResponseType<CouncilProposalDto>(200)]
     public Task<CouncilProposalDto> AssignProject(long proposalId, [FromBody] AssignCouncilProjectRequest request, CancellationToken ct) =>
         service.AssignProjectAsync(proposalId, request, ct);
+
+    [HttpDelete("api/v1/council-proposals/{proposalId:long}/projects/{projectId:long}")]
+    [ProducesResponseType<CouncilProposalDto>(200)]
+    public Task<CouncilProposalDto> RemoveProject(long proposalId, long projectId, [FromQuery] string? concurrencyToken = null, CancellationToken ct = default) =>
+        service.RemoveProjectAsync(proposalId, projectId, concurrencyToken, ct);
 
     [HttpPost("api/v1/council-proposals/auto-solve")]
     [ProducesResponseType<AutoSolveCouncilsResultDto>(200)]

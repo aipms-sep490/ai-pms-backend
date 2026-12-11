@@ -73,13 +73,28 @@ public sealed class AiSafetyGateAndRateLimitTests
         });
         using var client = app.CreateAuthenticatedClient(1002, roles: [AppRoles.DepartmentStaff]);
 
-        var disabledRoutes = new (HttpMethod Method, string Url, object? Body)[]
+        var decommissionedRoutes = new (HttpMethod Method, string Url, object? Body)[]
         {
             (HttpMethod.Post, "/api/v1/ai-suite/evaluations/assignments/1/rubric-copilot", null),
             (HttpMethod.Post, "/api/v1/ai-suite/appeals/1/review-assist", null),
+            (HttpMethod.Post, "/api/v1/ai-suite/projects/1/evaluation-schemes/suggest", null)
+        };
+
+        foreach (var (method, url, body) in decommissionedRoutes)
+        {
+            using var req = new HttpRequestMessage(method, url)
+            {
+                Content = body is null ? null : JsonContent.Create(body)
+            };
+            var res = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Gone, res.StatusCode);
+            Assert.Equal(WorkflowErrorCodes.FeatureDecommissionedV5, await ReadProblemCode(res));
+        }
+
+        var disabledRoutes = new (HttpMethod Method, string Url, object? Body)[]
+        {
             (HttpMethod.Post, "/api/v1/ai-suite/projects/1/contributions/fairness", null),
             (HttpMethod.Get, "/api/v1/ai-suite/projects/1/contributions/fairness/latest", null),
-            (HttpMethod.Post, "/api/v1/ai-suite/projects/1/evaluation-schemes/suggest", null),
             (HttpMethod.Post, "/api/v1/projects/1/ai/ask", new { query = "Legacy project ask" })
         };
 

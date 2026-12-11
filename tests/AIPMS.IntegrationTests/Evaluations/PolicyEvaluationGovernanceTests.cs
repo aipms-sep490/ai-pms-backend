@@ -41,7 +41,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal(HttpStatusCode.NotFound, (await staff.GetAsync(url + "/effective-policy?asOf=" + gap)).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Scheme_rechecks_verified_department_and_individual_assignment_rechecks_verification()
     {
         var (s, major) = await Seed(); using var app = new EvaluationFactory(database);
@@ -72,7 +72,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Scheme_draft_edits_are_atomic_token_protected_and_published_versions_are_immutable()
     {
         var (s, major) = await Seed(); using var app = new EvaluationFactory(database);
@@ -98,7 +98,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal(HttpStatusCode.NotFound, (await staff.GetAsync($"/api/v1/evaluation-schemes/{copy.Id}")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Policy_reference_cannot_be_retroactively_replaced_and_legacy_period_crud_cannot_bypass_lock()
     {
         var (s, major) = await Seed(); using var app = new EvaluationFactory(database);
@@ -134,7 +134,7 @@ public sealed partial class PolicyEvaluationEndpointTests
             if (!string.IsNullOrWhiteSpace(batch)) await new SqlCommand(batch, connection).ExecuteNonQueryAsync();
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Legacy_drafts_are_read_only_and_published_result_survives_migration_rerun()
     {
         var (s, _) = await Seed();
@@ -195,7 +195,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal(HttpStatusCode.NotFound, (await staff.GetAsync(url + "/effective-policy?asOf=" + Uri.EscapeDataString(input.EffectiveTo.ToString("O")))).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("audit")]
     [InlineData("notification")]
     public async Task Student_publication_rolls_back_all_side_effects_and_retry_is_unique(string failure)

@@ -36,7 +36,7 @@ public sealed partial class ColdSubmissionEndpointTests
         return await Body<ColdChecklistDto>(await leader.PostAsJsonAsync(LockUrl(projectId), new ColdTokenRequest(checklist.ConcurrencyToken)));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Only_the_effective_committee_member_can_receive_and_keep_a_cold_assignment()
     {
         using var app = new ColdFactory(database);
@@ -67,7 +67,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Equal(HttpStatusCode.Conflict, (await evaluator.PostAsync($"/api/v1/evaluation-assignments/{assignment.Id}/evaluation", null)).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("COMMON")]
     [InlineData("MAJOR_SPECIFIC")]
     [InlineData("INDIVIDUAL")]
@@ -113,7 +113,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Equal(HttpStatusCode.Forbidden, (await evaluator.PostAsync($"/api/v1/evaluation-assignments/{assignment.Id}/evaluation", null)).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Cold_scores_require_all_slots_preserve_zero_and_only_use_explicit_result_mapping(bool mapped)
@@ -171,7 +171,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Equal("FINAL_SUBMISSION", (await db.Projects.FindAsync(s.ProjectId))!.Status);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Cold_finalization_audit_failure_rolls_back_and_stale_retry_conflicts()
     {
         using var app = new ColdFactory(database); var (s, checklist, template) = await Prepare(app, finalPackage: true);
@@ -197,7 +197,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Equal("FINALIZED", (await Body<EvaluationDraftDto>(await evaluator.GetAsync($"/api/v1/evaluations/{draft.Id}"))).Status);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Changed_locked_cold_manifest_blocks_read_scoring_capability_and_finalization()
     {
         using var app = new ColdFactory(database); var (s, checklist, template) = await Prepare(app, finalPackage: true);

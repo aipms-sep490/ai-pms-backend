@@ -229,7 +229,7 @@ public sealed class CibV4AcceptanceFoundationTests(EvaluationDraftDatabaseFixtur
         Assert.Equal(sizeLimitMeta.MaxRequestBodySize, fileLimits.GetProperty("certificateTransportCeilingBytes").GetInt64());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Single_major_fixture_creates_mutates_and_reads_back_isolated_state()
     {
         var (s, major) = await SeedAsync();
@@ -288,7 +288,7 @@ public sealed class CibV4AcceptanceFoundationTests(EvaluationDraftDatabaseFixtur
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Interdisciplinary_fixture_enforces_multi_major_boundaries_and_persisted_readback()
     {
         var (s, firstMajor) = await SeedAsync();
@@ -421,7 +421,7 @@ public sealed class CibV4AcceptanceFoundationTests(EvaluationDraftDatabaseFixtur
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Evaluation_evidence_endpoint_returns_expected_metadata_contract()
     {
         var (s, major) = await SeedAsync();

@@ -6,7 +6,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class PolicyEvaluationEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Depart_D01_result_readiness_agrees_with_scoring_before_and_after_publication()
     {
         var (s, major) = await Seed();

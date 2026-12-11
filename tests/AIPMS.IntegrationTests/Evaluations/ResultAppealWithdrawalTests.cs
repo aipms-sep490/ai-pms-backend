@@ -8,7 +8,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class PolicyEvaluationEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Pending_student_appeal_can_be_withdrawn_only_by_owner_with_current_token()
     {
         using var app = new AppealFactory(database);

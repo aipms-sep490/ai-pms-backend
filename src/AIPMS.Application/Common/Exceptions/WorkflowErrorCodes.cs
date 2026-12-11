@@ -151,6 +151,8 @@ public static class WorkflowErrorCodes
     // AI-PMS V5.2 Business Core & Champion Box Voting
     public const string FeatureDecommissionedV5 = "FEATURE_DECOMMISSIONED_V5";
     public const string MajorQuotaFull = "MAJOR_QUOTA_FULL";
+    public const string MajorNotInTeamScope = "MAJOR_NOT_IN_TEAM_SCOPE";
+    public const string StageAlreadyPassed = "STAGE_ALREADY_PASSED";
     public const string PeerVotingRequired = "PEER_VOTING_REQUIRED";
     public const string MentorMktReviewRequired = "MENTOR_MKT_REVIEW_REQUIRED";
     public const string DefenseNotEligible = "DEFENSE_NOT_ELIGIBLE";

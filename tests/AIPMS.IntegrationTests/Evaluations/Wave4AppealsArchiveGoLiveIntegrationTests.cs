@@ -75,9 +75,9 @@ public sealed class Wave4AppealsArchiveGoLiveIntegrationTests(EvaluationDraftDat
         using var staff = app.CreateAuthenticatedClient(s.Scope.Users.Staff, roles: ["DEPARTMENT_STAFF"]);
         using var student = app.CreateAuthenticatedClient(s.Scope.Users.Student, roles: ["STUDENT"]);
 
-        // Appeals:Enabled = true -> 200 OK
+        // Appeals are permanently decommissioned in AI-PMS V5.2 (410 Gone even if Appeals:Enabled = true)
         var appealRes = await staff.GetAsync($"/api/v1/projects/{s.ProjectId}/result/appeal-windows");
-        Assert.Equal(HttpStatusCode.OK, appealRes.StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, appealRes.StatusCode);
 
         // PeerEvaluation:Enabled = false -> 404 NotFound (Q-X-51)
         var peerRes = await student.GetAsync($"/api/v1/projects/{s.ProjectId}/peer-evaluations/rounds");
@@ -130,7 +130,7 @@ public sealed class Wave4AppealsArchiveGoLiveIntegrationTests(EvaluationDraftDat
         Assert.Equal(HttpStatusCode.ServiceUnavailable, disabledRes.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Require_tokens_true_rejects_missing_and_stale_concurrency_tokens_with_409()
     {
         var s = await database.Seed(lockedSubmission: false);
@@ -209,7 +209,7 @@ public sealed class Wave4AppealsArchiveGoLiveIntegrationTests(EvaluationDraftDat
         Assert.Equal(8.0m, updated.Score);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Department_daily_digest_emits_at_most_once_per_day_and_emergency_plus_result_xlsx_exports_respect_scope_and_privacy()
     {
         var s = await database.Seed(lockedSubmission: true, confirmedCommittee: true);
@@ -347,7 +347,7 @@ public sealed class Wave4AppealsArchiveGoLiveIntegrationTests(EvaluationDraftDat
         Assert.DoesNotContain(s.ProjectId.ToString(), outCsv);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Archive_blockers_lead_only_unarchive_7_section_dossier_and_direct_chat_readonly_trigger()
     {
         var s = await database.Seed(lockedSubmission: true, confirmedCommittee: true);

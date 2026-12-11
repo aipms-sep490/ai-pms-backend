@@ -462,7 +462,7 @@ public sealed class DepartmentStudentAndNotificationV4Tests(EvaluationDraftDatab
             .Where(n => n.RelatedEntityId == s.ProjectId && n.NotificationType == "FINAL_SUBMISSION_LOCKED")
             .OrderByDescending(n => n.Id)
             .FirstAsync();
-        Assert.Contains("phân công người chấm", lockedNotif.Content);
+        Assert.Contains("EduNext", lockedNotif.Content);
         Assert.True(await verify.NotificationRecipients.AsNoTracking()
             .AnyAsync(r => r.NotificationId == lockedNotif.Id && r.UserId == s.Scope.Users.Staff));
     }

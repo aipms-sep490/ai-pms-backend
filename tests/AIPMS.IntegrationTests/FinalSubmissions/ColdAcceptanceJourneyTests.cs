@@ -12,7 +12,7 @@ namespace AIPMS.IntegrationTests.FinalSubmissions;
 
 public sealed partial class FinalSubmissionEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Real_final_and_cold_upload_lock_committee_scoring_readback_are_separate_evidence_packages()
     {
         using var app = new Factory(database);

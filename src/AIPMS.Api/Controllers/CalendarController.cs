@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,8 +38,16 @@ public sealed class CalendarController(ICalendarService service) : ControllerBas
         if (effectiveTo <= effectiveFrom)
             effectiveTo = effectiveFrom.AddDays(90);
 
-        var data = await service.GetAsync(effectiveFrom, effectiveTo, null, 200, sourceType, ct);
-        var ics = BuildIcs(data);
+        var allItems = new List<CalendarItemDto>();
+        string? cursor = null;
+        for (var page = 0; page < 10; page++)
+        {
+            var data = await service.GetAsync(effectiveFrom, effectiveTo, cursor, 100, sourceType, ct);
+            allItems.AddRange(data.Items);
+            if (!data.HasMore || string.IsNullOrWhiteSpace(data.NextCursor)) break;
+            cursor = data.NextCursor;
+        }
+        var ics = BuildIcs(new CalendarResponseDto(allItems, null, false, true));
         var bytes = Encoding.UTF8.GetBytes(ics);
         return File(bytes, "text/calendar; charset=utf-8", "ai-pms-calendar.ics");
     }
@@ -79,5 +88,6 @@ public sealed class CalendarController(ICalendarService service) : ControllerBas
             .Replace(";", "\\;")
             .Replace(",", "\\,")
             .Replace("\r\n", "\\n")
+            .Replace("\r", "\\n")
             .Replace("\n", "\\n");
 }

@@ -6,7 +6,7 @@
 {"id": "q06", "type": "in_scope", "style": "bilingual", "query": "How do interdisciplinary teams combining two majors assign Lead Department and mentor?", "relevant_ids": ["team-02"]}
 {"id": "q07", "type": "in_scope", "style": "paraphrase", "query": "Muốn thay nhóm trưởng mới thì cần tỷ lệ đồng ý bao nhiêu trong nhóm?", "relevant_ids": ["team-04"]}
 {"id": "q08", "type": "in_scope", "style": "paraphrase", "query": "Thành viên lười không làm việc và nghỉ họp liên tục bị cảnh cáo khi nào?", "relevant_ids": ["team-05"]}
-{"id": "q09", "type": "in_scope", "style": "bilingual", "query": "How much can peer evaluation adjust an individual student's final score?", "relevant_ids": ["team-06"]}
+{"id": "q09", "type": "in_scope", "style": "bilingual", "query": "How does Milestone 4 Champion Box Voting allocate 100 points and protect student anonymity?", "relevant_ids": ["team-06"]}
 {"id": "q10", "type": "in_scope", "style": "paraphrase", "query": "Một thầy cô được nhận hướng dẫn nhiều nhất mấy nhóm trong một kỳ?", "relevant_ids": ["sup-01"]}
 {"id": "q11", "type": "in_scope", "style": "no_diacritic", "query": "moi tuan nhom phai hop voi giang vien huong dan may buoi", "relevant_ids": ["sup-02"]}
 {"id": "q12", "type": "in_scope", "style": "paraphrase", "query": "Cố vấn chuyên môn ngành phụ có quyền quyết định quản trị chung cả dự án không?", "relevant_ids": ["sup-03"]}
@@ -27,7 +27,7 @@
 {"id": "q27", "type": "in_scope", "style": "paraphrase", "query": "Nộp bài trễ vài tiếng sau deadline bị trừ mấy điểm?", "relevant_ids": ["sub-03"]}
 {"id": "q28", "type": "in_scope", "style": "paraphrase", "query": "Nếu bị ốm nhập viện thì có xin gia hạn hạn nộp cuối được không?", "relevant_ids": ["sub-04"]}
 {"id": "q29", "type": "in_scope", "style": "no_diacritic", "query": "dung luong file pdf toi da duoc upload len he thong la bao nhieu mb", "relevant_ids": ["sub-05"]}
-{"id": "q30", "type": "in_scope", "style": "bilingual", "query": "Final thesis grade weighting breakdown across supervisor, cold reviewer, and defense committee", "relevant_ids": ["eval-01"]}
+{"id": "q30", "type": "in_scope", "style": "bilingual", "query": "How does AI-PMS V5 separate responsibilities across FLM, EduNext, and FAP portals?", "relevant_ids": ["eval-01"]}
 {"id": "q31", "type": "in_scope", "style": "paraphrase", "query": "Điểm tối thiểu để đậu đồ án tốt nghiệp và điểm liệt thành phần là bao nhiêu?", "relevant_ids": ["eval-03"]}
 {"id": "q32", "type": "in_scope", "style": "paraphrase", "query": "Hai giảng viên chấm lệch nhau trên 2 điểm thì hội đồng xử lý sao?", "relevant_ids": ["eval-06"]}
 {"id": "q33", "type": "in_scope", "style": "bilingual", "query": "Defense session duration allocation for slides, live product demo, and Q&A", "relevant_ids": ["def-02"]}

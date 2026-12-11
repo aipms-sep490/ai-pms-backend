@@ -41,9 +41,7 @@ public sealed class EduNextSubmissionReminderService(
                 p.Id,
                 p.Code,
                 p.Title,
-                p.TeamId,
-                SemesterId = p.Team.AcademicSemesterId,
-                OrganizationId = p.Team.AcademicSemester.OrganizationId
+                p.TeamId
             })
             .SingleOrDefaultAsync(ct);
 
@@ -52,10 +50,15 @@ public sealed class EduNextSubmissionReminderService(
         var latestSubmission = await db.Set<FinalSubmission>().AsNoTracking()
             .Where(fs => fs.ProjectId == projectId)
             .OrderByDescending(fs => fs.Id)
-            .Select(fs => new { fs.Id, fs.EdunextSubmittedAt })
+            .Select(fs => new { fs.Id, fs.SubmittedAt, fs.EdunextSubmittedAt })
             .FirstOrDefaultAsync(ct);
 
         if (latestSubmission is null || latestSubmission.EdunextSubmittedAt.HasValue)
+            return false;
+
+        // Spec V5-POL-02: Only send follow-up reminder once >= 24 hours have elapsed since final confirmation without receipt
+        var reminderDelayHours = Math.Clamp(config.GetValue("EduNextReminder:DelayHours", 24), 1, 168);
+        if (latestSubmission.SubmittedAt > nowUtc.AddHours(-reminderDelayHours))
             return false;
 
         var occurrenceKey = BuildOccurrenceKey(projectId, nowUtc);
@@ -78,15 +81,8 @@ public sealed class EduNextSubmissionReminderService(
 
         if (leaderIds.Count == 0) return false;
 
-        var eduNextUrl = await db.ExternalPortalConfigs.AsNoTracking()
-            .Where(c => c.OrganizationId == project.OrganizationId
-                && c.AcademicSemesterId == project.SemesterId
-                && c.PortalType == "EDUNEXT")
-            .OrderByDescending(c => c.DepartmentId.HasValue)
-            .ThenByDescending(c => c.UpdatedAt)
-            .Select(c => c.Url)
-            .FirstOrDefaultAsync(ct)
-            ?? (config["ExternalPortals:EduNextUrl"] is { Length: > 0 } cfg ? cfg : "https://fu-edunext.fpt.edu.vn");
+        var portals = await ExternalPortalUrlResolver.ResolveForProjectAsync(db, config, projectId, null, ct);
+        var eduNextUrl = portals.EduNextUrl;
 
         var title = $"Nhắc nộp biên nhận EduNext — {project.Code}";
         var content = $"Đồ án \"{project.Title}\" ({project.Code}) đã xác nhận hồ sơ cuối kỳ nhưng chưa cập nhật biên nhận nộp trên cổng EduNext. Vui lòng hoàn tất nộp bài tại {eduNextUrl} và dán link biên nhận vào AI-PMS.";

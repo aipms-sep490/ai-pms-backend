@@ -337,7 +337,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         else if (reportEvent)
         {
             var supervisorUserIds = await context.SupervisorAssignments
-                .Where(a => a.ProjectId == projectId && a.EndedAt == null)
+                .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY")
                 .Select(a => a.SupervisorProfile.UserId)
                 .ToListAsync(ct);
 
@@ -443,15 +443,11 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         var extraDetails = await LoadMessageDetailsAsync(
             reportSource, feedbackSource, evaluationAssignmentSource, evaluationSource,
             finalSubmissionSource, supervisorRequestSource, leaderChangeSource, replacementMeta, ct);
-        if (projectActivatedEvent)
+        if (projectActivatedEvent && projectId.HasValue)
         {
-            var flmUrl = await context.ExternalPortalConfigs.AsNoTracking()
-                .Where(c => c.OrganizationId == teamScope.OrganizationId && c.PortalType == "FLM")
-                .OrderByDescending(c => c.DepartmentId.HasValue)
-                .ThenByDescending(c => c.UpdatedAt)
-                .Select(c => c.Url)
-                .FirstOrDefaultAsync(ct) ?? "https://flm.fpt.edu.vn";
-            extraDetails = extraDetails with { FlmUrl = flmUrl };
+            var portals = await Services.V52.ExternalPortalUrlResolver.ResolveForProjectAsync(
+                context, null, projectId.Value, null, ct);
+            extraDetails = extraDetails with { FlmUrl = portals.FlmUrl };
         }
         var (title, content) = BuildMessage(
             notification.Kind, isColdEvaluation, projectInfo?.Code, projectInfo?.Title,

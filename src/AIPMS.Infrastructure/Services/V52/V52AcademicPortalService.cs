@@ -10,8 +10,10 @@ using AIPMS.Application.Common.Security;
 using AIPMS.Application.Features.Projects.Abstractions;
 using AIPMS.Application.Features.V52;
 using AIPMS.Application.Features.V52.Abstractions;
+using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -28,9 +30,6 @@ public sealed class V52AcademicPortalService(
 {
     private long ActorId => current.IsAuthenticated && current.UserId is long id ? id : throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
-
-    private string DefaultUrl(string key, string fallback) =>
-        config[$"ExternalPortals:{key}"] is { Length: > 0 } configured ? configured : fallback;
 
     public async Task<ExternalResultDto> GetExternalResultAsync(long projectId, CancellationToken ct = default)
     {
@@ -59,12 +58,20 @@ public sealed class V52AcademicPortalService(
             throw new ValidationException(new Dictionary<string, string[]> { ["url"] = ["Portal URL must be a valid https:// URL."] });
 
         var actor = await db.Users.AsNoTracking()
-            .Where(u => u.Id == ActorId)
+            .Where(u => u.Id == ActorId && u.Status == "ACTIVE")
             .Select(u => new { u.Id, u.DepartmentId, OrganizationId = u.Department != null ? (long?)u.Department.OrganizationId : null })
             .SingleOrDefaultAsync(ct) ?? throw new ForbiddenException();
 
         if (!actor.DepartmentId.HasValue || !actor.OrganizationId.HasValue)
             throw new ForbiddenException("Department scope is required.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var semesterOrgId = await db.AcademicSemesters.AsNoTracking()
+            .Where(s => s.Id == request.AcademicSemesterId)
+            .Select(s => (long?)s.OrganizationId)
+            .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("AcademicSemester", request.AcademicSemesterId);
+
+        if (semesterOrgId != actor.OrganizationId.Value)
+            throw new ForbiddenException("Academic semester does not belong to your organization.", WorkflowErrorCodes.ScopeAccessDenied);
 
         if (request.DepartmentId.HasValue && request.DepartmentId.Value != actor.DepartmentId.Value)
             throw new ForbiddenException("Cannot configure external portals outside your department.", WorkflowErrorCodes.ScopeAccessDenied);
@@ -80,7 +87,7 @@ public sealed class V52AcademicPortalService(
         }
 
         var targetDeptId = request.DepartmentId ?? actor.DepartmentId;
-        var existing = await db.ExternalPortalConfigs.SingleOrDefaultAsync(x =>
+        var existing = await db.ExternalPortalConfigs.FirstOrDefaultAsync(x =>
             x.OrganizationId == actor.OrganizationId.Value &&
             x.AcademicSemesterId == request.AcademicSemesterId &&
             x.DepartmentId == targetDeptId &&
@@ -89,6 +96,9 @@ public sealed class V52AcademicPortalService(
 
         if (existing is null)
         {
+            if (!string.IsNullOrWhiteSpace(request.ConcurrencyToken))
+                throw new ConflictException("Portal config does not exist for supplied concurrency token.", WorkflowErrorCodes.StaleConcurrencyToken);
+
             existing = new ExternalPortalConfig
             {
                 OrganizationId = actor.OrganizationId.Value,
@@ -106,6 +116,10 @@ public sealed class V52AcademicPortalService(
         }
         else
         {
+            if (!string.IsNullOrWhiteSpace(request.ConcurrencyToken)
+                && (!Guid.TryParse(request.ConcurrencyToken, out var parsed) || parsed != existing.ConcurrencyToken))
+                throw new ConflictException("External portal configuration changed concurrently. Reload and retry.", WorkflowErrorCodes.StaleConcurrencyToken);
+
             existing.Url = url;
             existing.Label = request.Label?.Trim();
             existing.UpdatedBy = ActorId;
@@ -113,7 +127,15 @@ public sealed class V52AcademicPortalService(
             existing.ConcurrencyToken = Guid.NewGuid();
         }
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            throw new ConflictException("External portal configuration was updated concurrently. Retry.", WorkflowErrorCodes.StaleConcurrencyToken);
+        }
+
         await audit.RecordAsync(new AuditEntry(ActorId, "EXTERNAL_PORTAL_UPSERTED", "EXTERNAL_PORTAL_CONFIG", existing.Id,
             new Dictionary<string, object?> { ["portalType"] = portalType, ["url"] = url, ["semesterId"] = request.AcademicSemesterId }), ct);
 
@@ -158,15 +180,37 @@ public sealed class V52AcademicPortalService(
         if (!current.Roles.Contains(AppRoles.DepartmentStaff))
             throw new ForbiddenException("Only lead department staff can complete defense in batch.", WorkflowErrorCodes.ScopeAccessDenied);
 
-        var actorDeptId = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.DepartmentId).SingleOrDefaultAsync(ct)
-            ?? throw new ForbiddenException("Department scope is required.", WorkflowErrorCodes.ScopeAccessDenied);
+        var actor = await db.Users.AsNoTracking()
+            .Where(u => u.Id == ActorId && u.Status == "ACTIVE")
+            .Select(u => new { u.DepartmentId, OrganizationId = u.Department != null ? (long?)u.Department.OrganizationId : null })
+            .SingleOrDefaultAsync(ct);
 
-        var period = await db.ProjectPeriods.AsNoTracking().SingleOrDefaultAsync(p => p.Id == periodId, ct)
+        if (actor?.DepartmentId is null || !actor.OrganizationId.HasValue)
+            throw new ForbiddenException("Department scope is required.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var period = await db.ProjectPeriods.AsNoTracking()
+            .Include(p => p.AcademicSemester)
+            .SingleOrDefaultAsync(p => p.Id == periodId, ct)
             ?? throw new NotFoundException("ProjectPeriod", periodId);
 
-        var candidates = await db.Projects
-            .Where(p => p.Team.AcademicSemesterId == period.AcademicSemesterId && p.Status == "FINAL_SUBMISSION")
-            .ToListAsync(ct);
+        if (period.AcademicSemester.OrganizationId != actor.OrganizationId.Value)
+            throw new ForbiddenException("Project period does not belong to your organization.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        IQueryable<Persistence.Generated.Models.Project> query = db.Projects
+            .Where(p => p.Team.AcademicSemesterId == period.AcademicSemesterId && p.Status == "FINAL_SUBMISSION");
+
+        if (string.Equals(period.PeriodType, "FINAL_SUBMISSION", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query.Where(p => db.Set<FinalSubmission>().Any(fs => fs.ProjectId == p.Id && fs.ProjectPeriodId == periodId));
+        }
+        else if (string.Equals(period.PeriodType, "REGISTRATION", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query.Where(p =>
+                (p.Topic != null && p.Topic.ProjectPeriodId == periodId)
+                || db.Set<ProjectRegistrationSnapshot>().Any(s => s.ProjectId == p.Id && s.ProjectPeriodId == periodId));
+        }
+
+        var candidates = await query.ToListAsync(ct);
 
         var completedIds = new List<long>();
         var skipped = 0;
@@ -175,7 +219,7 @@ public sealed class V52AcademicPortalService(
         foreach (var p in candidates)
         {
             var leadDeptId = await projects.GetLeadDepartmentIdAsync(p.Id, ct);
-            if (leadDeptId != actorDeptId)
+            if (leadDeptId != actor.DepartmentId.Value)
             {
                 skipped++;
                 continue;
@@ -261,39 +305,116 @@ public sealed class V52AcademicPortalService(
         if (string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length < 5)
             throw new ValidationException(new Dictionary<string, string[]> { ["reason"] = ["A reason of at least 5 characters is required."] });
 
-        var actorDeptId = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.DepartmentId).SingleOrDefaultAsync(ct)
-            ?? throw new ForbiddenException("Department scope is required.", WorkflowErrorCodes.ScopeAccessDenied);
+        var actor = await db.Users.AsNoTracking()
+            .Where(u => u.Id == ActorId && u.Status == "ACTIVE")
+            .Select(u => new { u.DepartmentId, OrganizationId = u.Department != null ? (long?)u.Department.OrganizationId : null })
+            .SingleOrDefaultAsync(ct);
+        if (actor?.DepartmentId is null || !actor.OrganizationId.HasValue)
+            throw new ForbiddenException("Department scope is required.", WorkflowErrorCodes.ScopeAccessDenied);
 
-        var team = await db.Teams.Include(t => t.TeamMembers).Include(t => t.Project)
+        var team = await db.Teams
+            .Include(t => t.AcademicSemester)
+            .Include(t => t.TeamMembers).ThenInclude(tm => tm.User)
+            .Include(t => t.Project)
             .SingleOrDefaultAsync(t => t.Id == teamId, ct)
             ?? throw new NotFoundException("Team", teamId);
+
+        if (team.AcademicSemester.OrganizationId != actor.OrganizationId.Value)
+            throw new ForbiddenException("Cannot assign orphan student to a team outside your organization.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        if (string.Equals(team.Status, "DISBANDED", StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException("Cannot assign orphan student to a disbanded team.");
 
         if (team.Project is not null && team.Project.Status != "DRAFT")
             throw new ConflictException("Cannot assign orphan student to a team that already submitted a project proposal.", WorkflowErrorCodes.TeamHasActiveProject);
 
         var student = await db.Users.AsNoTracking()
-            .SingleOrDefaultAsync(u => u.Id == request.StudentUserId && u.Status == "ACTIVE", ct)
+            .Where(u => u.Id == request.StudentUserId && u.Status == "ACTIVE")
+            .Select(u => new
+            {
+                u.Id,
+                u.DepartmentId,
+                u.MajorId,
+                u.AcademicProfileStatus,
+                IsStudent = u.UserRoleUsers.Any(r => r.Role.Code == "STUDENT")
+            })
+            .SingleOrDefaultAsync(ct)
             ?? throw new NotFoundException("Student", request.StudentUserId);
+
+        if (!student.IsStudent)
+            throw new DomainException("Target user must have the STUDENT role.", WorkflowErrorCodes.ScopeAccessDenied);
 
         if (student.AcademicProfileStatus != "VERIFIED")
             throw new ConflictException("Student academic profile must be VERIFIED before team assignment.");
 
-        if (student.DepartmentId != actorDeptId)
+        if (student.DepartmentId != actor.DepartmentId.Value)
             throw new ForbiddenException("Department staff can only assign orphan students belonging to their own department.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        if (!student.MajorId.HasValue)
+            throw new DomainException("Student must have an assigned major.", WorkflowErrorCodes.MajorNotInTeamScope);
 
         var alreadyInActiveTeam = await db.TeamMembers.AsNoTracking()
             .AnyAsync(tm => tm.UserId == student.Id && tm.LeftAt == null && tm.Team.AcademicSemesterId == team.AcademicSemesterId && tm.Team.Status != "DISBANDED", ct);
         if (alreadyInActiveTeam)
             throw new ConflictException("Student is already in an active team for this semester.", WorkflowErrorCodes.StudentAlreadyInTeam);
 
+        // Enforce team academic scope, max_members, and major quota (Spec 3.1.C / V5-POL-03)
+        var activeMembers = team.TeamMembers.Where(tm => tm.LeftAt == null).ToList();
+        var teamConfig = await db.Set<TeamAcademicConfiguration>().AsNoTracking()
+            .Include(c => c.Requirements)
+            .SingleOrDefaultAsync(c => c.TeamId == team.Id, ct);
+
+        var maxMembers = await db.ProjectPeriods.AsNoTracking()
+            .Where(p => p.AcademicSemesterId == team.AcademicSemesterId && p.PeriodType == "REGISTRATION" && p.MaxTeamSize != null)
+            .OrderByDescending(p => p.Id)
+            .Select(p => p.MaxTeamSize)
+            .FirstOrDefaultAsync(ct) ?? 5;
+
+        if (teamConfig is not null)
+        {
+            var reqMajorIds = teamConfig.Requirements.Select(r => r.MajorId).ToArray();
+            var reqDeptIds = await db.Majors.AsNoTracking()
+                .Where(m => reqMajorIds.Contains(m.Id))
+                .Select(m => m.DepartmentId)
+                .Distinct()
+                .ToArrayAsync(ct);
+
+            if (teamConfig.LeadDepartmentId != actor.DepartmentId.Value && !reqDeptIds.Contains(actor.DepartmentId.Value))
+                throw new ForbiddenException("Your department is not within this team's academic scope.", WorkflowErrorCodes.ScopeAccessDenied);
+
+            var matchingReq = teamConfig.Requirements.SingleOrDefault(r => r.MajorId == student.MajorId.Value);
+            if (matchingReq is null)
+                throw new DomainException("Ngành của sinh viên không nằm trong cơ cấu chuyên ngành của nhóm.", WorkflowErrorCodes.MajorNotInTeamScope);
+
+            var sameMajorCount = activeMembers.Count(m => m.User?.MajorId == student.MajorId.Value);
+            if (sameMajorCount + 1 > matchingReq.MaxMembers)
+                throw new ConflictException($"Chỉ tiêu thành viên cho ngành này trong nhóm đã đầy ({sameMajorCount}/{matchingReq.MaxMembers}).", WorkflowErrorCodes.MajorQuotaFull);
+        }
+        else
+        {
+            var leader = activeMembers.FirstOrDefault(m => m.IsLeader) ?? activeMembers.FirstOrDefault();
+            if (leader?.User is not null)
+            {
+                if (leader.User.DepartmentId.HasValue && leader.User.DepartmentId.Value != actor.DepartmentId.Value)
+                    throw new ForbiddenException("Department staff can only assign students to teams within their own department scope.", WorkflowErrorCodes.ScopeAccessDenied);
+                if (leader.User.MajorId.HasValue && leader.User.MajorId.Value != student.MajorId.Value)
+                    throw new DomainException("Ngành của sinh viên không khớp chuyên ngành của nhóm đơn ngành.", WorkflowErrorCodes.MajorNotInTeamScope);
+            }
+        }
+
+        if (activeMembers.Count + 1 > maxMembers)
+            throw new ConflictException($"Nhóm đã đạt số lượng thành viên tối đa ({activeMembers.Count}/{maxMembers}).", WorkflowErrorCodes.MajorQuotaFull);
+
         var now = Now;
         db.TeamMembers.Add(new Persistence.Generated.Models.TeamMember
         {
             TeamId = team.Id,
+            AcademicSemesterId = team.AcademicSemesterId,
             UserId = student.Id,
             IsLeader = false,
             JoinedAt = now,
-            CreatedAt = now
+            CreatedAt = now,
+            MembershipGeneration = Guid.NewGuid()
         });
         await db.SaveChangesAsync(ct);
 
@@ -306,37 +427,10 @@ public sealed class V52AcademicPortalService(
 
     private async Task<ExternalPortalsDto> ResolvePortalsForProjectAsync(long projectId, CancellationToken ct)
     {
-        var proj = await db.Projects.AsNoTracking()
-            .Where(p => p.Id == projectId)
-            .Select(p => new
-            {
-                SemesterId = p.Team.AcademicSemesterId,
-                OrganizationId = p.Team.AcademicSemester.OrganizationId,
-                MajorIds = p.ProjectMajors.Select(pm => pm.MajorId).ToArray(),
-                DepartmentIds = p.ProjectMajors.Select(pm => pm.Major.DepartmentId).ToArray()
-            })
-            .SingleOrDefaultAsync(ct) ?? throw new NotFoundException("Project", projectId);
-
+        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
+            throw new NotFoundException("Project", projectId);
         var leadDeptId = await projects.GetLeadDepartmentIdAsync(projectId, ct);
-        var configs = await db.ExternalPortalConfigs.AsNoTracking()
-            .Where(c => c.OrganizationId == proj.OrganizationId && c.AcademicSemesterId == proj.SemesterId)
-            .ToListAsync(ct);
-
-        (string Url, string? Label) Pick(string portalType, string defaultKey, string fallback)
-        {
-            var ofType = configs.Where(c => c.PortalType == portalType).ToArray();
-            var match = ofType.FirstOrDefault(c => c.MajorId.HasValue && proj.MajorIds.Contains(c.MajorId.Value))
-                ?? ofType.FirstOrDefault(c => c.MajorId == null && c.DepartmentId == leadDeptId)
-                ?? ofType.FirstOrDefault(c => c.MajorId == null && c.DepartmentId.HasValue && proj.DepartmentIds.Contains(c.DepartmentId.Value))
-                ?? ofType.FirstOrDefault(c => c.MajorId == null && c.DepartmentId == null);
-            return match is not null ? (match.Url, match.Label) : (DefaultUrl(defaultKey, fallback), null);
-        }
-
-        var flm = Pick("FLM", "FlmUrl", "https://flm.fpt.edu.vn");
-        var edunext = Pick("EDUNEXT", "EduNextUrl", "https://fu-edunext.fpt.edu.vn");
-        var fap = Pick("FAP", "FapUrl", "https://fap.fpt.edu.vn");
-
-        return new ExternalPortalsDto(flm.Url, edunext.Url, fap.Url, flm.Label, edunext.Label, fap.Label);
+        return await ExternalPortalUrlResolver.ResolveForProjectAsync(db, config, projectId, leadDeptId, ct);
     }
 
     private async Task EnsureCanReadProjectAsync(long projectId, CancellationToken ct)
@@ -347,7 +441,8 @@ public sealed class V52AcademicPortalService(
             .SingleOrDefaultAsync(ct) ?? throw new ForbiddenException();
 
         var isAdmin = current.Roles.Contains(AppRoles.Admin);
-        var canView = await projects.CanUserViewProjectAsync(projectId, ActorId, isAdmin, actor.DepartmentId, ct);
+        var staffScopeDeptId = current.Roles.Contains(AppRoles.DepartmentStaff) ? actor.DepartmentId : null;
+        var canView = await projects.CanUserViewProjectAsync(projectId, ActorId, isAdmin, staffScopeDeptId, ct);
         if (!canView)
             throw new ForbiddenException("You do not have access to this project.", WorkflowErrorCodes.ScopeAccessDenied);
     }
@@ -361,5 +456,13 @@ public sealed class V52AcademicPortalService(
         var leadDeptId = await projects.GetLeadDepartmentIdAsync(projectId, ct);
         if (!actorDeptId.HasValue || actorDeptId != leadDeptId)
             throw new ForbiddenException("Only lead department staff can perform this operation.", WorkflowErrorCodes.ScopeAccessDenied);
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+            if (cur is SqlException { Number: 2601 or 2627 })
+                return true;
+        return false;
     }
 }

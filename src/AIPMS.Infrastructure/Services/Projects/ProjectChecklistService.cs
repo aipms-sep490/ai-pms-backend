@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using AIPMS.Application.Abstractions.Auditing;
 using AIPMS.Application.Abstractions.Security;
 using AIPMS.Application.Common.Exceptions;
+using AIPMS.Application.Features.PeerEvaluations;
 using AIPMS.Application.Features.ProjectChecklists;
 using AIPMS.Application.Features.ProjectChecklists.Abstractions;
 using AIPMS.Domain.Exceptions;
@@ -16,6 +17,8 @@ using AIPMS.Domain.Teams;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using M = AIPMS.Infrastructure.Persistence.Generated.Models;
 
 namespace AIPMS.Infrastructure.Services.Projects;
@@ -24,7 +27,9 @@ internal sealed partial class ProjectChecklistService(
     AipmsDbContext db,
     ICurrentUser currentUser,
     IAuditTrail auditTrail,
-    TimeProvider clock) : IProjectChecklistService
+    TimeProvider clock,
+    IConfiguration? config = null,
+    IOptions<PeerEvaluationSettings>? peerSettings = null) : IProjectChecklistService
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
     private long ActorId => currentUser.IsAuthenticated && currentUser.UserId.HasValue

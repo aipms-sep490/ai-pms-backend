@@ -202,12 +202,14 @@ public sealed class ProjectChecklistAuthorizationTests(EvaluationDraftDatabaseFi
         var staffDiff = await Body<ChecklistDiffPreviewDto>(await leadStaff.GetAsync($"/api/v1/projects/{s.ProjectId}/checklists/{draftChk.Id}/diff"));
         Assert.Equal(draftChk.Id, staffDiff.ChecklistId);
 
-        // Publish + record advisory & reviewer scores
+        // Publish + record advisory evaluation (reviewer-score is decommissioned 410 in V5.2)
         await Body<ProjectGateChecklistDto>(await leadStaff.PostAsync($"/api/v1/projects/{s.ProjectId}/checklists/{draftChk.Id}/publish", null));
         await Body<ProjectGateChecklistDto>(await primarySup.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{draftChk.Id}/advisory",
             new SubmitAdvisoryEvaluationRequest([new("IT-01", "READY", "Secret advisor note")], "RECOMMEND_DEFENSE")));
-        await Body<ProjectGateChecklistDto>(await activeReviewer.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{draftChk.Id}/reviewer-score",
-            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Secret reviewer note")], "RECOMMEND_DEFENSE")));
+        var decommissionedReviewerScore = await activeReviewer.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/checklists/{draftChk.Id}/reviewer-score",
+            new SubmitReviewerEvaluationRequest([new("IT-01", 1.0m, "Secret reviewer note")], "RECOMMEND_DEFENSE"));
+        Assert.Equal(HttpStatusCode.Gone, decommissionedReviewerScore.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.FeatureDecommissionedV5, await ReadProblemCode(decommissionedReviewerScore));
 
         // 3. Negative (IDOR on PUBLISHED): Unrelated student, unrelated lecturer, other-dept staff STILL get 403 SCOPE_ACCESS_DENIED
         foreach (var rogue in new[] { unrelatedStudent, unrelatedLecturer, otherStaffClient })
@@ -235,13 +237,12 @@ public sealed class ProjectChecklistAuthorizationTests(EvaluationDraftDatabaseFi
             Assert.Null(item.AdvisoryNotes);
         });
 
-        // 6. Positive: Lead Staff, Primary Supervisor, and Active Reviewer read full unmasked scores -> 200 OK
+        // 6. Positive: Lead Staff, Primary Supervisor, and Active Reviewer read full unmasked advisory notes -> 200 OK
         foreach (var allowed in new[] { leadStaff, primarySup, activeReviewer })
         {
             var fullView = await Body<ProjectGateChecklistDto>(await allowed.GetAsync($"/api/v1/projects/{s.ProjectId}/review-gates/G1/checklist"));
-            Assert.Equal(10.00m, fullView.ScoreSummary!.NormalizedScoreOutOf10);
-            Assert.Equal("RECOMMEND_DEFENSE", fullView.ReviewerRecommendation);
-            Assert.Contains(fullView.Items, i => i.ReviewerNotes == "Secret reviewer note");
+            Assert.Equal("RECOMMEND_DEFENSE", fullView.AdvisorRecommendation);
+            Assert.Contains(fullView.Items, i => i.AdvisoryNotes == "Secret advisor note");
         }
     }
 

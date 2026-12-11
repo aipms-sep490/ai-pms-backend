@@ -65,14 +65,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var nextDeadline = gateMeta?.Status == "REVISION_REQUIRED"
             ? (gateMeta.RevisionDueAt ?? gateMeta.WindowEnd)
             : (gateMeta?.SubmissionDueAt ?? gateMeta?.WindowEnd);
-        var flmUrl = await db.Projects.AsNoTracking()
-            .Where(p => p.Id == projectId)
-            .SelectMany(p => db.ExternalPortalConfigs.AsNoTracking()
-                .Where(c => c.AcademicSemesterId == p.Team.AcademicSemesterId && c.PortalType == "FLM")
-                .OrderByDescending(c => c.DepartmentId.HasValue)
-                .ThenByDescending(c => c.UpdatedAt)
-                .Select(c => c.Url))
-            .FirstOrDefaultAsync(ct) ?? "https://flm.fpt.edu.vn";
+        var flmUrl = (await V52.ExternalPortalUrlResolver.ResolveForProjectAsync(db, null, projectId, null, ct)).FlmUrl;
         var lead = projectFull is null ? eventName : $"Đồ án {projectFull}: {eventName}";
         var content = NotificationDetailFormatter.BuildBody(
             lead,

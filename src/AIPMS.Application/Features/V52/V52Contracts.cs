@@ -22,7 +22,8 @@ public sealed record UpsertExternalPortalRequest(
     long? MajorId,
     string PortalType,
     string Url,
-    string? Label = null);
+    string? Label = null,
+    string? ConcurrencyToken = null);
 
 public sealed record ExternalPortalConfigDto(
     long Id,

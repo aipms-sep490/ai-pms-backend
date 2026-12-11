@@ -407,7 +407,7 @@ public sealed class CoreWorkflowHardeningIntegrationTests(EvaluationDraftDatabas
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task ColdDeadlineExtend_And_ColdReuseFile_EndToEnd()
     {
         using var app = new HardeningFactory(database);
@@ -537,7 +537,7 @@ public sealed class CoreWorkflowHardeningIntegrationTests(EvaluationDraftDatabas
         Assert.Equal(2, reused2.Files.Count);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task IndividualProcessScores_BatchSave_BatchFinalize_And_ReopenLock_EndToEnd()
     {
         using var app = new HardeningFactory(database);

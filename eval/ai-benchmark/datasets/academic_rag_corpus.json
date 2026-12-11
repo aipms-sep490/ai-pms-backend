@@ -70,8 +70,8 @@
     {
       "id": "team-06",
       "doc": "Quy định Tổ chức Nhóm Đồ án",
-      "heading": "Điều 12. Đánh giá đồng đội (Peer Evaluation)",
-      "content": "Cuối mỗi mốc kiểm duyệt lớn, sinh viên thực hiện đánh giá ẩn danh mức độ đóng góp của các thành viên trong nhóm. Kết quả đánh giá đồng đội được dùng để điều chỉnh hệ số điểm cá nhân tối đa ±15%."
+      "heading": "Điều 12. Đánh giá đồng đội (Champion Box Voting Mốc 4)",
+      "content": "Sau khi vượt qua Chặng 3 (Mốc 4), sinh viên thực hiện bỏ phiếu kín phân bổ quỹ 100 điểm đóng góp cho các thành viên khác và bình chọn 1 Thành viên xuất sắc nhất (Champion). Kết quả hoàn toàn ẩn danh giữa sinh viên và là căn cứ tham khảo cho Giảng viên hướng dẫn, không quy đổi thành điểm số chính thức."
     },
     {
       "id": "sup-01",
@@ -255,15 +255,15 @@
     },
     {
       "id": "eval-01",
-      "doc": "Quy chế Chấm điểm và Rubric Đồ án",
-      "heading": "Điều 43. Cơ cấu trọng số điểm tổng kết",
-      "content": "Điểm tổng kết học phần Đồ án tốt nghiệp tính theo thang điểm 10 (làm tròn 2 chữ số thập phân), gồm: Điểm quá trình của Giảng viên hướng dẫn (30%), Điểm chấm nguội phản biện độc lập (20%), và Điểm Hội đồng bảo vệ (50%)."
+      "doc": "Quy chế Thẩm định Chặng và Cổng Học vụ FPTU",
+      "heading": "Điều 43. Phân tách vận hành AI-PMS với hệ thống FLM, EduNext và FAP",
+      "content": "Trong mô hình V5 Đại học FPT, AI-PMS chỉ theo dõi tiến độ, minh chứng và nhận xét Đạt/Cần chỉnh sửa ở Chặng 1–3; đề cương biểu mẫu dẫn về cổng FLM, nộp bài cuối kỳ chính thức tại cổng EduNext và công bố điểm tốt nghiệp chính thức trên cổng FAP."
     },
     {
       "id": "eval-02",
-      "doc": "Quy chế Chấm điểm và Rubric Đồ án",
-      "heading": "Điều 44. Quy định Chấm nguội (Cold Evaluation)",
-      "content": "Trước buổi bảo vệ, ít nhất 1 Giảng viên phản biện độc lập sẽ chấm nguội quyển báo cáo và sản phẩm theo mẫu báo cáo chấm nguội (Cold Report Template) của từng chuyên ngành. Kết quả chấm nguội là căn cứ quan trọng để kiểm tra tính sẵn sàng bảo vệ."
+      "doc": "Quy chế Thẩm định Chặng và Cổng Học vụ FPTU",
+      "heading": "Điều 44. Nguyên tắc phản biện độc lập theo Chặng (Không chấm điểm số)",
+      "content": "Tại mỗi Chặng 1, Chặng 2 và Chặng 3, giảng viên phản biện độc lập (không trùng GVHD hoặc Mentor theo luật COI D17) đọc tài liệu và đưa ra nhận xét định tính kèm kết luận Đạt (PASSED) hoặc Cần chỉnh sửa (REVISION_REQUIRED); không nhập điểm số nội bộ trên AI-PMS."
     },
     {
       "id": "eval-03",

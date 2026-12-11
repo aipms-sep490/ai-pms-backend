@@ -133,7 +133,7 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
         if (await db.Set<PeerRound>().AnyAsync(r => r.ProjectId == projectId && r.Status == "OPEN", ct))
             throw new ConflictException("Close the existing round explicitly before opening another.", "PEER_ROUND_EXISTS");
 
-        var row = await BuildAndPersistRoundAsync(projectId, input.Title.Trim(), opensAt, closesAt, access.PrimaryId!.Value, "MANUAL", ct);
+        var row = await BuildAndPersistRoundAsync(projectId, input.Title.Trim(), opensAt, closesAt, access.PrimaryId!.Value, "MANUAL", "LEGACY_RATING", ct);
         return Map(row, access, await Reasons(row, access, ct));
     }, ct);
 
@@ -151,12 +151,15 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
         if (!g3Passed)
             throw new ConflictException("Chặng 3 phải ở trạng thái Đạt (PASSED) trước khi mở Đánh giá chéo (Champion Box Voting).", WorkflowErrorCodes.Gate3NotPassed);
 
-        var existing = await db.Set<PeerRound>().Include(r => r.Members)
-            .Where(r => r.ProjectId == projectId && (r.Status == "OPEN" || r.TriggerStage == "MILESTONE_4"))
+        var existingM4 = await db.Set<PeerRound>().Include(r => r.Members)
+            .Where(r => r.ProjectId == projectId && r.TriggerStage == "MILESTONE_4")
             .OrderByDescending(r => r.Id)
             .FirstOrDefaultAsync(ct);
-        if (existing is not null)
-            return Map(existing, access, existing.Status == "OPEN" ? await Reasons(existing, access, ct) : ["PEER_ROUND_NOT_OPEN"]);
+        if (existingM4 is not null)
+            return Map(existingM4, access, existingM4.Status == "OPEN" ? await Reasons(existingM4, access, ct) : ["PEER_ROUND_NOT_OPEN"]);
+
+        if (await db.Set<PeerRound>().AnyAsync(r => r.ProjectId == projectId && r.Status == "OPEN", ct))
+            throw new ConflictException("Close the existing open peer round before opening Milestone 4 Champion Box Voting.", "PEER_ROUND_EXISTS");
 
         var primaryAssignmentId = access.PrimaryId ?? await db.SupervisorAssignments.AsNoTracking()
             .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY")
@@ -166,17 +169,60 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
             throw new ConflictException("An active Primary supervisor assignment is required.", WorkflowErrorCodes.PrimarySupervisorRequired);
 
         var now = Now;
-        var row = await BuildAndPersistRoundAsync(projectId, "Đánh giá chéo Mốc 4 (Champion Box Voting)", now, now.AddDays(14), primaryAssignmentId, "MILESTONE_4", ct);
+        var row = await BuildAndPersistRoundAsync(projectId, "Đánh giá chéo Mốc 4 (Champion Box Voting)", now, now.AddDays(14), primaryAssignmentId, "MILESTONE_4", "BOX_CONSTANT_SUM_100", ct);
         return Map(row, access, row.Status == "OPEN" ? await Reasons(row, access, ct) : ["PEER_ROUND_NOT_OPEN"]);
     }, ct);
 
     private async Task<PeerRound> BuildAndPersistRoundAsync(
-        long projectId, string title, DateTime opensAt, DateTime closesAt, long primaryAssignmentId, string triggerStage, CancellationToken ct)
+        long projectId, string title, DateTime opensAt, DateTime closesAt, long primaryAssignmentId, string triggerStage, string votingMode, CancellationToken ct)
     {
         var roster = await WorkingAgreementGuard.Roster(db, projectId, ct);
         var snapshot = await db.Set<ProjectRegistrationSnapshot>().Where(s => s.ProjectId == projectId)
             .OrderByDescending(s => s.Id).Select(s => s.SnapshotJson).FirstAsync(ct);
         var frozen = ProjectAcademicScopeReader.ParseEvidence(snapshot)!;
+
+        var rosterIds = roster.Select(r => r.UserId).ToArray();
+        var userFallback = await db.Users.AsNoTracking()
+            .Where(u => rosterIds.Contains(u.Id))
+            .Select(u => new { u.Id, u.MajorId, u.DepartmentId, u.FullName })
+            .ToDictionaryAsync(u => u.Id, ct);
+
+        var roundMembers = new List<PeerRoundMember>(roster.Length);
+        foreach (var r in roster)
+        {
+            var frozenMember = frozen.Members.FirstOrDefault(m => m.UserId == r.UserId);
+            long majorId;
+            long deptId;
+            string fullName;
+            if (frozenMember is not null && frozen.MajorDepartmentIds is not null && frozen.MajorDepartmentIds.TryGetValue(frozenMember.MajorId, out var fDept))
+            {
+                majorId = frozenMember.MajorId;
+                deptId = fDept;
+                fullName = frozenMember.FullName;
+            }
+            else if (userFallback.TryGetValue(r.UserId, out var u) && u.MajorId.HasValue && u.DepartmentId.HasValue)
+            {
+                majorId = u.MajorId.Value;
+                deptId = u.DepartmentId.Value;
+                fullName = u.FullName;
+            }
+            else
+            {
+                throw new ConflictException("Current students require verified frozen major targets.", "PEER_ROSTER_PROVENANCE_UNKNOWN");
+            }
+
+            roundMembers.Add(new PeerRoundMember
+            {
+                UserId = r.UserId,
+                MajorId = majorId,
+                DepartmentId = deptId,
+                FullName = fullName,
+                TeamMemberId = r.TeamMemberId,
+                MembershipJoinedAt = r.JoinedAt,
+                MembershipGeneration = r.MembershipGeneration,
+                IsWaived = false
+            });
+        }
 
         // Anti-deadlock valve #1: < 2 active students => automatically EXEMPT (never blocks final submission)
         var isExempt = roster.Length < 2;
@@ -190,25 +236,11 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
             ClosesAt = closesAt,
             ClosedAt = isExempt ? now : null,
             TriggerStage = triggerStage,
-            VotingMode = "BOX_CONSTANT_SUM_100",
+            VotingMode = votingMode,
             CreatedAt = now,
             CreatedBy = Actor,
             PrimaryAssignmentId = primaryAssignmentId,
-            Members = roster.Select(r =>
-            {
-                var member = frozen.Members.Single(m => m.UserId == r.UserId);
-                return new PeerRoundMember
-                {
-                    UserId = r.UserId,
-                    MajorId = member.MajorId,
-                    DepartmentId = frozen.MajorDepartmentIds![member.MajorId],
-                    FullName = member.FullName,
-                    TeamMemberId = r.TeamMemberId,
-                    MembershipJoinedAt = r.JoinedAt,
-                    MembershipGeneration = r.MembershipGeneration,
-                    IsWaived = false
-                };
-            }).ToArray()
+            Members = roundMembers
         };
         db.Add(row);
         await db.SaveChangesAsync(ct);
@@ -331,11 +363,25 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
             || (i.CollabScore.HasValue && i.CollabScore is < 1 or > 5)))
             throw Invalid("Schedule, quality, and collaboration scores must be between 1 and 5.");
 
-        // Champion Box Voting validation (BOX_CONSTANT_SUM_100)
+        var row = await db.Set<PeerSubmission>().Include(s => s.Items).SingleOrDefaultAsync(s => s.RoundId == roundId && s.AuthorId == Actor, ct);
+        if (row is null)
+        {
+            if (input.ConcurrencyToken is not null) throw new ConflictException("No draft matches this token.", WorkflowErrorCodes.StaleConcurrencyToken);
+            row = new() { RoundId = roundId, AuthorId = Actor };
+            db.Add(row);
+        }
+        else
+        {
+            Token(row.ConcurrencyToken, input.ConcurrencyToken);
+            if (row.Status != "DRAFT") throw new ConflictException("Submitted peer evidence is immutable.", "PEER_SUBMITTED");
+        }
+
+        // Champion Box Voting validation (BOX_CONSTANT_SUM_100 — enforced unconditionally on Box Voting rounds)
         var activeCount = round.Members.Count(m => !m.IsWaived);
         var peerCount = Math.Max(1, activeCount - 1);
-        var usesBoxVoting = input.Items.Any(i => i.AllocationPoints.HasValue || i.IsChampionVote);
-        if (usesBoxVoting)
+        var requiresBoxVoting = string.Equals(round.VotingMode, "BOX_CONSTANT_SUM_100", StringComparison.OrdinalIgnoreCase);
+        var usesBoxVoting = requiresBoxVoting || input.Items.Any(i => i.AllocationPoints.HasValue || i.IsChampionVote);
+        if (usesBoxVoting && input.Items.Count > 0)
         {
             if (input.Items.Any(i => !i.AllocationPoints.HasValue || i.AllocationPoints.Value < 0 || i.AllocationPoints.Value > 100))
                 throw new AIPMS.Domain.Exceptions.DomainException("Each member allocation must be between 0 and 100 points.", WorkflowErrorCodes.BoxVotingSumInvalid);
@@ -350,30 +396,17 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
                         WorkflowErrorCodes.BoxVotingSumInvalid);
             }
 
-            var lowThreshold = (int)Math.Floor(70.0 / peerCount);
-            if (input.Items.Any(i => i.AllocationPoints!.Value < lowThreshold && (string.IsNullOrWhiteSpace(i.Comment) || i.Comment.Trim().Length < 30)))
+            // Exact integer check for < 70 / (N - 1) without floor rounding drift
+            if (input.Items.Any(i => i.AllocationPoints!.Value * peerCount < 70 && (string.IsNullOrWhiteSpace(i.Comment) || i.Comment.Trim().Length < 30)))
                 throw new AIPMS.Domain.Exceptions.DomainException(
-                    $"Allocations below {lowThreshold} points require an objective explanation of at least 30 characters.",
+                    $"Allocations below {Math.Round(70.0 / peerCount, 1)} points require an objective explanation of at least 30 characters.",
                     WorkflowErrorCodes.LowRatingCommentRequired);
         }
-        else if (input.Items.Any(i => i.Rating <= 2 && (string.IsNullOrWhiteSpace(i.Comment) || i.Comment.Trim().Length < 30)))
+        else if (!requiresBoxVoting && input.Items.Any(i => i.Rating <= 2 && (string.IsNullOrWhiteSpace(i.Comment) || i.Comment.Trim().Length < 30)))
         {
             throw new AIPMS.Domain.Exceptions.DomainException(
                 "Peer ratings below 50% (<= 2/5) require an objective explanation of at least 30 characters.",
                 WorkflowErrorCodes.LowRatingCommentRequired);
-        }
-
-        var row = await db.Set<PeerSubmission>().Include(s => s.Items).SingleOrDefaultAsync(s => s.RoundId == roundId && s.AuthorId == Actor, ct);
-        if (row is null)
-        {
-            if (input.ConcurrencyToken is not null) throw new ConflictException("No draft matches this token.", WorkflowErrorCodes.StaleConcurrencyToken);
-            row = new() { RoundId = roundId, AuthorId = Actor };
-            db.Add(row);
-        }
-        else
-        {
-            Token(row.ConcurrencyToken, input.ConcurrencyToken);
-            if (row.Status != "DRAFT") throw new ConflictException("Submitted peer evidence is immutable.", "PEER_SUBMITTED");
         }
 
         if (row.Id != 0)
@@ -418,14 +451,25 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
         if (!row.Items.Select(i => i.TargetUserId).Order().SequenceEqual(expectedTargets))
             throw new ConflictException("Complete every other active roster member before submission.", "PEER_INCOMPLETE");
 
-        if (round.VotingMode == "BOX_CONSTANT_SUM_100" && row.Items.Any(i => i.AllocationPoints.HasValue || i.IsChampionVote))
+        if (string.Equals(round.VotingMode, "BOX_CONSTANT_SUM_100", StringComparison.OrdinalIgnoreCase))
         {
-            var totalPoints = row.Items.Sum(i => i.AllocationPoints ?? 0);
+            if (row.Items.Any(i => !i.AllocationPoints.HasValue || i.AllocationPoints.Value < 0 || i.AllocationPoints.Value > 100))
+                throw new AIPMS.Domain.Exceptions.DomainException(
+                    "Champion Box Voting requires allocation points (0..100) for every peer.",
+                    WorkflowErrorCodes.BoxVotingSumInvalid);
+
+            var totalPoints = row.Items.Sum(i => i.AllocationPoints!.Value);
             var championVotes = row.Items.Count(i => i.IsChampionVote);
             if (totalPoints != 100 || championVotes != 1)
                 throw new AIPMS.Domain.Exceptions.DomainException(
                     $"Champion Box Voting requires total allocation = 100 and exactly 1 Champion vote.",
                     WorkflowErrorCodes.BoxVotingSumInvalid);
+
+            var submitPeerCount = Math.Max(1, expectedTargets.Length);
+            if (row.Items.Any(i => i.AllocationPoints!.Value * submitPeerCount < 70 && (string.IsNullOrWhiteSpace(i.Comment) || i.Comment.Trim().Length < 30)))
+                throw new AIPMS.Domain.Exceptions.DomainException(
+                    $"Allocations below {Math.Round(70.0 / submitPeerCount, 1)} points require an objective explanation of at least 30 characters.",
+                    WorkflowErrorCodes.LowRatingCommentRequired);
         }
 
         row.Status = "SUBMITTED";
@@ -468,12 +512,16 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
         var count = await query.LongCountAsync(ct);
         var rows = await query.Include(s => s.Items.Where(i => targets.Contains(i.TargetUserId)))
             .OrderBy(s => s.Id).Skip((page - 1) * pageSize).Take(pageSize).ToArrayAsync(ct);
-        return new(rows.Select(r => Map(r)).ToArray(), page, pageSize, count);
+        return new(rows.Select(r => Map(r, r.Items.Where(i => targets.Contains(i.TargetUserId)))).ToArray(), page, pageSize, count);
     }
 
     public async Task<BoxVotingSummaryDto> Summary(long projectId, long roundId, CancellationToken ct)
     {
         var access = await Scope(projectId, ct);
+        // Spec V5-POL-04: Preserve student anonymity — only Primary Supervisor, Mentor (scoped), and Department Staff can view summary details.
+        if (!access.PrimaryId.HasValue && !access.MentorMajorId.HasValue && !access.StaffDepartment.HasValue)
+            throw new ForbiddenException("Peer voting summary is restricted to supervisors, mentors, and department staff.", WorkflowErrorCodes.ScopeAccessDenied);
+
         var round = await Find(projectId, roundId, ct);
         var submissions = await db.Set<PeerSubmission>().AsNoTracking()
             .Include(s => s.Items)
@@ -482,14 +530,17 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
 
         var activeMembers = round.Members.Where(m => !m.IsWaived).ToList();
         var submittedAuthorIds = submissions.Select(s => s.AuthorId).ToHashSet();
-        var pendingVoterNames = activeMembers.Where(m => !submittedAuthorIds.Contains(m.UserId)).Select(m => m.FullName).ToArray();
 
         // Scope filtering for Mentor MKT (sees only own MajorId) & Participating Staff (sees own DepartmentId)
-        var broad = access.PrimaryId.HasValue || access.Lead || access.Student;
+        var broad = access.PrimaryId.HasValue || access.Lead;
         var visibleMembers = round.Members.Where(m => broad
                 || (access.MentorMajorId.HasValue && m.MajorId == access.MentorMajorId.Value)
                 || (access.StaffDepartment.HasValue && m.DepartmentId == access.StaffDepartment.Value))
             .OrderBy(m => m.UserId).ToList();
+
+        var pendingVoterNames = (broad ? activeMembers : visibleMembers.Where(m => !m.IsWaived))
+            .Where(m => !submittedAuthorIds.Contains(m.UserId))
+            .Select(m => m.FullName).ToArray();
 
         var majorCodes = await db.Majors.AsNoTracking()
             .Where(m => visibleMembers.Select(x => x.MajorId).Distinct().Contains(m.Id))

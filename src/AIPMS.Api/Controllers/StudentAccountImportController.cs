@@ -10,6 +10,7 @@ public sealed class StudentAccountImportFileRequest
 {
     public IFormFile File { get; set; } = null!;
     public long MajorId { get; set; }
+    public bool UpsertExisting { get; set; }
 }
 
 [ApiController]
@@ -30,7 +31,7 @@ public sealed class StudentAccountImportController(IStudentAccountImportService 
     {
         if (request.File is null) return BadRequest();
         await using var stream = request.File.OpenReadStream();
-        return Ok(await service.PreviewAsync(stream, request.File.FileName, request.MajorId, ct));
+        return Ok(await service.PreviewAsync(stream, request.File.FileName, request.MajorId, ct, request.UpsertExisting));
     }
 
     [HttpPost("commit")]

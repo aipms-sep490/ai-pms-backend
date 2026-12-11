@@ -26,6 +26,11 @@ public sealed class V52StageReviewSchedulesController(IV52StageReviewScheduleSer
 
     [HttpPost("api/v1/stage-review-sessions/{sessionId:long}/publish")]
     [ProducesResponseType<StageReviewSessionDto>(200)]
-    public Task<StageReviewSessionDto> Publish(long sessionId, CancellationToken ct) =>
-        service.PublishAsync(sessionId, ct);
+    public Task<StageReviewSessionDto> Publish(long sessionId, [FromBody] PublishStageReviewSessionRequest? request = null, CancellationToken ct = default) =>
+        service.PublishAsync(sessionId, request?.ConcurrencyToken, ct);
+
+    [HttpPost("api/v1/project-periods/{periodId:long}/stage-review-sessions/auto-slot")]
+    [ProducesResponseType<AutoSlotStageReviewsResultDto>(200)]
+    public Task<AutoSlotStageReviewsResultDto> AutoSlot(long periodId, [FromBody] AutoSlotStageReviewsRequest? request = null, CancellationToken ct = default) =>
+        service.AutoSlotAsync(periodId, request ?? new AutoSlotStageReviewsRequest(), ct);
 }

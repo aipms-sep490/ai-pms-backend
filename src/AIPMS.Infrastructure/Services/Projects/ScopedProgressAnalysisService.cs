@@ -24,8 +24,13 @@ internal sealed class ScopedProgressAnalysisService(AipmsDbContext db, AiActorSc
     public async Task<ProjectProgressAnalysisDto> AnalyzeAsync(long projectId, bool record, CancellationToken ct)
     {
         if (projectId <= 0) throw new ArgumentException("Project ID must be positive.");
-        // AI-PMS V5.2: Allow students on the project to read their Actionable Risk Banner.
-        _ = await access.Read(projectId, ct);
+        // AI-PMS V5.2: Allow students on the project to read their Actionable Risk Banner (GET),
+        // while keeping recorded AI risk analysis runs (POST) restricted to supervisors/department staff.
+        var preScope = await access.Read(projectId, ct);
+        if (record && preScope.IsStudent)
+            throw new ForbiddenException(
+                "Students can read their project risk banner, but cannot trigger recorded AI risk runs.",
+                WorkflowErrorCodes.ScopeAccessDenied);
         long? runId = record ? await runs.BeginAsync(projectId, "PROGRESS_ANALYSIS", null, ct) : null;
         try
         {

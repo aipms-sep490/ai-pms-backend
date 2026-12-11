@@ -27,7 +27,7 @@ public sealed class WeeklyAssessmentEndpointTests(EvaluationDraftDatabaseFixture
     private static SaveWeeklyAssessmentRequest Input(EvaluationScenario s, int week, decimal? score = 8) => new(s.Scope.Users.Student,
         week, s.RubricId, 0, [new(s.Criteria[0], score, null), new(s.Criteria[1], score * 2, null)]);
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Primary_saves_submits_and_revises_frozen_weekly_rubric_without_official_result_changes()
     {
         using var app = new WeeklyFactory(database); var (s, primaryId) = await Seed();
@@ -66,7 +66,7 @@ public sealed class WeeklyAssessmentEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal(2, await verify.AuditLogs.CountAsync(a => a.Action == "WEEKLY_ASSESSMENT_SUBMITTED" && (a.EntityId == draft.Id.ToString() || a.EntityId == correction.Id.ToString())));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Missing_scores_future_week_foreign_student_and_nonprimary_fail_closed()
     {
         using var app = new WeeklyFactory(database); var (s, primaryId) = await Seed();
@@ -89,7 +89,7 @@ public sealed class WeeklyAssessmentEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal(HttpStatusCode.Conflict, (await primary.PostAsJsonAsync(Base(s.ProjectId) + "/draft", input with { ExpectedLatestVersion = 1, ConcurrencyToken = draft.ConcurrencyToken })).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Rubric_selection_and_concurrent_draft_creation_are_scoped_and_versioned()
     {
         using var app = new WeeklyFactory(database); var (s, primaryId) = await Seed();
@@ -110,7 +110,7 @@ public sealed class WeeklyAssessmentEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Single(await db.Set<WeeklyAssessment>().Where(w => w.ProjectId == s.ProjectId).ToArrayAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Replacement_primary_creates_new_draft_and_audit_failure_rolls_back_submit()
     {
         using var app = new WeeklyFactory(database); var (s, primaryId) = await Seed();

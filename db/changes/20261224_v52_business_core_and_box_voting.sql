@@ -21,8 +21,10 @@ BEGIN
         updated_at DATETIME2(0) NOT NULL CONSTRAINT df_ext_portal_updated_at DEFAULT SYSUTCDATETIME(),
         concurrency_token UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_ext_portal_token DEFAULT NEWID()
     );
-    CREATE INDEX ix_ext_portal_lookup ON dbo.external_portal_configs(organization_id, academic_semester_id, portal_type, department_id, major_id);
+    CREATE UNIQUE INDEX uq_ext_portal_scope ON dbo.external_portal_configs(organization_id, academic_semester_id, portal_type, department_id, major_id);
 END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.external_portal_configs') AND name = N'uq_ext_portal_scope')
+    CREATE UNIQUE INDEX uq_ext_portal_scope ON dbo.external_portal_configs(organization_id, academic_semester_id, portal_type, department_id, major_id);
 
 -- 2. projects.defense_eligibility*
 IF COL_LENGTH(N'dbo.projects', N'defense_eligibility') IS NULL
@@ -156,10 +158,24 @@ BEGIN
         created_by BIGINT NOT NULL CONSTRAINT fk_dcp_created_by REFERENCES dbo.users(id),
         created_at DATETIME2(0) NOT NULL CONSTRAINT df_dcp_created_at DEFAULT SYSUTCDATETIME(),
         updated_at DATETIME2(0) NOT NULL CONSTRAINT df_dcp_updated_at DEFAULT SYSUTCDATETIME(),
-        concurrency_token UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_dcp_token DEFAULT NEWID()
+        concurrency_token UNIQUEIDENTIFIER NOT NULL CONSTRAINT df_dcp_token DEFAULT NEWID(),
+        CONSTRAINT ck_dcp_round CHECK (defense_round IN (N'MAIN', N'SECOND_DEFENSE')),
+        CONSTRAINT ck_dcp_status CHECK (status IN (N'DRAFT', N'CONFLICT_FREE', N'HAS_CONFLICTS', N'EXPORTED')),
+        CONSTRAINT ck_dcp_window CHECK (scheduled_start_at IS NULL OR scheduled_end_at IS NULL OR scheduled_start_at < scheduled_end_at),
+        CONSTRAINT uq_dcp_sem_code UNIQUE (academic_semester_id, council_code)
     );
     CREATE INDEX ix_dcp_sem_dept ON dbo.defense_council_proposals(academic_semester_id, lead_department_id);
 END;
+
+-- 11. project_action_items.meeting_action_item_id (canonical ID link for meeting action items)
+IF OBJECT_ID(N'dbo.project_action_items', N'U') IS NOT NULL AND COL_LENGTH(N'dbo.project_action_items', N'meeting_action_item_id') IS NULL
+    ALTER TABLE dbo.project_action_items ADD meeting_action_item_id BIGINT NULL;
+IF OBJECT_ID(N'dbo.project_action_items', N'U') IS NOT NULL AND OBJECT_ID(N'dbo.meeting_action_items', N'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'fk_project_action_items_meeting_action' AND parent_object_id = OBJECT_ID(N'dbo.project_action_items'))
+    EXEC(N'ALTER TABLE dbo.project_action_items ADD CONSTRAINT fk_project_action_items_meeting_action FOREIGN KEY (meeting_action_item_id) REFERENCES dbo.meeting_action_items(id)');
+IF OBJECT_ID(N'dbo.project_action_items', N'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ux_project_action_items_meeting_action' AND object_id = OBJECT_ID(N'dbo.project_action_items'))
+    EXEC(N'CREATE UNIQUE INDEX ux_project_action_items_meeting_action ON dbo.project_action_items(meeting_action_item_id) WHERE meeting_action_item_id IS NOT NULL');
 
 IF OBJECT_ID(N'dbo.defense_council_proposal_members', N'U') IS NULL
 BEGIN

@@ -19,7 +19,7 @@ public sealed class ImmutableScoreTriggersTests(EvaluationDraftDatabaseFixture d
         return (await response.Content.ReadFromJsonAsync<T>())!;
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Insert_succeeds_via_ef_UseSqlOutputClause_false_and_direct_update_or_delete_throws_sql_51009()
     {
         var s = await database.Seed(lockedSubmission: true, confirmedCommittee: true);

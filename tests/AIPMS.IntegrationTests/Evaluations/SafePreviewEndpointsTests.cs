@@ -168,7 +168,7 @@ public sealed class SafePreviewEndpointsTests(EvaluationDraftDatabaseFixture dat
         Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync($"/api/v1/files/{quarantinedFileId}/safe-preview")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Evaluation_assignment_evidence_safe_preview_enforces_assignment_authz_and_quarantine()
     {
         using var app = new PreviewFactory(database);
@@ -252,7 +252,7 @@ public sealed class SafePreviewEndpointsTests(EvaluationDraftDatabaseFixture dat
         Assert.Equal(WorkflowErrorCodes.FileQuarantined, await ReadProblemCode(quarResp));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Cold_submission_file_safe_preview_streams_8mib_zip_and_enforces_scope_and_quarantine()
     {
         using var app = new PreviewFactory(database);

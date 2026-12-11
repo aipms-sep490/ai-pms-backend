@@ -16,7 +16,7 @@ public sealed partial class EvaluationDraftEndpointTests
 {
     private static string CandidatesUrl(EvaluationScenario s) => $"/api/v1/projects/{s.ProjectId}/eligible-evaluators?periodId={s.PeriodId}";
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Candidates_respect_scope_type_active_roles_and_existing_assignments_with_stable_paging()
     {
         var s = await database.Seed();
@@ -42,7 +42,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await AssertCode(rejected, "EVALUATOR_INELIGIBLE");
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Candidates_reject_anonymous_forged_roles_outside_scope_and_invalid_pagination()
     {
         var s = await database.Seed();
@@ -60,7 +60,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Equal(HttpStatusCode.NotFound, (await staff.GetAsync($"/api/v1/projects/9223372036854775807/eligible-evaluators?periodId={s.PeriodId}")).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("package", "FINAL_PACKAGE_REQUIRED")]
     [InlineData("window", "EVALUATION_WINDOW_CLOSED")]
     [InlineData("rubric", "PUBLISHED_RUBRIC_REQUIRED")]
@@ -78,7 +78,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await AssertCode(await staff.PostAsJsonAsync(AssignUrl(s.ProjectId), new AssignEvaluatorRequest(s.Scope.Users.Lecturer, s.PeriodId, "LECTURER")), code);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Supervisor_requirement_and_stale_draft_return_explicit_codes()
     {
         var s = await database.Seed();
@@ -91,7 +91,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await AssertCode(await Save(lecturer, draft, s), "STALE_CONCURRENCY_TOKEN");
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Assignment_notifies_exact_recipient_once_and_enqueues_email_even_on_replay()
     {
         var s = await database.Seed();
@@ -115,7 +115,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Single(await verify.AuditLogs.Where(a => a.Action == "EVALUATOR_ASSIGNED" && a.EntityId == assignment.Id.ToString()).ToListAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Notification_failure_rolls_back_assignment_inbox_and_audit()
     {
         var s = await database.Seed();

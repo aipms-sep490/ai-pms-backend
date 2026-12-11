@@ -31,7 +31,7 @@ public sealed partial class EvaluationDraftEndpointTests
         return (s, assignment, await Body<EvaluationDraftDto>(await Save(lecturer, draft, s)));
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData(8.6, "PASSED")]
     [InlineData(8.61, "FAILED")]
     public async Task Result_publication_is_immutable_completes_project_and_notifies_nonleader_member(decimal threshold, string outcome)
@@ -91,7 +91,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Equal(result.PolicyConcurrencyToken, after.PolicyConcurrencyToken);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Required_weights_wait_for_every_finalization_and_freeze_revoke_and_policy()
     {
         using var app = new EvaluationFactory(database);
@@ -114,7 +114,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Equal(2, (await Body<ProjectResultDto>(await PublishResult(staff, preview))).Contributions.Count);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("student")]
     [InlineData("lecturer")]
     [InlineData("outside")]
@@ -135,7 +135,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Equal(HttpStatusCode.Forbidden, (await PublishResult(other, preview)).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("audit")]
     [InlineData("notification")]
     public async Task Failed_result_publication_rolls_back_snapshot_status_and_side_effects(string failure)
@@ -157,7 +157,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await Body<ProjectResultDto>(await PublishResult(staff, preview));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Concurrent_publication_creates_one_result()
     {
         using var app = new EvaluationFactory(database);
@@ -173,7 +173,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Single(await db.Set<ProjectResult>().Where(r => r.ProjectId == s.ProjectId).ToListAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Result_notification_replay_preserves_single_delivery_and_excludes_left_or_inactive_members()
     {
         using var app = new EvaluationFactory(database);

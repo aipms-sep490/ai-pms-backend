@@ -119,6 +119,33 @@ internal sealed partial class CalendarService
                     Status = a.Status,
                     DeepLink = $"/review/gate-assignments?assignmentId={a.Id}"
                 });
+            case 10: return db.ProjectGateReviewSessions.AsNoTracking()
+                .Join(db.ProjectGateInstances.AsNoTracking(), s => s.GateInstanceId, g => g.Id, (s, g) => new { s, g })
+                .Join(db.Projects.AsNoTracking(), x => x.g.ProjectId, p => p.Id, (x, p) => new { x.s, x.g, p })
+                .Where(x => x.s.Status == "PUBLISHED"
+                    && (whole.Contains(x.p.Id)
+                        || (scope.Lecturer && projects.Contains(x.p.Id)
+                            && (db.SupervisorAssignments.Any(a => a.ProjectId == x.p.Id && a.EndedAt == null && a.SupervisorProfile.UserId == actor)
+                                || db.GateReviewerAssignments.Any(a => a.GateInstanceId == x.g.Id && a.ReviewerId == actor && a.RevokedAt == null && a.Status != "REVOKED")))))
+                .Select(x => new CalendarRow
+                {
+                    SourceOrder = 10,
+                    SourceType = "STAGE_REVIEW_SESSION",
+                    SourceId = x.s.Id,
+                    ProjectId = x.p.Id,
+                    ProjectCode = x.p.Code,
+                    ProjectTitle = x.p.Title,
+                    Title = x.s.Mode == "ONLINE"
+                        ? $"Review Chặng {x.g.Sequence} ({x.g.Code}) · Online"
+                        : $"Review Chặng {x.g.Sequence} ({x.g.Code}) · {x.s.RoomCode ?? "Offline"}",
+                    StartAt = x.s.ScheduledStartAt,
+                    EndAt = x.s.ScheduledEndAt,
+                    DueAt = x.s.ScheduledStartAt,
+                    Status = x.s.Status,
+                    DeepLink = scope.Lecturer && !scope.StudentProjects.Contains(x.p.Id)
+                        ? $"/lecturer/stage-reviews?projectId={x.p.Id}"
+                        : $"/projects/{x.p.Id}/stages"
+                });
             default: throw new InvalidOperationException();
         }
     }

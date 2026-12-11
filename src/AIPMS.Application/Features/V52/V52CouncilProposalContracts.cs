@@ -57,14 +57,24 @@ public sealed record CreateCouncilProposalRequest(
     long? RoomId = null,
     string? RoomCode = null);
 
+public sealed record UpdateCouncilProposalRequest(
+    string? Name = null,
+    DateTimeOffset? ScheduledStartAt = null,
+    DateTimeOffset? ScheduledEndAt = null,
+    long? RoomId = null,
+    string? RoomCode = null,
+    string? ConcurrencyToken = null);
+
 public sealed record NominateCouncilMemberRequest(
     long LecturerUserId,
     string RoleCode = "MEMBER",
-    long? MajorId = null);
+    long? MajorId = null,
+    string? ConcurrencyToken = null);
 
 public sealed record AssignCouncilProjectRequest(
     long ProjectId,
-    int SlotOrder = 1);
+    int SlotOrder = 1,
+    string? ConcurrencyToken = null);
 
 public sealed record AutoSolveCouncilsRequest(
     long AcademicSemesterId,
@@ -76,7 +86,8 @@ public sealed record CouncilConflictItemDto(
     string ConstraintCode,
     long ProposalId,
     string CouncilCode,
-    string Message);
+    string Message,
+    string? Suggestion = null);
 
 public sealed record AutoSolveCouncilsResultDto(
     long AcademicSemesterId,

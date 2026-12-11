@@ -215,6 +215,11 @@ public sealed class V52BusinessCoreTests
         var mentorSvc = CreateChecklistService(db, actorId: 26, roles: [AppRoles.Lecturer]);
         var afterMentor = await mentorSvc.MentorReviewFinalSubmissionAsync(500, new MentorFinalReviewRequest("APPROVE_MENTOR_CHECK", "Phần MKT đạt chuẩn"), default);
         Assert.Equal("PENDING_SUPERVISOR_LOCK", afterMentor.LockWorkflowStatus);
+        Assert.Equal(1, afterMentor.SubmissionCycle);
+        Assert.Equal("CLOSED", afterMentor.BoxVotingStatus);
+        Assert.NotNull(afterMentor.MentorReviews);
+        Assert.Single(afterMentor.MentorReviews!);
+        Assert.NotNull(afterMentor.ExternalPortals);
 
         // 5. Seed locked FinalSubmission (SQL lock commit is covered by IntegrationTests) and verify Student Leader saves EduNext receipt
         db.Set<FinalSubmission>().Add(new FinalSubmission
@@ -224,9 +229,17 @@ public sealed class V52BusinessCoreTests
         });
         await db.SaveChangesAsync();
 
+        // Empty receipt (both URL and code null) must fail validation (400)
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            leaderSvc.SaveEdunextReceiptAsync(500, new SaveEdunextReceiptRequest(null, null), default));
+
         var receipt = await leaderSvc.SaveEdunextReceiptAsync(500, new SaveEdunextReceiptRequest("https://fu-edunext.fpt.edu.vn/submission/999", "EDUNEXT-999"), default);
         Assert.Equal("https://fu-edunext.fpt.edu.vn/submission/999", receipt.SubmissionUrl);
         Assert.NotNull(receipt.SubmittedAt);
+
+        var finalStatus = await leaderSvc.GetPreDefenseLockStatusAsync(500, default);
+        Assert.NotNull(finalStatus.EdunextReceipt);
+        Assert.Equal("EDUNEXT-999", finalStatus.EdunextReceipt!.ReceiptCode);
     }
 
     // ─── 3. V52StageReviewScheduleService (Online/Offline, 403, D17 COI, 3-Way Conflict) ─
@@ -246,9 +259,47 @@ public sealed class V52BusinessCoreTests
         Assert.Equal("DRAFT", created.Status);
         Assert.Equal("ONLINE", created.Mode);
 
-        var published = await staffSvc.PublishAsync(created.Id, default);
+        var published = await staffSvc.PublishAsync(created.Id, null, default);
         Assert.Equal("PUBLISHED", published.Status);
         Assert.NotNull(published.PublishedAt);
+        // Publish must emit STAGE_REVIEW_SESSION_PUBLISHED notification
+        Assert.True(await db.Notifications.AnyAsync(n => n.NotificationType == "STAGE_REVIEW_SESSION_PUBLISHED" && n.RelatedEntityId == 500));
+    }
+
+    [Fact]
+    public async Task StageReviewSchedule_HardenedSecurity_BlocksIdor_CrossDept_PassedGate_AndStudentMeetingConflict()
+    {
+        await using var db = CreateSeededDb();
+        // 1. Unauthorized student (ID 999 not on project) cannot ListByProjectAsync (IDOR fix)
+        db.Users.Add(new User { Id = 999, Email = "outsider@fpt.edu.vn", PasswordHash = "x", FullName = "Outsider", DepartmentId = 20, MajorId = 200, Status = "ACTIVE", CreatedAt = NowUtc, UpdatedAt = NowUtc });
+        await db.SaveChangesAsync();
+        var outsiderSvc = new V52StageReviewScheduleService(db, new FixedUser(999, [AppRoles.Student]), DirectProjectProxy.Create(canView: false), new NoopAudit(), new FixedClock());
+        await Assert.ThrowsAsync<ForbiddenException>(() => outsiderSvc.ListByProjectAsync(500, default));
+
+        // 2. Staff from Dept 20 (not Lead Dept 10) cannot ScheduleAsync
+        var otherDeptSvc = new V52StageReviewScheduleService(db, new FixedUser(12, [AppRoles.DepartmentStaff]), DirectProjectProxy.Create(), new NoopAudit(), new FixedClock());
+        await Assert.ThrowsAsync<ForbiddenException>(() => otherDeptSvc.ScheduleAsync(500, new SaveStageReviewSessionRequest(
+            601, "ONLINE", NowUtc.AddDays(2), NowUtc.AddDays(2).AddHours(1), MeetingUrl: "https://meet.google.com/xyz"), default));
+
+        // 3. Passed gate (G3 = 603) returns 409 STAGE_ALREADY_PASSED
+        var staffSvc = new V52StageReviewScheduleService(db, new FixedUser(11, [AppRoles.DepartmentStaff]), DirectProjectProxy.Create(), new NoopAudit(), new FixedClock());
+        var passedEx = await Assert.ThrowsAsync<ConflictException>(() => staffSvc.ScheduleAsync(500, new SaveStageReviewSessionRequest(
+            603, "ONLINE", NowUtc.AddDays(2), NowUtc.AddDays(2).AddHours(1), MeetingUrl: "https://meet.google.com/xyz"), default));
+        Assert.Equal(WorkflowErrorCodes.StageAlreadyPassed, passedEx.Code);
+
+        // 4. Student overlapping meeting causes 409 SCHEDULE_CONFLICT (3-way check)
+        var meeting = new Meeting
+        {
+            Id = 777, ProjectId = 500, Title = "Sprint Sync", StartAt = NowUtc.AddDays(4), EndAt = NowUtc.AddDays(4).AddHours(1),
+            Status = "SCHEDULED", CreatedBy = 31, CreatedAt = NowUtc, UpdatedAt = NowUtc
+        };
+        db.Meetings.Add(meeting);
+        db.MeetingParticipants.Add(new MeetingParticipant { Id = 778, MeetingId = 777, UserId = 31, AttendanceStatus = "INVITED", CreatedAt = NowUtc, UpdatedAt = NowUtc });
+        await db.SaveChangesAsync();
+
+        var studentConflictEx = await Assert.ThrowsAsync<ConflictException>(() => staffSvc.ScheduleAsync(500, new SaveStageReviewSessionRequest(
+            601, "ONLINE", NowUtc.AddDays(4).AddMinutes(15), NowUtc.AddDays(4).AddMinutes(45), MeetingUrl: "https://meet.google.com/xyz"), default));
+        Assert.Equal(WorkflowErrorCodes.ScheduleConflict, studentConflictEx.Code);
     }
 
     [Fact]
@@ -330,6 +381,74 @@ public sealed class V52BusinessCoreTests
         Assert.True(bytes.Length > 100);
         Assert.Equal((byte)'P', bytes[0]);
         Assert.Equal((byte)'K', bytes[1]);
+
+        // H3: Project 500 is interdisciplinary (Dept 10 + Dept 20) but HD-01 only has Dept 10 lecturer => H3_INTERDISCIPLINARY_COVERAGE with Suggestion
+        Assert.Contains(solveConflict.Conflicts, c => c.ConstraintCode == "H3_INTERDISCIPLINARY_COVERAGE" && !string.IsNullOrWhiteSpace(c.Suggestion));
+
+        // Student is blocked from listing draft council proposals (403)
+        var studentCouncilSvc = new V52CouncilProposalService(db, new FixedUser(31, [AppRoles.Student]), new NoopAudit(), new FixedClock());
+        await Assert.ThrowsAsync<ForbiddenException>(() => studentCouncilSvc.ListProposalsAsync(1, null, default));
+    }
+
+    [Fact]
+    public async Task PeerEvaluation_BlocksNullAllocationBypass_AndBlocksStudentSummaryAnonymity()
+    {
+        await using var db = CreateSeededDb();
+        var staffSvc = CreatePeerService(db, actorId: 11, roles: [AppRoles.DepartmentStaff], isStaff: true);
+        var round = await staffSvc.OpenMilestone4Round(500, default);
+        var s31Svc = CreatePeerService(db, actorId: 31, roles: [AppRoles.Student]);
+
+        // Legacy payload omitting AllocationPoints/IsChampionVote MUST NOT bypass BOX_CONSTANT_SUM_100
+        var bypassEx = await Assert.ThrowsAsync<AIPMS.Domain.Exceptions.DomainException>(() => s31Svc.Save(500, round.Id,
+            new SavePeerEvaluationRequest(null, [new PeerRatingInput(32, 4, "Ok"), new PeerRatingInput(33, 4, "Ok")]), default));
+        Assert.Equal(WorkflowErrorCodes.BoxVotingSumInvalid, bypassEx.Code);
+
+        // Students must be blocked from viewing BoxVotingSummaryDto (403 anonymity protection)
+        await Assert.ThrowsAsync<ForbiddenException>(() => s31Svc.Summary(500, round.Id, default));
+    }
+
+    [Fact]
+    public async Task AssignOrphanStudent_EnforcesMajorScopeAndQuota()
+    {
+        await using var db = CreateSeededDb();
+        db.Set<TeamAcademicConfiguration>().Add(new TeamAcademicConfiguration
+        {
+            TeamId = 400, LeadDepartmentId = 10, ProjectMode = "INTERDISCIPLINARY",
+            Requirements = [new TeamMajorRequirement { TeamId = 400, MajorId = 100, MinMembers = 1, MaxMembers = 2, Responsibility = "SE" }]
+        });
+        db.Users.Add(new User
+        {
+            Id = 39, Email = "orphan@fpt.edu.vn", PasswordHash = "x", FullName = "Orphan SE", StudentCode = "SE099",
+            DepartmentId = 10, MajorId = 100, Status = "ACTIVE", AcademicProfileStatus = "VERIFIED", CreatedAt = NowUtc, UpdatedAt = NowUtc
+        });
+        db.UserRoles.Add(new UserRole { UserId = 39, RoleId = 3, AssignedAt = NowUtc });
+        await db.SaveChangesAsync();
+
+        // Set project 500 to DRAFT so team 400 is pre-submission
+        var proj500 = await db.Projects.SingleAsync(p => p.Id == 500);
+        proj500.Status = "DRAFT";
+        await db.SaveChangesAsync();
+
+        var portalSvc = new V52AcademicPortalService(db, new FixedUser(11, [AppRoles.DepartmentStaff]),
+            DirectProjectProxy.Create(), new FapResultSyncAdapter(), new NoopAudit(), new ConfigurationBuilder().Build(), new FixedClock());
+
+        // Team 400 already has 2 SE students (31 & 32), MaxMembers for Major 100 is 2 => 409 MAJOR_QUOTA_FULL
+        var quotaEx = await Assert.ThrowsAsync<ConflictException>(() =>
+            portalSvc.AssignOrphanStudentAsync(400, new AssignOrphanStudentRequest(39, "Assign orphan student to team"), default));
+        Assert.Equal(WorkflowErrorCodes.MajorQuotaFull, quotaEx.Code);
+
+        // Student from Major 200 (not listed in TeamMajorRequirements which only has Major 100) => 422 MAJOR_NOT_IN_TEAM_SCOPE
+        db.Users.Add(new User
+        {
+            Id = 40, Email = "orphan-mkt@fpt.edu.vn", PasswordHash = "x", FullName = "Orphan MKT", StudentCode = "MK099",
+            DepartmentId = 20, MajorId = 200, Status = "ACTIVE", AcademicProfileStatus = "VERIFIED", CreatedAt = NowUtc, UpdatedAt = NowUtc
+        });
+        db.UserRoles.Add(new UserRole { UserId = 40, RoleId = 3, AssignedAt = NowUtc });
+        await db.SaveChangesAsync();
+        var mktStaffSvc = new V52AcademicPortalService(db, new FixedUser(12, [AppRoles.DepartmentStaff]),
+            DirectProjectProxy.Create(), new FapResultSyncAdapter(), new NoopAudit(), new ConfigurationBuilder().Build(), new FixedClock());
+        await Assert.ThrowsAsync<ForbiddenException>(() =>
+            mktStaffSvc.AssignOrphanStudentAsync(400, new AssignOrphanStudentRequest(40, "Out of scope dept"), default));
     }
 
     // ─── 5. EduNext Reminder Worker Service & ParticipatingScope Verification ─
@@ -358,10 +477,16 @@ public sealed class V52BusinessCoreTests
         var pending = await svc.GetPendingProjectIdsAsync(0, 50, default);
         Assert.Equal(500L, Assert.Single(pending));
 
-        var sentFirst = await svc.ProcessProjectAsync(500, NowUtc, default);
+        // Within 24h grace period => must NOT send reminder yet (Spec V5-POL-02)
+        var sentTooEarly = await svc.ProcessProjectAsync(500, NowUtc.AddHours(12), default);
+        Assert.False(sentTooEarly);
+
+        // After >= 24h without receipt => sends once and deduplicates same-day retries
+        var after24h = NowUtc.AddHours(25);
+        var sentFirst = await svc.ProcessProjectAsync(500, after24h, default);
         Assert.True(sentFirst);
 
-        var sentSecondSameDay = await svc.ProcessProjectAsync(500, NowUtc.AddHours(2), default);
+        var sentSecondSameDay = await svc.ProcessProjectAsync(500, after24h.AddHours(2), default);
         Assert.False(sentSecondSameDay);
 
         var notif = Assert.Single(await db.Notifications.Where(n => n.NotificationType == IEduNextReminderService.NotificationType).ToListAsync());
@@ -511,13 +636,20 @@ public sealed class V52BusinessCoreTests
 
     private class DirectProjectProxy : DispatchProxy
     {
-        public static IProjectRepository Create() => DispatchProxy.Create<IProjectRepository, DirectProjectProxy>();
+        private bool _canView = true;
+        public static IProjectRepository Create(bool canView = true)
+        {
+            var proxy = DispatchProxy.Create<IProjectRepository, DirectProjectProxy>();
+            ((DirectProjectProxy)(object)proxy!)._canView = canView;
+            return proxy;
+        }
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod?.Name == "InTransactionAsync" && args is { Length: >= 1 } && args[0] is Delegate fn)
                 return fn.Method.GetParameters().Length == 0 ? fn.DynamicInvoke() : fn.DynamicInvoke(args.Length > 1 ? args[1] : CancellationToken.None);
             if (targetMethod?.Name == "LockProjectAsync") return Task.CompletedTask;
             if (targetMethod?.Name == "GetLeadDepartmentIdAsync") return Task.FromResult<long?>(10);
+            if (targetMethod?.Name == "CanUserViewProjectAsync") return Task.FromResult(_canView);
             throw new NotSupportedException(targetMethod?.Name);
         }
     }

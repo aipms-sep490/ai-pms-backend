@@ -183,7 +183,7 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
         meeting.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
 
-        // AI-PMS V5.2 (Phase 5.1): Unify meeting action items into canonical dbo.project_action_items
+        // AI-PMS V5.2 (Phase 5.1): Sync meeting action item into canonical dbo.project_action_items by canonical meeting_action_item_id
         var unifiedStatus = row.Status switch
         {
             "IN_PROGRESS" => "IN_PROGRESS",
@@ -192,8 +192,10 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
             _ => "TODO"
         };
         var unifiedItem = await db.ProjectActionItems
-            .FirstOrDefaultAsync(x => x.ProjectId == meeting.ProjectId && x.SourceType == "MEETING"
-                && x.MeetingId == meetingId && x.Title == row.Title, ct);
+            .FirstOrDefaultAsync(x => x.MeetingActionItemId == row.Id, ct)
+            ?? await db.ProjectActionItems
+                .FirstOrDefaultAsync(x => x.ProjectId == meeting.ProjectId && x.SourceType == "MEETING"
+                    && x.MeetingId == meetingId && x.MeetingActionItemId == null && x.Title == row.Title, ct);
         if (unifiedItem is null)
         {
             db.ProjectActionItems.Add(new ProjectActionItem
@@ -201,6 +203,7 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
                 ProjectId = meeting.ProjectId,
                 SourceType = "MEETING",
                 MeetingId = meetingId,
+                MeetingActionItemId = row.Id,
                 Title = row.Title,
                 Description = row.Description,
                 OwnerId = row.AssigneeUserId,
@@ -214,6 +217,8 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
         }
         else
         {
+            unifiedItem.MeetingActionItemId = row.Id;
+            unifiedItem.Title = row.Title;
             unifiedItem.Description = row.Description;
             unifiedItem.OwnerId = row.AssigneeUserId;
             unifiedItem.DueAt = row.DueAt;

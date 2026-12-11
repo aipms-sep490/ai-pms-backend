@@ -39,6 +39,7 @@ public sealed class AiSuiteController(IAiSuiteService suite) : ControllerBase
     }
 
     [HttpPost("projects/{projectId:long}/defense/evaluate-answer")]
+    [AIPMS.Api.Filters.V5Decommissioned("Chấm điểm câu trả lời bảo vệ mock đã được ngắt trong AI-PMS V5.2.")]
     [ProducesResponseType<DefenseAnswerEvalDto>(StatusCodes.Status200OK)]
     public Task<DefenseAnswerEvalDto> EvaluateDefenseAnswer(long projectId, [FromBody] DefenseAnswerEvalRequest request, CancellationToken ct) =>
         suite.EvaluateDefenseAnswerAsync(projectId, request, ct);
@@ -72,26 +73,30 @@ public sealed class AiSuiteController(IAiSuiteService suite) : ControllerBase
         return dto is null ? NoContent() : Ok(dto);
     }
 
-    // #4 Rubric Grading Copilot, Calibration & Appeal Assist
+    // #4 Rubric Grading Copilot, Calibration & Appeal Assist (Decommissioned in V5.2)
     [HttpPost("evaluations/assignments/{assignmentId:long}/rubric-copilot")]
+    [AIPMS.Api.Filters.V5Decommissioned("AI gợi ý điểm Rubric đã được ngắt trong AI-PMS V5.2.")]
     [AiFeatureGate(AiFeatureArea.RubricGradingCopilot)]
     [ProducesResponseType<RubricGradingCopilotDto>(StatusCodes.Status200OK)]
     public Task<RubricGradingCopilotDto> GenerateRubricGradingCopilot(long assignmentId, CancellationToken ct) =>
         suite.GenerateRubricGradingCopilotAsync(assignmentId, ct);
 
     [HttpPost("projects/{projectId:long}/results/calibration-check")]
+    [AIPMS.Api.Filters.V5Decommissioned("Hiệu chuẩn điểm số đã được ngắt trong AI-PMS V5.2.")]
     [AiFeatureGate(AiFeatureArea.ScoreCalibration)]
     [ProducesResponseType<ScoreCalibrationDto>(StatusCodes.Status200OK)]
     public Task<ScoreCalibrationDto> CheckScoreCalibration(long projectId, CancellationToken ct) =>
         suite.CheckScoreCalibrationAsync(projectId, ct);
 
     [HttpPost("appeals/{appealId:long}/review-assist")]
+    [AIPMS.Api.Filters.V5Decommissioned("AI hỗ trợ phúc khảo điểm đã được ngắt trong AI-PMS V5.2.")]
     [AiFeatureGate(AiFeatureArea.AppealReviewAssist)]
     [ProducesResponseType<AppealAssistDto>(StatusCodes.Status200OK)]
     public Task<AppealAssistDto> AssistAppealReview(long appealId, CancellationToken ct) =>
         suite.AssistAppealReviewAsync(appealId, ct);
 
     [HttpPost("projects/{projectId:long}/evaluation-schemes/suggest")]
+    [AIPMS.Api.Filters.V5Decommissioned("AI đề xuất cơ cấu trọng số chấm điểm đã được ngắt trong AI-PMS V5.2.")]
     [AiFeatureGate(AiFeatureArea.SuggestEvaluationScheme)]
     [ProducesResponseType<EvaluationSchemeSuggestDto>(StatusCodes.Status200OK)]
     public Task<EvaluationSchemeSuggestDto> SuggestEvaluationScheme(long projectId, CancellationToken ct) =>

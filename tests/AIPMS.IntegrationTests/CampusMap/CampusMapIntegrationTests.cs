@@ -54,7 +54,7 @@ public sealed class CampusMapIntegrationTests(EvaluationDraftDatabaseFixture dat
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task CampusMap_EndToEnd_SchemaCoreSyncRbacSpatialImagesConflictsAndNavigation()
     {
         var s = await database.Seed(lockedSubmission: true, confirmedCommittee: false);

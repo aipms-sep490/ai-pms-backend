@@ -139,7 +139,7 @@ public sealed class EvaluationDraftContractTests(EvaluationDraftDatabaseFixture 
         return (s, assignment, scheme, component, archCode, testCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task GetAssignmentDetail_WithQualityLevels_ReturnsAllNewHeaderAndCriterionFields_InAscendingOrder()
     {
         var (s, assignment, _, component, archCode, _) = await SeedModernAssignment(isDemo: false, approvalStatus: "APPROVED");
@@ -189,7 +189,7 @@ public sealed class EvaluationDraftContractTests(EvaluationDraftDatabaseFixture 
         Assert.NotEqual(first.EffectiveWeightPercent * detail.ComponentStudentWeightPercent / 100m, detail.ComponentStudentWeightPercent);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task GetAssignmentDetail_LegacyRubric_ReturnsEmptyLevelsAndNullStage()
     {
         var s = await database.Seed();
@@ -307,7 +307,7 @@ public sealed class EvaluationDraftContractTests(EvaluationDraftDatabaseFixture 
         Assert.Equal(8.0m, saved.TotalScore);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task EvaluationDraft_CreateAndSaveDraft_ReflectsNewContractFields()
     {
         var (s, assignment, _, _, archCode, _) = await SeedModernAssignment(isDemo: false, approvalStatus: "APPROVED", stage: "ON_GOING");
@@ -367,7 +367,7 @@ public sealed class EvaluationDraftContractTests(EvaluationDraftDatabaseFixture 
         Assert.Equal(archCode, getDraft.Scores[0].CriterionCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task GetAssignmentDetail_UnauthorizedEvaluator_ReturnsForbidden()
     {
         var (s, assignment, _, _, _, _) = await SeedModernAssignment();
@@ -379,7 +379,7 @@ public sealed class EvaluationDraftContractTests(EvaluationDraftDatabaseFixture 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task EvaluationScheme_DemoMode_ReflectedAccurately()
     {
         var (s, assignment, _, _, _, _) = await SeedModernAssignment(isDemo: true, approvalStatus: "DEMO");
@@ -399,7 +399,7 @@ public sealed class EvaluationDraftContractTests(EvaluationDraftDatabaseFixture 
         Assert.Equal("DEMO", detail.Assignment.SchemeApprovalStatus);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task GetAssignmentDetail_TwoLevelRubric_CriteriaContainParentIdAndParentName()
     {
         var s = await database.Seed();

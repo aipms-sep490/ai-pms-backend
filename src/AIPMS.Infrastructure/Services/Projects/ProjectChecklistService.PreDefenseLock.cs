@@ -321,7 +321,6 @@ internal sealed partial class ProjectChecklistService
         var draft = await db.Set<FinalSubmissionDraft>().AsNoTracking().Include(d => d.Items)
             .SingleOrDefaultAsync(d => d.ProjectId == projectId, ct);
         var finalSub = await db.Set<FinalSubmission>().AsNoTracking().SingleOrDefaultAsync(s => s.ProjectId == projectId, ct);
-        var coldPkg = await db.Set<ColdPackage>().AsNoTracking().SingleOrDefaultAsync(c => c.ProjectId == projectId, ct);
 
         var status = finalSub is not null ? "LOCKED" : (draft?.LockWorkflowStatus ?? "OPEN");
         var blockers = finalSub is not null ? new List<string>() : await ComputePreDefenseBlockersAsync(projectId, draft, ct);
@@ -421,7 +420,7 @@ internal sealed partial class ProjectChecklistService
         {
             var projectIdStr = projectId.ToString();
             var latestReturn = await db.AuditLogs.AsNoTracking()
-                .Where(a => a.Action == "FINAL_LOCK_RETURNED" && a.EntityType == "PROJECT" && a.EntityId == projectIdStr)
+                .Where(a => (a.Action == "FINAL_LOCK_RETURNED" || a.Action == "FINAL_MENTOR_RETURNED") && a.EntityType == "PROJECT" && a.EntityId == projectIdStr)
                 .OrderByDescending(a => a.OccurredAt)
                 .Select(a => new { a.DetailsJson, a.OccurredAt })
                 .FirstOrDefaultAsync(ct);
@@ -442,6 +441,68 @@ internal sealed partial class ProjectChecklistService
         }
 
         var activeMemberCount = project.Team.TeamMembers.Count(m => m.LeftAt == null);
+
+        string boxVotingStatus;
+        if (activeMemberCount < 2)
+        {
+            boxVotingStatus = "EXEMPT";
+        }
+        else
+        {
+            var latestM4Round = await db.Set<PeerRound>().AsNoTracking()
+                .Where(r => r.ProjectId == projectId && r.TriggerStage == "MILESTONE_4")
+                .OrderByDescending(r => r.Id)
+                .Select(r => r.Status)
+                .FirstOrDefaultAsync(ct);
+            boxVotingStatus = latestM4Round ?? "NOT_OPENED";
+        }
+
+        IReadOnlyList<MentorFinalReviewDto>? mentorReviews = null;
+        if (draft is not null && draft.SubmissionCycle > 0)
+        {
+            var rawReviews = await db.FinalSubmissionDraftReviews.AsNoTracking()
+                .Where(r => r.DraftId == draft.Id && r.SubmissionCycle == draft.SubmissionCycle)
+                .OrderBy(r => r.Id)
+                .ToListAsync(ct);
+
+            if (rawReviews.Count > 0)
+            {
+                var reviewerIds = rawReviews.Select(r => r.ReviewerUserId).Distinct().ToArray();
+                var reviewerNames = await db.Users.AsNoTracking()
+                    .Where(u => reviewerIds.Contains(u.Id))
+                    .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+                var reviewMajorIds = rawReviews.Where(r => r.MajorId.HasValue).Select(r => r.MajorId!.Value).Distinct().ToArray();
+                var reviewMajorCodes = reviewMajorIds.Length == 0
+                    ? new Dictionary<long, string>()
+                    : await db.Majors.AsNoTracking().Where(m => reviewMajorIds.Contains(m.Id))
+                        .ToDictionaryAsync(m => m.Id, m => m.Code, ct);
+
+                mentorReviews = rawReviews.Select(r => new MentorFinalReviewDto(
+                    r.Id,
+                    r.ReviewerUserId,
+                    reviewerNames.GetValueOrDefault(r.ReviewerUserId, $"Mentor #{r.ReviewerUserId}"),
+                    r.MajorId,
+                    r.MajorId.HasValue ? reviewMajorCodes.GetValueOrDefault(r.MajorId.Value) : null,
+                    r.Decision,
+                    r.FeedbackNotes,
+                    r.ReviewedAt.HasValue ? Utc(r.ReviewedAt.Value) : null,
+                    r.ConcurrencyToken.ToString("N"))).ToArray();
+            }
+            else
+            {
+                mentorReviews = [];
+            }
+        }
+
+        var edunextReceipt = finalSub is null
+            ? null
+            : new EdunextReceiptDto(
+                finalSub.EdunextSubmissionUrl,
+                finalSub.EdunextReceiptCode,
+                finalSub.EdunextSubmittedAt.HasValue ? Utc(finalSub.EdunextSubmittedAt.Value) : null);
+
+        var externalPortals = await V52.ExternalPortalUrlResolver.ResolveForProjectAsync(db, config, projectId, null, ct);
+
         return new PreDefenseLockStatusDto(
             projectId,
             project.Status,
@@ -453,7 +514,7 @@ internal sealed partial class ProjectChecklistService
             finalSub?.ForceLockReason ?? draft?.ForceLockReason,
             finalSub?.ColdManifestSha256,
             finalSub?.Id,
-            coldPkg?.Id,
+            null,
             draft?.ConcurrencyToken.ToString("N"),
             blockers,
             hasG3Checklist,
@@ -461,7 +522,12 @@ internal sealed partial class ProjectChecklistService
             lastReturnedAt,
             draftNotes,
             draftItems,
-            activeMemberCount);
+            activeMemberCount,
+            draft?.SubmissionCycle ?? 0,
+            boxVotingStatus,
+            mentorReviews,
+            edunextReceipt,
+            externalPortals);
     }
 
     public async Task<PreDefenseLockStatusDto> RequestFinalLockAsync(long projectId, string? concurrencyToken = null, CancellationToken ct = default)
@@ -487,17 +553,18 @@ internal sealed partial class ProjectChecklistService
         if (draft is not null)
             ValidateOptionalToken(draft.ConcurrencyToken, concurrencyToken);
 
-        // AI-PMS V5.2: Require Champion Box Voting done (CLOSED / CLOSED_BY_OVERRIDE / EXEMPT) for teams with >= 2 active members
+        // AI-PMS V5.2: Require Milestone 4 Champion Box Voting done (CLOSED / CLOSED_BY_OVERRIDE / EXEMPT) for teams with >= 2 active members when PeerEvaluation is enabled
+        var enforcePeerVoting = peerSettings?.Value.Enabled ?? true;
         var activeMemberCountForVoting = project.Team.TeamMembers.Count(m => m.LeftAt == null);
-        if (activeMemberCountForVoting >= 2)
+        if (enforcePeerVoting && activeMemberCountForVoting >= 2)
         {
-            var latestPeerRound = await db.Set<PeerRound>().AsNoTracking()
-                .Where(r => r.ProjectId == projectId)
+            var latestM4PeerRound = await db.Set<PeerRound>().AsNoTracking()
+                .Where(r => r.ProjectId == projectId && r.TriggerStage == "MILESTONE_4")
                 .OrderByDescending(r => r.Id)
                 .FirstOrDefaultAsync(ct);
-            if (latestPeerRound is null || latestPeerRound.Status is not ("CLOSED" or "CLOSED_BY_OVERRIDE" or "EXEMPT"))
+            if (latestM4PeerRound is null || latestM4PeerRound.Status is not ("CLOSED" or "CLOSED_BY_OVERRIDE" or "EXEMPT"))
                 throw new ConflictException(
-                    "Đánh giá chéo (Champion Box Voting) phải hoàn tất trước khi gửi yêu cầu Xác nhận phiên bản cuối.",
+                    "Đánh giá chéo Mốc 4 (Champion Box Voting) phải hoàn tất trước khi gửi yêu cầu Xác nhận phiên bản cuối.",
                     WorkflowErrorCodes.PeerVotingRequired);
         }
 
@@ -535,6 +602,9 @@ internal sealed partial class ProjectChecklistService
             .Select(a => new { a.Id, ReviewerUserId = a.SupervisorProfile.UserId, a.MajorId })
             .ToListAsync(ct);
 
+        var ownsTx = db.Database.IsRelational() && db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx ? await db.Database.BeginTransactionAsync(ct) : null;
+
         draft.SubmissionCycle += 1;
         draft.LockWorkflowStatus = activeMentors.Count > 0 ? "PENDING_MENTOR_CHECK" : "PENDING_SUPERVISOR_LOCK";
         draft.LockRequestedBy = ActorId;
@@ -561,6 +631,8 @@ internal sealed partial class ProjectChecklistService
 
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_LOCK_REQUESTED", "PROJECT", projectId,
             new Dictionary<string, object?> { ["draftId"] = draft.Id, ["submissionCycle"] = draft.SubmissionCycle, ["workflowStatus"] = draft.LockWorkflowStatus }), ct);
+
+        if (tx is not null) await tx.CommitAsync(ct);
 
         var notifySupervisorsAndMentors = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
         var reqActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
@@ -681,6 +753,9 @@ internal sealed partial class ProjectChecklistService
         var submission = await db.Set<FinalSubmission>().SingleOrDefaultAsync(s => s.ProjectId == projectId, ct)
             ?? throw new NotFoundException("FinalSubmission", projectId);
 
+        if (string.IsNullOrWhiteSpace(request.SubmissionUrl) && string.IsNullOrWhiteSpace(request.ReceiptCode))
+            throw new ValidationException(new Dictionary<string, string[]> { ["edunextReceipt"] = ["At least one of submissionUrl or receiptCode is required."] });
+
         if (!string.IsNullOrWhiteSpace(request.SubmissionUrl)
             && (!Uri.TryCreate(request.SubmissionUrl.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps))
             throw new ValidationException(new Dictionary<string, string[]> { ["submissionUrl"] = ["EduNext submission URL must be a valid https:// URL."] });
@@ -731,6 +806,19 @@ internal sealed partial class ProjectChecklistService
             draft.UpdatedBy = ActorId;
             draft.UpdatedAt = Now;
             draft.ConcurrencyToken = Guid.NewGuid();
+
+            // Close any pending Mentor reviews in the current cycle so no dangling PENDING rows remain
+            var danglingReviews = await db.FinalSubmissionDraftReviews
+                .Where(r => r.DraftId == draft.Id && r.SubmissionCycle == draft.SubmissionCycle && r.Decision == "PENDING")
+                .ToListAsync(ct);
+            foreach (var dr in danglingReviews)
+            {
+                dr.Decision = "RETURNED";
+                dr.FeedbackNotes = $"GVHD Chính đã mở lại hồ sơ để chỉnh sửa: {request.Notes.Trim()}";
+                dr.ReviewedAt = Now;
+                dr.ConcurrencyToken = Guid.NewGuid();
+            }
+
             await db.SaveChangesAsync(ct);
 
             await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_LOCK_RETURNED", "PROJECT", projectId,
@@ -740,9 +828,9 @@ internal sealed partial class ProjectChecklistService
             var proj = await db.Projects.AsNoTracking().Include(p => p.Team).SingleAsync(p => p.Id == projectId, ct);
             var returnActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
             var returnProjectFull = NotificationDetailFormatter.FormatProject(proj.Code, proj.Title);
-            var returnTitle = NotificationDetailFormatter.Truncate($"Mở lại hồ sơ Tiền-Defense để chỉnh sửa - Đồ án {proj.Code}");
+            var returnTitle = NotificationDetailFormatter.Truncate($"Mở lại hồ sơ cuối kỳ để chỉnh sửa - Đồ án {proj.Code}");
             var returnContent = NotificationDetailFormatter.BuildBody(
-                $"GVHD Chính đã mở lại gói hồ sơ Tiền-Defense của đồ án {returnProjectFull} để nhóm bổ sung và hoàn thiện trước khi ký khóa.",
+                $"GVHD Chính đã mở lại gói hồ sơ bàn giao cuối kỳ của đồ án {returnProjectFull} để nhóm bổ sung và hoàn thiện trước khi Xác nhận phiên bản cuối.",
                 [
                     ("Đồ án", returnProjectFull),
                     ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(proj.Team?.Code, proj.Team?.Name)),
@@ -756,10 +844,9 @@ internal sealed partial class ProjectChecklistService
                 returnContent,
                 "PROJECT", projectId, studentIds, Now, enqueueEmail: true, ct);
 
-            var coldPkgId = await db.Set<ColdPackage>().AsNoTracking().Where(c => c.ProjectId == projectId).Select(c => (long?)c.Id).SingleOrDefaultAsync(ct);
             return new PreDefenseLockStatusDto(projectId, proj.Status, draft.LockWorkflowStatus,
-                draft.LockRequestedBy, draft.LockRequestedAt, null, null, null, null, null, coldPkgId,
-                draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length);
+                draft.LockRequestedBy, draft.LockRequestedAt, null, null, null, null, null, null,
+                draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length, SubmissionCycle: draft.SubmissionCycle);
         }
 
         return await CommitUnifiedFinalAndColdLockAsync(projectId, draft, lockedBySupervisorId: ActorId, forceLockedBy: null, forceReason: null, ct);
@@ -990,25 +1077,22 @@ internal sealed partial class ProjectChecklistService
         var lockActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
         var lockTeam = await db.Teams.AsNoTracking().Where(t => t.Id == project.TeamId).Select(t => new { t.Code, t.Name }).FirstOrDefaultAsync(ct);
         var lockProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
-        var lockTitle = NotificationDetailFormatter.Truncate($"Hồ sơ bàn giao cuối kỳ đã được khóa - Đồ án {project.Code}");
+        var portals = await V52.ExternalPortalUrlResolver.ResolveForProjectAsync(db, config, projectId, lockScope.LeadDepartmentId, ct);
+        var lockTitle = NotificationDetailFormatter.Truncate($"Đã xác nhận phiên bản cuối - Mời nộp lên EduNext ({project.Code})");
         var lockLead = forceLockedBy.HasValue
-            ? $"Khoa chủ trì đã thực hiện khóa cưỡng chế gói bàn giao cuối kỳ và hồ sơ chấm nguội của đồ án {lockProjectFull}. Đồ án đã sẵn sàng để Khoa/Bộ môn phân công người chấm."
-            : $"GVHD Chính đã kiểm tra và ký khóa gói bàn giao cuối kỳ cùng hồ sơ chấm nguội (Bước 2) của đồ án {lockProjectFull}. Đồ án đã tự động chuyển sang Khoa/Bộ môn để phân công người chấm.";
-        var coldLockedCount = coldPkg is null
-            ? 0
-            : await db.Set<ColdChecklistItem>().AsNoTracking()
-                .CountAsync(i => i.PackageId == coldPkg.Id && (i.WaivedStatus == null || i.WaivedStatus != "WAIVED_WITHDRAWN"), ct);
+            ? $"Khoa chủ trì đã xác nhận cưỡng chế gói bàn giao cuối kỳ của đồ án {lockProjectFull}. Nhóm vui lòng tải gói sản phẩm đã niêm phong (SHA-256) và nộp chính thức lên cổng EduNext của Trường."
+            : $"GVHD Chính đã kiểm tra và Xác nhận phiên bản cuối của đồ án {lockProjectFull}. Nhóm vui lòng tải gói sản phẩm đã niêm phong (SHA-256), nộp chính thức lên cổng EduNext và cập nhật biên nhận nộp vào AI-PMS.";
         var lockContent = NotificationDetailFormatter.BuildBody(
             lockLead,
             [
                 ("Đồ án", lockProjectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(lockTeam?.Code, lockTeam?.Name)),
-                ("Hình thức khóa", forceLockedBy.HasValue ? "Khóa cưỡng chế bởi Khoa chủ trì" : "Ký khóa xác nhận bởi GVHD Chính"),
+                ("Hình thức xác nhận", forceLockedBy.HasValue ? "Xác nhận cưỡng chế bởi Khoa chủ trì" : "Xác nhận phiên bản cuối bởi GVHD Chính"),
                 ("Người thực hiện", lockActorName),
-                ("Hạng mục bàn giao đã khóa", $"{existingSub.Items.Count} hạng mục bàn giao"),
-                ("Hồ sơ Chấm nguội đã khóa", coldLockedCount > 0 ? $"{coldLockedCount} đầu mục báo cáo Chấm nguội" : null),
-                ("Bước tiếp theo", "Khoa/Bộ môn phân công người chấm (Chấm nguội & Bảo vệ)"),
-                ("Thời điểm khóa", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
+                ("Hạng mục bàn giao đã niêm phong", $"{existingSub.Items.Count} hạng mục bàn giao"),
+                ("Cổng nộp chính thức (EduNext)", portals.EduNextUrl),
+                ("Bước tiếp theo", $"Tải gói bàn giao, nộp lên EduNext tại {portals.EduNextUrl} và dán link/mã biên nhận vào AI-PMS"),
+                ("Thời điểm xác nhận", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
                 ("Lý do", forceLockedBy.HasValue ? forceReason : null)
             ]);
         await V4WorkflowNotificationHelper.EmitAsync(
@@ -1021,7 +1105,10 @@ internal sealed partial class ProjectChecklistService
 
         return new PreDefenseLockStatusDto(projectId, project.Status, draft.LockWorkflowStatus,
             draft.LockRequestedBy, draft.LockRequestedAt, draft.LockedBySupervisorId, draft.ForceLockedBy, draft.ForceLockReason,
-            manifestSha, existingSub.Id, coldPkg?.Id, draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length);
+            manifestSha, existingSub.Id, null, draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: studentIds.Length,
+            SubmissionCycle: draft.SubmissionCycle,
+            EdunextReceipt: new EdunextReceiptDto(existingSub.EdunextSubmissionUrl, existingSub.EdunextReceiptCode, existingSub.EdunextSubmittedAt),
+            ExternalPortals: portals);
     }
 
     public async Task<PreDefenseLockStatusDto> ReopenFinalLockAsync(long projectId, ReopenFinalLockRequest request, CancellationToken ct = default)
@@ -1129,7 +1216,7 @@ internal sealed partial class ProjectChecklistService
         var reopenProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
         var reopenTitle = NotificationDetailFormatter.Truncate($"Mở lại hồ sơ bàn giao cuối kỳ - Đồ án {project.Code}");
         var reopenContent = NotificationDetailFormatter.BuildBody(
-            $"Khoa chủ trì đã mở khóa lại hồ sơ bàn giao cuối kỳ của đồ án {reopenProjectFull} để nhóm bổ sung trước khi bắt đầu chấm điểm.",
+            $"Khoa chủ trì đã mở lại hồ sơ bàn giao cuối kỳ của đồ án {reopenProjectFull} để nhóm bổ sung và hoàn thiện phiên bản cuối.",
             [
                 ("Đồ án", reopenProjectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(reopenTeam?.Code, reopenTeam?.Name)),

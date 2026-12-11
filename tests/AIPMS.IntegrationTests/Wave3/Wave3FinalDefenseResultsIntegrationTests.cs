@@ -335,19 +335,13 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         Assert.Equal("LOCKED", forceLocked.LockWorkflowStatus);
         Assert.Equal(s.Scope.Users.Staff, forceLocked.ForceLockedBy);
 
-        // Once evaluation starts (assignment exists), Reopen MUST return 409 EVALUATION_ALREADY_STARTED
-        var schemeDraft = await Body<EvaluationSchemeDto>(await staff.PostAsJsonAsync("/api/v1/evaluation-schemes",
+        // V5.2: Evaluation schemes are decommissioned (410 FEATURE_DECOMMISSIONED_V5);
+        // Lead staff instead marks project defense completed via V5.2 complete-defense endpoint.
+        var schemeAttempt = await staff.PostAsJsonAsync("/api/v1/evaluation-schemes",
             new SaveEvaluationSchemeRequest(s.ProjectId, s.PeriodId, "Reopen Lock Guard Scheme", 5,
-                [new("Common", "COMMON", null, s.RubricId, 100, 100, 1, Stage: "DEFENSE")])));
-        var scheme = await Body<EvaluationSchemeDto>(await staff.PostAsJsonAsync($"/api/v1/evaluation-schemes/{schemeDraft.Id}/publish",
-            new SchemeTokenRequest(schemeDraft.ConcurrencyToken)));
-        await Body<EvaluationAssignmentDto>(await staff.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/evaluation-assignments",
-            new AssignEvaluatorRequest(s.Scope.Users.NewLecturer, s.PeriodId, "LECTURER", "COMMON", null, null, scheme.Components.Single().Id)));
-
-        var blockedReopen = await staff.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission/reopen",
-            new ReopenFinalLockRequest("Too late after evaluator assigned", forceLocked.DraftConcurrencyToken));
-        Assert.Equal(HttpStatusCode.Conflict, blockedReopen.StatusCode);
-        Assert.Equal("EVALUATION_ALREADY_STARTED", await ReadProblemCode(blockedReopen));
+                [new("Common", "COMMON", null, s.RubricId, 100, 100, 1, Stage: "DEFENSE")]));
+        Assert.Equal(HttpStatusCode.Gone, schemeAttempt.StatusCode);
+        Assert.Equal(WorkflowErrorCodes.FeatureDecommissionedV5, await ReadProblemCode(schemeAttempt));
     }
 
     [Fact]
@@ -433,8 +427,11 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
 
         var req = await Body<PreDefenseLockStatusDto>(await leader.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission/request-lock",
             new RequestFinalLockRequest(draft.ConcurrencyToken)));
+        var afterMentor = await Body<PreDefenseLockStatusDto>(await mktMentor.PostAsJsonAsync(
+            $"/api/v1/projects/{s.ProjectId}/final-submission/mentor-review",
+            new MentorFinalReviewRequest("APPROVE_MENTOR_CHECK", "MKT section approved")));
         await Body<PreDefenseLockStatusDto>(await primary.PostAsJsonAsync($"/api/v1/projects/{s.ProjectId}/final-submission/supervisor-lock",
-            new SupervisorFinalLockDecisionRequest("LOCK", "Locked", req.DraftConcurrencyToken)));
+            new SupervisorFinalLockDecisionRequest("LOCK", "Locked", afterMentor.DraftConcurrencyToken)));
 
         // Positive: MKT Mentor sees COMMON + MKT items, NEVER IT item
         var mentorView = await Body<FinalSubmissionDto>(await mktMentor.GetAsync($"/api/v1/projects/{s.ProjectId}/final-submission"));
@@ -455,7 +452,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         Assert.Equal(WorkflowErrorCodes.ScopeAccessDenied, await ReadProblemCode(dlIt));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task W3_04_05_Participating_dept_roster_cross_dept_similarity_cold_template_and_common_scoring()
     {
         var s = await database.Seed(true);
@@ -548,7 +545,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         Assert.Equal("FINALIZED", finalized.Status);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task W3_07_Atomic_replace_evaluator_preserves_finalized_cold_and_enforces_D17_and_finalized_lock()
     {
         var s = await database.Seed(true);
@@ -622,7 +619,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         Assert.False(list.Items.Single(a => a.Id == replaced.ReplacementAssignment.Id).HasFinalizedEvaluation);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task W3_08_09_Official_POL01_validation_bulk_apply_and_QD05_common_defense_warning_without_blocking()
     {
         // Part A: TK-W3-08 Official POL_SINGLE_30_50_20 ProjectWeightPercent guard & BulkApplyByTrack
@@ -780,7 +777,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         Assert.Contains(preview.Warnings!, w => w.Code == "INTERDISCIPLINARY_DEFENSE_COMMON_BELOW_FLOOR");
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task W3_10_Optional_defense_room_config_GET_Sunday_capacity_and_24h_change_window()
     {
         var s = await database.Seed(true);
@@ -866,7 +863,7 @@ public sealed class Wave3FinalDefenseResultsIntegrationTests(EvaluationDraftData
         Assert.Equal("CHANGE_REQUEST_WINDOW_EXPIRED", await ReadProblemCode(lateChange));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task W3_11_12_Primary_supervisor_published_student_results_and_supervisor_recommendations_disabled_404()
     {
         var s = await database.Seed(true);
