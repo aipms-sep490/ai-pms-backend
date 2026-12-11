@@ -17,6 +17,7 @@ public sealed class FinalSubmissionDraft
     public long? LockedBySupervisorId { get; set; }
     public long? ForceLockedBy { get; set; }
     public string? ForceLockReason { get; set; }
+    public int SubmissionCycle { get; set; }
     public ICollection<FinalSubmissionDraftItem> Items { get; set; } = new List<FinalSubmissionDraftItem>();
 }
 

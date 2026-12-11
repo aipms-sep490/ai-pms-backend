@@ -44,6 +44,7 @@ public sealed class AiSuiteController(IAiSuiteService suite) : ControllerBase
         suite.EvaluateDefenseAnswerAsync(projectId, request, ct);
 
     [HttpPost("review-gates/{gateInstanceId:long}/session-script-draft")]
+    [AIPMS.Api.Filters.V5Decommissioned("Kịch bản phiên bảo vệ mock đã được ngắt trong AI-PMS V5.2.")]
     [ProducesResponseType<GateScriptDraftDto>(StatusCodes.Status200OK)]
     public Task<GateScriptDraftDto> GenerateGateScriptDraft(long gateInstanceId, [FromBody] GateScriptDraftRequest? request, CancellationToken ct) =>
         suite.GenerateGateScriptDraftAsync(gateInstanceId, request ?? new GateScriptDraftRequest(), ct);

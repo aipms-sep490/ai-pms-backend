@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AIPMS.Api.Controllers;
 
+[AIPMS.Api.Filters.V5Decommissioned]
 [ApiController, Authorize]
 [Route("api/v1/project-periods/{id:long}/defense-sessions/auto-schedule")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]

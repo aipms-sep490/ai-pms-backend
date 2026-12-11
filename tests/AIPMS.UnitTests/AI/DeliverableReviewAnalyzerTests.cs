@@ -10,7 +10,7 @@ public sealed class DeliverableReviewAnalyzerTests
     private static readonly ReviewCriterionSource[] Source = [new(1, null, "Architecture", "Deployment evidence")];
     private const string Report = "The service runs in two containers with a SQL database.";
     private const string Valid = """
-        {"criteria":[{"criterionId":1,"status":"PASS","quotes":["The service runs in two containers"],"findings":["Deployment described."],"missingEvidence":[],"suggestions":[]}]}
+        {"criteria":[{"criterionId":1,"status":"COMPLETE_SECTION","quotes":["The service runs in two containers"],"findings":["Deployment described."],"missingEvidence":[],"suggestions":[]}]}
         """;
     private static IConfiguration Config => new ConfigurationBuilder().AddInMemoryCollection(
         new Dictionary<string, string?> { ["AiAssistant:TimeoutSeconds"] = "1" }).Build();
@@ -21,7 +21,7 @@ public sealed class DeliverableReviewAnalyzerTests
         var result = await DeliverableReviewAnalyzer.Analyze(new Provider(Valid), Config, Source, Report, "Deployment", ["Technical report"], default);
         Assert.Equal("COMPLETED", result.Status);
         Assert.Equal("Architecture", result.Criteria[0].CriterionName);
-        Assert.Equal("PASS", result.Criteria[0].Status);
+        Assert.Equal("COMPLETE_SECTION", result.Criteria[0].Status);
         Assert.Contains(result.Criteria[0].Findings, f => f.Contains("two containers"));
     }
 
@@ -33,7 +33,7 @@ public sealed class DeliverableReviewAnalyzerTests
     {
         var result = await DeliverableReviewAnalyzer.Analyze(new Provider(output), Config, Source, Report, null, [], default);
         Assert.Equal("FALLBACK", result.Status);
-        Assert.DoesNotContain(result.Criteria, c => c.Status == "PASS");
+        Assert.DoesNotContain(result.Criteria, c => c.Status == "COMPLETE_SECTION" || c.Status == "PASS");
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public sealed class DeliverableReviewAnalyzerTests
     public void Readiness_counts_leaf_criteria_once()
     {
         ReviewCriterionSource[] sources = [new(1, null, "Parent", null), new(2, 1, "Child", null), new(3, 1, "Child two", null)];
-        Assert.Equal(50, DeliverableReviewAnalyzer.ReadinessPercent(sources, [new(1, "Parent", "PASS", [], [], []), new(2, "Child", "PASS", [], [], []), new(3, "Child two", "MISSING", [], [], [])]));
+        Assert.Equal(50, DeliverableReviewAnalyzer.ReadinessPercent(sources, [new(1, "Parent", "COMPLETE_SECTION", [], [], []), new(2, "Child", "COMPLETE_SECTION", [], [], []), new(3, "Child two", "NOT_FOUND", [], [], [])]));
     }
 
     private sealed class Provider(string? output) : IAiTextGenerationProvider
@@ -69,8 +69,8 @@ public sealed class DeliverableReviewAnalyzerTests
         var criteria = new[] { new ReviewCriterionSource(1, null, "Kiến trúc", "Sơ đồ"), new ReviewCriterionSource(2, null, "Kiểm thử", "Minh chứng") };
         var result = DeliverableReviewAnalyzer.Fallback(criteria, "Phần kiến trúc của hệ thống.");
         Assert.Equal("FALLBACK", result.Status);
-        Assert.Equal("PARTIAL", result.Criteria[0].Status);
-        Assert.Equal("MISSING", result.Criteria[1].Status);
+        Assert.Equal("NEEDS_REVIEW", result.Criteria[0].Status);
+        Assert.Equal("NOT_FOUND", result.Criteria[1].Status);
         Assert.Contains("không đánh giá chất lượng", result.Limitation);
     }
 

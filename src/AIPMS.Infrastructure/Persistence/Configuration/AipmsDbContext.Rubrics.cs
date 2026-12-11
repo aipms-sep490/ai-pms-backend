@@ -64,6 +64,7 @@ public partial class AipmsDbContext
         ConfigureProjectHub(modelBuilder);
         ConfigureStudentSpecializations(modelBuilder);
         ConfigureTasksSoftDeleteFilter(modelBuilder);
+        ConfigureV52BusinessCore(modelBuilder);
         modelBuilder.Entity<RubricVersion>(entity =>
         {
             entity.ToTable("rubric_versions", table =>

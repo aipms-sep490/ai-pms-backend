@@ -56,57 +56,14 @@ public sealed partial class ProjectRepository
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<BlockingRequirement>> GetArchiveBlockersAsync(
+    public Task<IReadOnlyList<BlockingRequirement>> GetArchiveBlockersAsync(
         long projectId,
         DateTime utcNow,
         CancellationToken cancellationToken)
     {
-        var blockers = new List<BlockingRequirement>();
-
-        var hasProjectResult = await context.Set<ProjectResult>().AsNoTracking()
-            .AnyAsync(r => r.ProjectId == projectId, cancellationToken);
-
-        var activeStudentIds = await context.Projects.AsNoTracking()
-            .Where(p => p.Id == projectId)
-            .SelectMany(p => p.Team.TeamMembers.Where(tm => tm.LeftAt == null).Select(tm => tm.UserId))
-            .Distinct()
-            .ToArrayAsync(cancellationToken);
-
-        var publishedStudentIds = await context.Set<StudentResult>().AsNoTracking()
-            .Where(sr => sr.ProjectId == projectId)
-            .Select(sr => sr.StudentId)
-            .Distinct()
-            .ToArrayAsync(cancellationToken);
-
-        if (!hasProjectResult || activeStudentIds.Any(id => !publishedStudentIds.Contains(id)))
-        {
-            blockers.Add(new BlockingRequirement(
-                "RESULTS_NOT_PUBLISHED",
-                "Chưa công bố đầy đủ kết quả đồ án và kết quả từng sinh viên."));
-        }
-
-        var hasOpenWindow = await context.Set<ResultAppealWindow>().AsNoTracking()
-            .AnyAsync(w => w.ProjectId == projectId && w.Status == "OPEN" && w.ClosesAt > utcNow, cancellationToken);
-        if (hasOpenWindow)
-        {
-            blockers.Add(new BlockingRequirement(
-                "APPEAL_WINDOWS_OPEN",
-                "Vẫn còn cửa sổ phúc khảo đang mở."));
-        }
-
-        var hasOpenAppeals = await context.Set<ResultAppealRequest>().AsNoTracking()
-            .AnyAsync(r => r.ProjectId == projectId
-                && r.Status != "ACCEPTED"
-                && r.Status != "REJECTED"
-                && r.Status != "WITHDRAWN", cancellationToken);
-        if (hasOpenAppeals)
-        {
-            blockers.Add(new BlockingRequirement(
-                "OPEN_APPEALS_EXIST",
-                "Vẫn còn đơn phúc khảo hoặc đính chính đang chờ xử lý."));
-        }
-
-        return blockers;
+        // AI-PMS V5.2 (FPTU): Grading, score publication, and appeal windows are decommissioned.
+        // Projects at COMPLETED (or REJECTED) can be archived directly without score/appeal blockers.
+        return Task.FromResult<IReadOnlyList<BlockingRequirement>>([]);
     }
 
     public async Task<ProjectArchiveDossierDto?> GetArchiveDossierAsync(

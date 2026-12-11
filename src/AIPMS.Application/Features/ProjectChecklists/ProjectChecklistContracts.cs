@@ -164,6 +164,31 @@ public sealed record PreDefenseDraftItemDto(
     bool WasRequired,
     IReadOnlyList<AIPMS.Application.Features.Deliverables.DTOs.ProjectFileDto> Files);
 
+public sealed record MentorFinalReviewDto(
+    long ReviewId,
+    long ReviewerUserId,
+    string ReviewerName,
+    long? MajorId,
+    string? MajorCode,
+    string Decision,
+    string? FeedbackNotes,
+    DateTime? ReviewedAt,
+    string ConcurrencyToken);
+
+public sealed record EdunextReceiptDto(
+    string? SubmissionUrl,
+    string? ReceiptCode,
+    DateTime? SubmittedAt);
+
+public sealed record MentorFinalReviewRequest(
+    string Decision, // APPROVE_MENTOR_CHECK | RETURN_TO_OPEN
+    string? Notes = null,
+    string? ConcurrencyToken = null);
+
+public sealed record SaveEdunextReceiptRequest(
+    string? SubmissionUrl,
+    string? ReceiptCode);
+
 public sealed record PreDefenseLockStatusDto(
     long ProjectId,
     string ProjectStatus,
@@ -183,7 +208,12 @@ public sealed record PreDefenseLockStatusDto(
     DateTime? LastReturnedAt = null,
     string? DraftNotes = null,
     IReadOnlyList<PreDefenseDraftItemDto>? DraftItems = null,
-    int ActiveMemberCount = 0);
+    int ActiveMemberCount = 0,
+    int SubmissionCycle = 0,
+    string? BoxVotingStatus = null,
+    IReadOnlyList<MentorFinalReviewDto>? MentorReviews = null,
+    EdunextReceiptDto? EdunextReceipt = null,
+    AIPMS.Application.Features.V52.ExternalPortalsDto? ExternalPortals = null);
 
 public sealed record RequestFinalLockRequest(string? ConcurrencyToken = null);
 

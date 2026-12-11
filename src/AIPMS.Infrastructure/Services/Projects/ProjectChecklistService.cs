@@ -59,26 +59,10 @@ internal sealed partial class ProjectChecklistService(
 
     public static ChecklistNormalizedScoreDto ComputeNormalizedScore(IEnumerable<ProjectGateChecklistItem> items)
     {
+        // AI-PMS V5.2 (FPTU): Numeric checklist scoring is decommissioned; keep read-only counts only.
         var list = items.ToList();
         var applicable = list.Where(i => i.IsApplicable).ToList();
-        var scored = applicable.Where(i => i.ReviewerScore.HasValue).ToList();
-        var totalWeight = applicable.Sum(i => i.Weight);
-        var earned = scored.Sum(i => i.ReviewerScore!.Value * i.Weight);
-        decimal? normalized = null;
-        var band = "Unscored";
-        if (totalWeight > 0m && scored.Count > 0)
-        {
-            normalized = Math.Round((earned / totalWeight) * 10m, 2, MidpointRounding.AwayFromZero);
-            if (normalized > 10.00m) normalized = 10.00m;
-            band = normalized.Value switch
-            {
-                >= 8.50m => "Excellent",
-                >= 7.00m => "Good",
-                >= 5.00m => "Acceptable",
-                _ => "Fail"
-            };
-        }
-        return new ChecklistNormalizedScoreDto(totalWeight, earned, normalized, band, applicable.Count, scored.Count, list.Count - applicable.Count);
+        return new ChecklistNormalizedScoreDto(0m, 0m, null, "Unscored", applicable.Count, 0, list.Count - applicable.Count);
     }
 
     private static string ComputeConsensus(string advisorRec, string reviewerRec)

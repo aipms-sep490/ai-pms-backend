@@ -307,6 +307,10 @@ public static class DependencyInjection
         services.AddScoped<Application.Features.Results.Abstractions.IResultReconciliationExportService, Services.Projects.ResultReconciliationExportService>();
         services.AddScoped<IDepartmentDailyDigestService, DepartmentDailyDigestService>();
         services.AddScoped<INotificationEmailAdminService, NotificationEmailAdminService>();
+        services.AddScoped<Application.Features.V52.Abstractions.IExternalResultSyncAdapter, Services.V52.FapResultSyncAdapter>();
+        services.AddScoped<Application.Features.V52.Abstractions.IV52AcademicPortalService, Services.V52.V52AcademicPortalService>();
+        services.AddScoped<Application.Features.V52.Abstractions.IV52StageReviewScheduleService, Services.V52.V52StageReviewScheduleService>();
+        services.AddScoped<Application.Features.V52.Abstractions.IV52CouncilProposalService, Services.V52.V52CouncilProposalService>();
         services.AddOptions<Application.Common.Options.ExecutionConcurrencySettings>().BindConfiguration(Application.Common.Options.ExecutionConcurrencySettings.SectionName);
         services.AddOptions<Application.Common.Options.DepartmentDigestSettings>().BindConfiguration(Application.Common.Options.DepartmentDigestSettings.SectionName);
         services.AddOptions<Application.Features.Appeals.AppealSettings>().BindConfiguration("Appeals");

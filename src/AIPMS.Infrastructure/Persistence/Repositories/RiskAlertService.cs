@@ -21,7 +21,8 @@ internal sealed class RiskAlertService(
     IProjectProgressDataReader progressReader,
     IProgressAnalysisService analysis,
     IOptions<RiskAlertSettings> options,
-    IProjectHealthPulseCalculator? healthPulseCalculator = null)
+    IProjectHealthPulseCalculator? healthPulseCalculator = null,
+    IMlProgressRiskPredictor? mlPredictor = null)
     : IRiskAlertService
 {
     public async Task<IReadOnlyList<long>> GetProjectIdsAsync(long afterId, int limit, CancellationToken ct) =>
@@ -59,13 +60,55 @@ internal sealed class RiskAlertService(
         if (pulse.Status is "INSUFFICIENT_DATA" or "GREEN") return;
 
         var riskLevel = HealthPulseMapping.ToRiskLevel(pulse.Status); // YELLOW -> MEDIUM, RED -> HIGH
+        decimal riskScore = pulse.Status == "RED" ? 80m : 50m;
 
         var facts = await progressReader.GetProjectProgressFactsAsync(projectId, ct);
-        var summary = facts is not null ? analysis.Analyze(facts, nowUtc, ct).ProgressSummary : null;
+        var analyzed = facts is not null ? analysis.Analyze(facts, nowUtc, ct) : null;
+        var summary = analyzed?.ProgressSummary;
         var overdueTasks = summary?.OverdueTasks ?? 0;
         var blockedTasks = pulse.Signals.BlockedOver48hCount;
         var unassignedTasks = summary?.UnassignedTasks ?? 0;
         var progressPercent = summary?.ProgressPercentage ?? 0.0;
+
+        // AI-PMS V5.2: Combine Health Pulse + ONNX ML risk predictor to elevate to CRITICAL when threshold exceeded
+        if (mlPredictor is { IsAvailable: true } && summary is not null)
+        {
+            try
+            {
+                var totalTasks = Math.Max(1, summary.TotalTasks);
+                var totalMilestones = summary.TotalMilestones ?? 0;
+                var completedMilestones = summary.CompletedMilestones ?? 0;
+                var overdueMilestones = Math.Max(0, totalMilestones - completedMilestones);
+                var mlFeatures = new ProgressRiskMlFeatures(
+                    OverdueTaskRatio: (double)overdueTasks / totalTasks,
+                    AverageTaskDelayDays: overdueTasks > 0 ? 5.0 : 0.0,
+                    BlockedTaskRatio: (double)blockedTasks / totalTasks,
+                    MilestoneCompletionRate: totalMilestones > 0 ? (double)completedMilestones / totalMilestones : 1.0,
+                    MilestoneDelayDays: overdueMilestones > 0 ? 5.0 : 0.0,
+                    MilestoneNearDueCount: overdueMilestones,
+                    MeetingFrequencyCount: 1.0,
+                    UnassignedTaskRatio: (double)unassignedTasks / totalTasks,
+                    StaleTaskRatio: 0.0,
+                    MissingDeliverableRatio: 0.0,
+                    RepeatedReturnRatio: 0.0,
+                    MissedMeetingCount: 0.0,
+                    DeadlineCoverageRatio: 1.0,
+                    TaskCompletionRate: progressPercent / 100.0);
+                var mlScore = mlPredictor.Predict(mlFeatures);
+                if (mlScore is not null)
+                {
+                    var mlProb = (decimal)Math.Clamp(mlScore.RiskScore, 0.0, 100.0);
+                    if (mlProb > riskScore) riskScore = Math.Round(mlProb, 2, MidpointRounding.AwayFromZero);
+                    if ((mlScore.RiskLevel == "CRITICAL" || riskScore >= (decimal)options.Value.CriticalRiskScoreThreshold) && pulse.Status == "RED")
+                        riskLevel = "CRITICAL";
+                }
+            }
+            catch { /* Fallback cleanly to Health Pulse */ }
+        }
+        else if (pulse.Status == "RED" && (overdueTasks >= options.Value.OverdueTaskThreshold || blockedTasks >= options.Value.BlockedTaskThreshold))
+        {
+            riskLevel = "CRITICAL";
+        }
 
         // TK-W2-13: Deduplicate risk_history (insert only when risk level changed OR >= 1 UTC day elapsed)
         var latestHistory = await db.Set<RiskHistory>().AsNoTracking()
@@ -84,7 +127,7 @@ internal sealed class RiskAlertService(
             {
                 ProjectId = projectId,
                 RiskLevel = riskLevel,
-                RiskScore = pulse.Status == "RED" ? 80m : 50m,
+                RiskScore = riskScore,
                 OverdueTasks = overdueTasks,
                 BlockedTasks = blockedTasks,
                 UnassignedTasks = unassignedTasks,
@@ -113,7 +156,14 @@ internal sealed class RiskAlertService(
             && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"))
             .Select(u => u.Id).ToListAsync(ct);
 
-        var recipients = supervisors.Concat(staff).Distinct().ToArray();
+        // AI-PMS V5.2: Also notify Team Leader In-App when risk is HIGH or CRITICAL
+        var leaders = riskLevel is "HIGH" or "CRITICAL"
+            ? await db.TeamMembers.AsNoTracking()
+                .Where(tm => tm.TeamId == project.TeamId && tm.IsLeader && tm.LeftAt == null)
+                .Select(tm => tm.UserId).ToListAsync(ct)
+            : new List<long>();
+
+        var recipients = supervisors.Concat(staff).Concat(leaders).Distinct().ToArray();
         if (recipients.Length == 0)
         {
             await db.SaveChangesAsync(ct);

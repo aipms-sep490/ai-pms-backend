@@ -108,6 +108,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
     private async Task NotifyPrimarySupervisorProcessScoringReadyAsync(ProjectGateInstance gate, string? previousStatus, CancellationToken ct)
     {
+        // AI-PMS V5.2 (FPTU): 20% process scoring is decommissioned — do not emit GATE_PASSED_PROCESS_SCORING_READY.
+        await Task.CompletedTask;
+        return;
+#pragma warning disable CS0162
         if (gate.Sequence is < 1 or > 3) return;
         if (!string.Equals(gate.Status, "PASSED", StringComparison.OrdinalIgnoreCase)) return;
         if (string.Equals(previousStatus, "PASSED", StringComparison.OrdinalIgnoreCase)) return;

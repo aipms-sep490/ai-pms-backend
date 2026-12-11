@@ -24,16 +24,38 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
 {
     private static readonly Regex ClassCodePattern = new("^[A-Z0-9][A-Z0-9._ /-]{0,49}$", RegexOptions.Compiled);
 
-    private async Task<long> RequireAdmin(CancellationToken ct)
+    private async Task<long> RequireImportAuthorityAsync(long majorId, CancellationToken ct)
     {
         if (currentUser.UserId is not long id || !currentUser.IsAuthenticated) throw new UnauthorizedException();
-        if (!await db.Users.AnyAsync(x => x.Id == id && x.Status == "ACTIVE" && x.UserRoleUsers.Any(r => r.Role.Code == "ADMIN"), ct)) throw new ForbiddenException();
-        return id;
+        var actor = await db.Users.AsNoTracking()
+            .Where(x => x.Id == id && x.Status == "ACTIVE")
+            .Select(x => new
+            {
+                x.Id,
+                x.DepartmentId,
+                IsAdmin = x.UserRoleUsers.Any(r => r.Role.Code == "ADMIN"),
+                IsDeptStaff = x.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF")
+            })
+            .SingleOrDefaultAsync(ct) ?? throw new ForbiddenException();
+
+        if (actor.IsAdmin) return actor.Id;
+        if (!actor.IsDeptStaff || !actor.DepartmentId.HasValue)
+            throw new ForbiddenException("Only Admin or Department Staff can import students.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var majorDeptId = await db.Majors.AsNoTracking()
+            .Where(m => m.Id == majorId)
+            .Select(m => (long?)m.DepartmentId)
+            .SingleOrDefaultAsync(ct);
+
+        if (majorDeptId.HasValue && majorDeptId.Value != actor.DepartmentId.Value)
+            throw new ForbiddenException("Department staff can only import students belonging to their own department.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        return actor.Id;
     }
 
     public async Task<StudentAccountImportPreview> PreviewAsync(Stream file, string fileName, long majorId, CancellationToken ct)
     {
-        await RequireAdmin(ct);
+        await RequireImportAuthorityAsync(majorId, ct);
         using var buffer = new MemoryStream();
         var block = new byte[81920];
         int read;
@@ -86,11 +108,11 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
 
     public async Task<StudentAccountImportResult> CommitAsync(StudentAccountImportCommit request, CancellationToken ct)
     {
-        await RequireAdmin(ct);
+        await RequireImportAuthorityAsync(request.MajorId, ct);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
-            var actor = await RequireAdmin(ct);
+            var actor = await RequireImportAuthorityAsync(request.MajorId, ct);
             var preview = await ValidateAsync(request.MajorId, request.Rows, ct);
             if (!preview.CanCommit)
             {

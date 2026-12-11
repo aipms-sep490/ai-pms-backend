@@ -147,4 +147,13 @@ public static class WorkflowErrorCodes
     public const string NotFound = "NOT_FOUND";
     public const string ValidationFailed = "VALIDATION_FAILED";
     public const string InternalServerError = "INTERNAL_SERVER_ERROR";
+
+    // AI-PMS V5.2 Business Core & Champion Box Voting
+    public const string FeatureDecommissionedV5 = "FEATURE_DECOMMISSIONED_V5";
+    public const string MajorQuotaFull = "MAJOR_QUOTA_FULL";
+    public const string PeerVotingRequired = "PEER_VOTING_REQUIRED";
+    public const string MentorMktReviewRequired = "MENTOR_MKT_REVIEW_REQUIRED";
+    public const string DefenseNotEligible = "DEFENSE_NOT_ELIGIBLE";
+    public const string BoxVotingSumInvalid = "BOX_VOTING_SUM_INVALID";
+    public const string LowRatingCommentRequired = "LOW_RATING_COMMENT_REQUIRED";
 }

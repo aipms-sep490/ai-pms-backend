@@ -168,6 +168,26 @@ internal sealed partial class ProjectChecklistService
         foreach (var item in coldItems)
             item.WaivedStatus = "WAIVED_WITHDRAWN";
 
+        // Anti-deadlock valve #2 (V5.2): Waive withdrawn member in any open PeerRound; auto-EXEMPT if < 2 active remain
+        var openPeerRounds = await db.Set<PeerRound>().Include(r => r.Members)
+            .Where(r => r.ProjectId == projectId && r.Status == "OPEN")
+            .ToListAsync(ct);
+        foreach (var peerRound in openPeerRounds)
+        {
+            var prm = peerRound.Members.SingleOrDefault(m => m.UserId == request.StudentUserId);
+            if (prm is not null && !prm.IsWaived)
+            {
+                prm.IsWaived = true;
+                prm.WaivedAt = now;
+            }
+            if (peerRound.Members.Count(m => !m.IsWaived) < 2)
+            {
+                peerRound.Status = "EXEMPT";
+                peerRound.ClosedAt = now;
+                peerRound.ConcurrencyToken = Guid.NewGuid();
+            }
+        }
+
         await db.SaveChangesAsync(ct);
         await auditTrail.RecordAsync(new AuditEntry(ActorId, "ROSTER_MEMBER_WITHDRAWN", "PROJECT", projectId,
             new Dictionary<string, object?>
@@ -272,28 +292,7 @@ internal sealed partial class ProjectChecklistService
             }
         }
 
-        var coldPkg = await db.Set<ColdPackage>().AsNoTracking().SingleOrDefaultAsync(c => c.ProjectId == projectId, ct);
-        if (coldPkg is not null && coldPkg.Status == "OPEN")
-        {
-            var requiredColdItems = await db.Set<ColdChecklistItem>().AsNoTracking()
-                .Where(i => i.PackageId == coldPkg.Id && i.Required && (i.WaivedStatus == null || i.WaivedStatus != "WAIVED_WITHDRAWN"))
-                .ToListAsync(ct);
-            if (requiredColdItems.Count > 0)
-            {
-                var itemIds = requiredColdItems.Select(i => i.Id).ToArray();
-                var latestSubs = await db.Set<ColdSubmission>().AsNoTracking()
-                    .Include(s => s.Files)
-                    .Where(s => itemIds.Contains(s.ChecklistItemId)
-                        && !db.Set<ColdSubmission>().Any(newer => newer.ChecklistItemId == s.ChecklistItemId && newer.Version > s.Version))
-                    .ToDictionaryAsync(s => s.ChecklistItemId, ct);
-                foreach (var ci in requiredColdItems)
-                {
-                    if (!latestSubs.TryGetValue(ci.Id, out var sub) || sub.Status != "SUBMITTED" || sub.Files.Count == 0)
-                        blockers.Add($"COLD_REPORT_REQUIRED:{ci.Id}");
-                }
-            }
-        }
-
+        // AI-PMS V5.2 (FPTU): Cold evaluation package requirement is decommissioned.
         return blockers;
     }
 
@@ -488,9 +487,21 @@ internal sealed partial class ProjectChecklistService
         if (draft is not null)
             ValidateOptionalToken(draft.ConcurrencyToken, concurrencyToken);
 
+        // AI-PMS V5.2: Require Champion Box Voting done (CLOSED / CLOSED_BY_OVERRIDE / EXEMPT) for teams with >= 2 active members
+        var activeMemberCountForVoting = project.Team.TeamMembers.Count(m => m.LeftAt == null);
+        if (activeMemberCountForVoting >= 2)
+        {
+            var latestPeerRound = await db.Set<PeerRound>().AsNoTracking()
+                .Where(r => r.ProjectId == projectId)
+                .OrderByDescending(r => r.Id)
+                .FirstOrDefaultAsync(ct);
+            if (latestPeerRound is null || latestPeerRound.Status is not ("CLOSED" or "CLOSED_BY_OVERRIDE" or "EXEMPT"))
+                throw new ConflictException(
+                    "Đánh giá chéo (Champion Box Voting) phải hoàn tất trước khi gửi yêu cầu Xác nhận phiên bản cuối.",
+                    WorkflowErrorCodes.PeerVotingRequired);
+        }
+
         var blockers = await ComputePreDefenseBlockersAsync(projectId, draft, ct);
-        if (blockers.Any(b => b.StartsWith("COLD_REPORT_REQUIRED:", StringComparison.Ordinal)))
-            throw new ConflictException("All required Cold reports must be SUBMITTED before requesting Final lock: " + string.Join(", ", blockers), WorkflowErrorCodes.ColdPackageIncomplete);
         if (blockers.Any(b => b == "EMPTY_PACKAGE" || b.StartsWith("REQUIRED_DELIVERABLE_MISSING:", StringComparison.Ordinal)))
             throw new ConflictException("Final submission draft does not satisfy configured required deliverables: " + string.Join(", ", blockers), WorkflowErrorCodes.FinalPackageRequired);
 
@@ -515,9 +526,17 @@ internal sealed partial class ProjectChecklistService
         }
 
         if (draft.LockWorkflowStatus == "LOCKED" || await db.Set<FinalSubmission>().AsNoTracking().AnyAsync(s => s.ProjectId == projectId, ct))
-            throw new ConflictException("Final submission package is already LOCKED.");
+            throw new ConflictException("Final submission package is already confirmed.");
 
-        draft.LockWorkflowStatus = "PENDING_SUPERVISOR_LOCK";
+        // Check active Discipline Mentors (e.g. Mentor MKT in IT_MKT interdisciplinary projects)
+        var activeMentors = await db.SupervisorAssignments.AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.EndedAt == null && !a.IsPrimary
+                && (a.AssignmentType == "DISCIPLINE_MENTOR" || a.AssignmentType == "MENTOR"))
+            .Select(a => new { a.Id, ReviewerUserId = a.SupervisorProfile.UserId, a.MajorId })
+            .ToListAsync(ct);
+
+        draft.SubmissionCycle += 1;
+        draft.LockWorkflowStatus = activeMentors.Count > 0 ? "PENDING_MENTOR_CHECK" : "PENDING_SUPERVISOR_LOCK";
         draft.LockRequestedBy = ActorId;
         draft.LockRequestedAt = now;
         draft.UpdatedBy = ActorId;
@@ -525,33 +544,157 @@ internal sealed partial class ProjectChecklistService
         draft.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
 
-        await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_LOCK_REQUESTED", "PROJECT", projectId,
-            new Dictionary<string, object?> { ["draftId"] = draft.Id }), ct);
+        foreach (var mentor in activeMentors)
+        {
+            db.FinalSubmissionDraftReviews.Add(new FinalSubmissionDraftReview
+            {
+                DraftId = draft.Id,
+                SubmissionCycle = draft.SubmissionCycle,
+                SupervisorAssignmentId = mentor.Id,
+                ReviewerUserId = mentor.ReviewerUserId,
+                MajorId = mentor.MajorId,
+                Decision = "PENDING",
+                ConcurrencyToken = Guid.NewGuid()
+            });
+        }
+        if (activeMentors.Count > 0) await db.SaveChangesAsync(ct);
 
-        var primarySupervisors = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+        await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_LOCK_REQUESTED", "PROJECT", projectId,
+            new Dictionary<string, object?> { ["draftId"] = draft.Id, ["submissionCycle"] = draft.SubmissionCycle, ["workflowStatus"] = draft.LockWorkflowStatus }), ct);
+
+        var notifySupervisorsAndMentors = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: false, ct);
         var reqActorName = await db.Users.AsNoTracking().Where(u => u.Id == ActorId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
         var reqProjectFull = NotificationDetailFormatter.FormatProject(project.Code, project.Title);
-        var reqTitle = NotificationDetailFormatter.Truncate($"Yêu cầu ký khóa hồ sơ Tiền-Defense - Đồ án {project.Code}");
+        var reqTitle = NotificationDetailFormatter.Truncate($"Yêu cầu Xác nhận phiên bản cuối - Đồ án {project.Code}");
         var reqContent = NotificationDetailFormatter.BuildBody(
-            $"Trưởng nhóm đã hoàn tất gói hồ sơ Tiền-Defense của đồ án {reqProjectFull} và gửi yêu cầu GVHD Chính kiểm tra, ký khóa (Bước 2).",
+            activeMentors.Count > 0
+                ? $"Trưởng nhóm đã gửi hồ sơ cuối kỳ đồ án {reqProjectFull} (lượt {draft.SubmissionCycle}). Mời Mentor chuyên môn kiểm tra phần chuyên ngành trước khi GVHD Chính Xác nhận phiên bản cuối."
+                : $"Trưởng nhóm đã gửi hồ sơ cuối kỳ đồ án {reqProjectFull} (lượt {draft.SubmissionCycle}) và mời GVHD Chính kiểm tra, Xác nhận phiên bản cuối.",
             [
                 ("Đồ án", reqProjectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team.Code, project.Team.Name)),
                 ("Người gửi yêu cầu", reqActorName),
                 ("Thời điểm gửi", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
-                ("Trạng thái hồ sơ", "Chờ GVHD Chính kiểm tra và ký khóa")
+                ("Trạng thái hồ sơ", activeMentors.Count > 0 ? "Chờ Mentor MKT kiểm tra phần chuyên môn" : "Chờ GVHD Chính Xác nhận phiên bản cuối")
             ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_LOCK_REQUESTED",
             reqTitle,
             reqContent,
-            "PROJECT", projectId, primarySupervisors, now, enqueueEmail: true, ct);
+            "PROJECT", projectId, notifySupervisorsAndMentors, now, enqueueEmail: true, ct);
 
-        var coldPkgId = await db.Set<ColdPackage>().AsNoTracking().Where(c => c.ProjectId == projectId).Select(c => (long?)c.Id).SingleOrDefaultAsync(ct);
         var activeMemberCount = project.Team.TeamMembers.Count(m => m.LeftAt == null);
         return new PreDefenseLockStatusDto(projectId, project.Status, draft.LockWorkflowStatus,
-            draft.LockRequestedBy, draft.LockRequestedAt, draft.LockedBySupervisorId, draft.ForceLockedBy, draft.ForceLockReason, null, null, coldPkgId,
-            draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: activeMemberCount);
+            draft.LockRequestedBy, draft.LockRequestedAt, draft.LockedBySupervisorId, draft.ForceLockedBy, draft.ForceLockReason, null, null, null,
+            draft.ConcurrencyToken.ToString("N"), [], ActiveMemberCount: activeMemberCount, SubmissionCycle: draft.SubmissionCycle);
+    }
+
+    public async Task<PreDefenseLockStatusDto> MentorReviewFinalSubmissionAsync(long projectId, MentorFinalReviewRequest request, CancellationToken ct = default)
+    {
+        var decision = (request.Decision ?? "").Trim().ToUpperInvariant();
+        if (decision is not ("APPROVE_MENTOR_CHECK" or "RETURN_TO_OPEN"))
+            throw new DomainException("Decision must be APPROVE_MENTOR_CHECK or RETURN_TO_OPEN.", "INVALID_MENTOR_REVIEW_DECISION");
+
+        var draft = await db.Set<FinalSubmissionDraft>().Include(d => d.Items)
+            .SingleOrDefaultAsync(d => d.ProjectId == projectId, ct)
+            ?? throw new NotFoundException("FinalSubmissionDraft", projectId);
+
+        if (draft.LockWorkflowStatus != "PENDING_MENTOR_CHECK")
+            throw new ConflictException("Final submission draft is not awaiting Mentor check.");
+
+        var review = await db.FinalSubmissionDraftReviews
+            .SingleOrDefaultAsync(r => r.DraftId == draft.Id && r.SubmissionCycle == draft.SubmissionCycle && r.ReviewerUserId == ActorId, ct)
+            ?? throw new ForbiddenException("Only the assigned active Discipline Mentor can review this final submission.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        ValidateOptionalToken(review.ConcurrencyToken, request.ConcurrencyToken);
+
+        var now = Now;
+        var project = await db.Projects.AsNoTracking().Include(p => p.Team).SingleAsync(p => p.Id == projectId, ct);
+        var studentIds = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
+        var primaryIds = await V4WorkflowNotificationHelper.GetActiveSupervisorAndMentorIdsAsync(db, projectId, primaryOnly: true, ct);
+
+        if (decision == "RETURN_TO_OPEN")
+        {
+            if (string.IsNullOrWhiteSpace(request.Notes))
+                throw new DomainException("Notes/reason is required when returning the submission to OPEN.", WorkflowErrorCodes.ReasonRequired);
+
+            review.Decision = "RETURNED";
+            review.FeedbackNotes = request.Notes.Trim();
+            review.ReviewedAt = now;
+            review.ConcurrencyToken = Guid.NewGuid();
+
+            draft.LockWorkflowStatus = "OPEN";
+            draft.UpdatedBy = ActorId;
+            draft.UpdatedAt = now;
+            draft.ConcurrencyToken = Guid.NewGuid();
+            await db.SaveChangesAsync(ct);
+
+            await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_MENTOR_RETURNED", "PROJECT", projectId,
+                new Dictionary<string, object?> { ["reviewId"] = review.Id, ["cycle"] = draft.SubmissionCycle, ["notes"] = review.FeedbackNotes }), ct);
+
+            await V4WorkflowNotificationHelper.EmitAsync(db, ActorId, "FINAL_MENTOR_RETURNED",
+                NotificationDetailFormatter.Truncate($"Mentor MKT yêu cầu bổ sung bản cuối - Đồ án {project.Code}"),
+                $"Mentor chuyên môn đã trả lại hồ sơ cuối kỳ (lượt {draft.SubmissionCycle}) để nhóm chỉnh sửa: {review.FeedbackNotes}",
+                "PROJECT", projectId, studentIds.Concat(primaryIds).Distinct(), now, enqueueEmail: true, ct);
+        }
+        else
+        {
+            review.Decision = "APPROVED";
+            review.FeedbackNotes = request.Notes?.Trim();
+            review.ReviewedAt = now;
+            review.ConcurrencyToken = Guid.NewGuid();
+            await db.SaveChangesAsync(ct);
+
+            var allApproved = !await db.FinalSubmissionDraftReviews.AsNoTracking()
+                .AnyAsync(r => r.DraftId == draft.Id && r.SubmissionCycle == draft.SubmissionCycle && r.Decision != "APPROVED", ct);
+
+            if (allApproved)
+            {
+                draft.LockWorkflowStatus = "PENDING_SUPERVISOR_LOCK";
+                draft.UpdatedBy = ActorId;
+                draft.UpdatedAt = now;
+                draft.ConcurrencyToken = Guid.NewGuid();
+                await db.SaveChangesAsync(ct);
+
+                await V4WorkflowNotificationHelper.EmitAsync(db, ActorId, "FINAL_MENTOR_APPROVED",
+                    NotificationDetailFormatter.Truncate($"Mentor MKT đã duyệt phần chuyên môn - Mời GVHD Xác nhận ({project.Code})"),
+                    $"Mentor chuyên môn đã hoàn tất kiểm tra phần MKT cho đồ án {project.Code}. Mời GVHD Chính Xác nhận phiên bản cuối.",
+                    "PROJECT", projectId, primaryIds.Concat(studentIds).Distinct(), now, enqueueEmail: true, ct);
+            }
+
+            await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_MENTOR_APPROVED", "PROJECT", projectId,
+                new Dictionary<string, object?> { ["reviewId"] = review.Id, ["cycle"] = draft.SubmissionCycle, ["allApproved"] = allApproved }), ct);
+        }
+
+        return await GetPreDefenseLockStatusAsync(projectId, ct);
+    }
+
+    public async Task<EdunextReceiptDto> SaveEdunextReceiptAsync(long projectId, SaveEdunextReceiptRequest request, CancellationToken ct = default)
+    {
+        var isMember = await db.TeamMembers.AsNoTracking()
+            .AnyAsync(tm => tm.Team.Project != null && tm.Team.Project.Id == projectId && tm.UserId == ActorId && tm.LeftAt == null, ct);
+        var isPrimary = await db.SupervisorAssignments.AsNoTracking()
+            .AnyAsync(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.SupervisorProfile.UserId == ActorId, ct);
+        if (!isMember && !isPrimary)
+            throw new ForbiddenException("Only team members or Primary Supervisor can record the EduNext submission receipt.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var submission = await db.Set<FinalSubmission>().SingleOrDefaultAsync(s => s.ProjectId == projectId, ct)
+            ?? throw new NotFoundException("FinalSubmission", projectId);
+
+        if (!string.IsNullOrWhiteSpace(request.SubmissionUrl)
+            && (!Uri.TryCreate(request.SubmissionUrl.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps))
+            throw new ValidationException(new Dictionary<string, string[]> { ["submissionUrl"] = ["EduNext submission URL must be a valid https:// URL."] });
+
+        var now = Now;
+        submission.EdunextSubmissionUrl = request.SubmissionUrl?.Trim();
+        submission.EdunextReceiptCode = request.ReceiptCode?.Trim();
+        submission.EdunextSubmittedAt = now;
+        await db.SaveChangesAsync(ct);
+
+        await auditTrail.RecordAsync(new AuditEntry(ActorId, "EDUNEXT_RECEIPT_RECORDED", "PROJECT", projectId,
+            new Dictionary<string, object?> { ["url"] = submission.EdunextSubmissionUrl, ["receiptCode"] = submission.EdunextReceiptCode }), ct);
+
+        return new EdunextReceiptDto(submission.EdunextSubmissionUrl, submission.EdunextReceiptCode, submission.EdunextSubmittedAt);
     }
 
     public async Task<PreDefenseLockStatusDto> SupervisorDecideFinalLockAsync(long projectId, SupervisorFinalLockDecisionRequest request, CancellationToken ct = default)
@@ -559,7 +702,7 @@ internal sealed partial class ProjectChecklistService
         var isPrimarySupervisor = await db.SupervisorAssignments.AsNoTracking()
             .AnyAsync(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY" && a.SupervisorProfile.UserId == ActorId, ct);
         if (!isPrimarySupervisor)
-            throw new ForbiddenException("Only the active Primary Supervisor can sign and lock the Final Submission package.");
+            throw new ForbiddenException("Only the active Primary Supervisor can confirm the Final Submission package.");
 
         var decision = (request.Decision ?? "").Trim().ToUpperInvariant();
         if (decision is not ("LOCK" or "RETURN_TO_OPEN"))
@@ -571,7 +714,12 @@ internal sealed partial class ProjectChecklistService
 
         ValidateOptionalToken(draft.ConcurrencyToken, request.ConcurrencyToken);
 
-        if (draft.LockWorkflowStatus != "PENDING_SUPERVISOR_LOCK")
+        if (decision == "LOCK" && draft.LockWorkflowStatus == "PENDING_MENTOR_CHECK")
+            throw new ConflictException(
+                "Mentor chuyên môn MKT cần hoàn tất kiểm tra phần MKT trước khi GVHD Chính Xác nhận phiên bản cuối.",
+                WorkflowErrorCodes.MentorMktReviewRequired);
+
+        if (draft.LockWorkflowStatus is not ("PENDING_SUPERVISOR_LOCK" or "PENDING_MENTOR_CHECK"))
             throw new ConflictException("Final submission draft must be in PENDING_SUPERVISOR_LOCK status.");
 
         if (decision == "RETURN_TO_OPEN")

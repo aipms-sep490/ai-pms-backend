@@ -13,7 +13,7 @@ public sealed class StudentAccountImportFileRequest
 }
 
 [ApiController]
-[Authorize(Roles = "ADMIN")]
+[Authorize(Roles = "ADMIN,DEPARTMENT_STAFF")]
 [Route("api/v1/users/student-import")]
 [ProducesResponseType<ProblemDetails>(400)]
 [ProducesResponseType<ProblemDetails>(401)]

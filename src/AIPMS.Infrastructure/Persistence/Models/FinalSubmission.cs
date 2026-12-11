@@ -28,6 +28,9 @@ public sealed class FinalSubmission
     public long? ForceLockedBy { get; set; }
     public string? ForceLockReason { get; set; }
     public string? ColdManifestSha256 { get; set; }
+    public string? EdunextSubmissionUrl { get; set; }
+    public string? EdunextReceiptCode { get; set; }
+    public DateTime? EdunextSubmittedAt { get; set; }
     public ICollection<FinalSubmissionItem> Items { get; set; } = new List<FinalSubmissionItem>();
 }
 public sealed class FinalSubmissionItem

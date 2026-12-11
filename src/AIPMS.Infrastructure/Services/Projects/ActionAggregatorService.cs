@@ -168,39 +168,12 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
                 })
                 .ToArrayAsync(ct);
             items.AddRange(gateAssigns.Select(g => new ActionAggregatorItem("GATE_REVIEW_ASSIGNMENT", g.Id, g.ProjectId,
-                $"Thẩm định cổng {g.Code}: {g.Title}", g.Status, "HIGH", g.DueAt,
+                $"Thẩm định Chặng {g.Code}: {g.Title}", g.Status, "HIGH", g.DueAt,
                 $"/review/gate-assignments?assignmentId={g.Id}")));
         }
 
-        // 5. Hat 4: 80% Evaluation Assignments with real DueAt from ValidUntil or ProjectPeriod.EndAt
-        var evalQuery = db.Set<EvaluationAssignment>().AsNoTracking()
-            .Join(db.ProjectPeriods.AsNoTracking(), a => a.ProjectPeriodId, p => p.Id, (a, p) => new { Assignment = a, Period = p })
-            .Where(x => x.Assignment.EvaluatorId == Actor
-                && x.Assignment.Status != "REVOKED"
-                && x.Assignment.Status != "FINALIZED"
-                && (x.Assignment.ValidFrom == null || x.Assignment.ValidFrom <= now)
-                && (x.Assignment.ValidUntil == null || now <= x.Assignment.ValidUntil));
-        var evalCount = await evalQuery.LongCountAsync(ct);
-        if (evalCount > 0)
-        {
-            var evalAssigns = await evalQuery
-                .OrderBy(x => x.Assignment.ValidUntil ?? x.Period.EndAt)
-                .ThenBy(x => x.Assignment.Id)
-                .Take(50)
-                .Select(x => new
-                {
-                    x.Assignment.Id,
-                    x.Assignment.ProjectId,
-                    x.Assignment.Stage,
-                    x.Assignment.Scope,
-                    x.Assignment.Status,
-                    DueAt = (DateTime?)(x.Assignment.ValidUntil ?? x.Period.EndAt)
-                })
-                .ToArrayAsync(ct);
-            items.AddRange(evalAssigns.Select(a => new ActionAggregatorItem("EVALUATION_ASSIGNMENT", a.Id, a.ProjectId,
-                $"Chấm {a.Stage} ({a.Scope}) · #{a.Id}", a.Status, "HIGH", a.DueAt,
-                $"/evaluator/assignments/{a.Id}")));
-        }
+        // 5. AI-PMS V5.2: 80% Evaluation Assignments decommissioned.
+        var evalCount = 0L;
 
         // 6. Blocked tasks > 48h (Hat 1 whole project; Hat 2 scoped to mentor's own major + COMMON/INTEGRATION)
         var blockedCutoff = now.AddHours(-48);
@@ -261,7 +234,7 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
                 $"/mentor/projects/{t.ProjectId}/majors/{mentorOnlyMap[t.ProjectId]}/tasks/{t.Id}")));
         }
 
-        // 7. Pending Final Lock approvals (Hat 1 Primary ONLY — never Mentor)
+        // 7. Pending Final Confirmation approvals (Hat 1 Primary + Hat 2 Mentor MKT Check in V5.2)
         var pendingLockCount = primaryProjectIds.Length == 0
             ? 0L
             : await db.Set<FinalSubmissionDraft>().AsNoTracking()
@@ -274,40 +247,28 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
                 .Select(d => new { d.Id, d.ProjectId, d.LockRequestedAt })
                 .ToArrayAsync(ct);
             items.AddRange(pendingLocks.Select(d => new ActionAggregatorItem("FINAL_LOCK_APPROVAL", d.Id, d.ProjectId,
-                "Ký khóa hồ sơ Tiền-Defense (Final & Cold)", "PENDING_SUPERVISOR_LOCK", "HIGH", d.LockRequestedAt,
+                "Xác nhận phiên bản cuối", "PENDING_SUPERVISOR_LOCK", "HIGH", d.LockRequestedAt,
                 $"/supervisor/projects/{d.ProjectId}/final-submission")));
         }
 
-        // 8. Hat 5: Confirmed Defense Committees (works both with room session and with POL-06 roomless mode)
-        var committeeQuery = db.Set<DefenseCommitteeMember>().AsNoTracking()
-            .Join(db.Set<DefenseCommittee>().AsNoTracking(), m => m.CommitteeId, c => c.Id, (m, c) => new { Member = m, Committee = c })
-            .Where(x => x.Member.UserId == Actor && x.Committee.Status == "CONFIRMED");
-        var committeeCount = await committeeQuery.LongCountAsync(ct);
-        if (committeeCount > 0)
+        // 7b. Mentor MKT Check pending reviews (V5.2)
+        var pendingMentorCheckCount = await db.FinalSubmissionDraftReviews.AsNoTracking()
+            .LongCountAsync(r => r.ReviewerUserId == Actor && r.Decision == "PENDING", ct);
+        if (pendingMentorCheckCount > 0)
         {
-            var committees = await committeeQuery
-                .OrderBy(x => x.Committee.Id).Take(30)
-                .Select(x => new { x.Committee.Id, x.Committee.ProjectId, x.Committee.Name, x.Member.Role })
+            var pendingMentorChecks = await db.FinalSubmissionDraftReviews.AsNoTracking()
+                .Join(db.Set<FinalSubmissionDraft>().AsNoTracking(), r => r.DraftId, d => d.Id, (r, d) => new { r, d })
+                .Where(x => x.r.ReviewerUserId == Actor && x.r.Decision == "PENDING" && x.d.LockWorkflowStatus == "PENDING_MENTOR_CHECK")
+                .OrderBy(x => x.d.LockRequestedAt).Take(20)
+                .Select(x => new { x.r.Id, x.d.ProjectId, x.d.LockRequestedAt })
                 .ToArrayAsync(ct);
-            var committeeIds = committees.Select(c => c.Id).ToArray();
-            var scheduledSessions = await db.Set<DefenseSession>().AsNoTracking()
-                .Where(s => committeeIds.Contains(s.CommitteeId) && s.Status == "SCHEDULED")
-                .OrderBy(s => s.StartAt)
-                .Select(s => new { s.Id, s.CommitteeId, s.StartAt })
-                .ToArrayAsync(ct);
-            var sessionByCommittee = scheduledSessions
-                .GroupBy(s => s.CommitteeId)
-                .ToDictionary(g => g.Key, g => g.First());
-
-            items.AddRange(committees.Select(c =>
-            {
-                var hasSession = sessionByCommittee.TryGetValue(c.Id, out var session);
-                var deepLink = hasSession ? $"/lecturer/defense-sessions/{session!.Id}" : "/evaluator/workspace";
-                DateTime? dueAt = hasSession ? session!.StartAt : null;
-                return new ActionAggregatorItem("DEFENSE_COMMITTEE", c.Id, c.ProjectId,
-                    $"Hội đồng bảo vệ ({c.Role}): {c.Name}", "CONFIRMED", "HIGH", dueAt, deepLink);
-            }));
+            items.AddRange(pendingMentorChecks.Select(m => new ActionAggregatorItem("FINAL_MENTOR_CHECK", m.Id, m.ProjectId,
+                "Kiểm tra phần chuyên môn MKT (Bàn giao cuối kỳ)", "PENDING_MENTOR_CHECK", "HIGH", m.LockRequestedAt,
+                $"/mentor/projects/{m.ProjectId}/final-submission")));
         }
+
+        // 8. AI-PMS V5.2: Legacy Defense Committees decommissioned.
+        var committeeCount = 0L;
 
         var ordered = items
             .OrderByDescending(x => x.Severity == "HIGH")
@@ -316,7 +277,7 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             .Take(100)
             .ToArray();
         var total = reportCount + requestCount + meetingCount + gateAssignCount + evalCount
-            + primaryBlockedCount + mentorBlockedCount + pendingLockCount + committeeCount;
+            + primaryBlockedCount + mentorBlockedCount + pendingLockCount + pendingMentorCheckCount + committeeCount;
         return new(Now, ordered, total, total > ordered.Length);
     }
 
@@ -333,14 +294,10 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             && !g.Assignments.Any(a => a.RevokedAt == null && a.Status != "REVOKED"))
             .OrderBy(g => g.Sequence).Take(50).Select(g => new { g.Id, g.ProjectId, g.Title, g.Status }).ToArrayAsync(ct);
         items.AddRange(unassigned.Select(g => new ActionAggregatorItem("REVIEWER_ASSIGNMENT", g.Id, g.ProjectId,
-            $"Chưa phân reviewer: {g.Title}", g.Status, "HIGH", null, "/department/projects/progress-matrix")));
-        var appealCount = await db.Set<ResultAppealRequest>().AsNoTracking().LongCountAsync(a => projectIds.Contains(a.ProjectId) && (a.Status == "PENDING" || a.Status == "UNDER_REVIEW"), ct);
-        var appeals = await db.Set<ResultAppealRequest>().AsNoTracking().Where(a => projectIds.Contains(a.ProjectId) && (a.Status == "PENDING" || a.Status == "UNDER_REVIEW"))
-            .OrderBy(a => a.RequestedAt).Take(50).Select(a => new { a.Id, a.ProjectId, a.Status, a.RequestedAt }).ToArrayAsync(ct);
-        items.AddRange(appeals.Select(a => new ActionAggregatorItem("APPEAL", a.Id, a.ProjectId,
-            "Phúc khảo/đính chính cần xử lý", a.Status, "HIGH", a.RequestedAt, $"/department/projects/{a.ProjectId}/corrections?request={a.Id}")));
+            $"Chưa phân phản biện Chặng: {g.Title}", g.Status, "HIGH", null, "/department/projects/progress-matrix")));
+        // AI-PMS V5.2: Result Appeals decommissioned.
         var ordered = items.OrderByDescending(x => x.Severity == "HIGH").ThenBy(x => !x.DueAt.HasValue).ThenBy(x => x.DueAt).Take(100).ToArray();
-        var total = unassignedCount + appealCount;
+        var total = unassignedCount;
         return new(Now, departmentId, ordered, total, total > ordered.Length);
     }
 
