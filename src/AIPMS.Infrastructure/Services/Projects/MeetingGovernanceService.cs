@@ -182,6 +182,46 @@ internal sealed class MeetingGovernanceService(AipmsDbContext db, ICurrentUser u
         row.DueAt = input.DueAt; row.Status = input.Status; row.UpdatedAt = now; row.ConcurrencyToken = Guid.NewGuid();
         meeting.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
+
+        // AI-PMS V5.2 (Phase 5.1): Unify meeting action items into canonical dbo.project_action_items
+        var unifiedStatus = row.Status switch
+        {
+            "IN_PROGRESS" => "IN_PROGRESS",
+            "COMPLETED" => "DONE",
+            "CANCELLED" => "CANCELLED",
+            _ => "TODO"
+        };
+        var unifiedItem = await db.ProjectActionItems
+            .FirstOrDefaultAsync(x => x.ProjectId == meeting.ProjectId && x.SourceType == "MEETING"
+                && x.MeetingId == meetingId && x.Title == row.Title, ct);
+        if (unifiedItem is null)
+        {
+            db.ProjectActionItems.Add(new ProjectActionItem
+            {
+                ProjectId = meeting.ProjectId,
+                SourceType = "MEETING",
+                MeetingId = meetingId,
+                Title = row.Title,
+                Description = row.Description,
+                OwnerId = row.AssigneeUserId,
+                DueAt = row.DueAt,
+                Status = unifiedStatus,
+                ConcurrencyToken = Guid.NewGuid(),
+                CreatedBy = row.CreatedBy,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+        else
+        {
+            unifiedItem.Description = row.Description;
+            unifiedItem.OwnerId = row.AssigneeUserId;
+            unifiedItem.DueAt = row.DueAt;
+            unifiedItem.Status = unifiedStatus;
+            unifiedItem.UpdatedAt = now;
+            unifiedItem.ConcurrencyToken = Guid.NewGuid();
+        }
+        await db.SaveChangesAsync(ct);
         await audit.RecordAsync(new(Actor, actionId.HasValue ? "MEETING_ACTION_UPDATED" : "MEETING_ACTION_CREATED", "MEETING_ACTION_ITEM", row.Id,
             new Dictionary<string, object?> { ["meetingId"] = meetingId, ["projectId"] = meeting.ProjectId, ["status"] = row.Status, ["assigneeUserId"] = row.AssigneeUserId }), ct);
         if (definitionChanged) await MeetingNotesHistory.Capture(db, meeting, Actor, now, ct);

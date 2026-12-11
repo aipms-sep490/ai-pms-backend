@@ -41,3 +41,10 @@ public interface IV52CouncilProposalService
     Task<AutoSolveCouncilsResultDto> AutoSolveAsync(AutoSolveCouncilsRequest request, CancellationToken ct = default);
     Task<byte[]> ExportExcelAsync(long semesterId, CancellationToken ct = default);
 }
+
+public interface IEduNextReminderService
+{
+    public const string NotificationType = "EDUNEXT_SUBMISSION_REMINDER";
+    Task<IReadOnlyList<long>> GetPendingProjectIdsAsync(long afterId, int batchSize, CancellationToken ct = default);
+    Task<bool> ProcessProjectAsync(long projectId, DateTime nowUtc, CancellationToken ct = default);
+}

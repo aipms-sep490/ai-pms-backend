@@ -311,6 +311,7 @@ public static class DependencyInjection
         services.AddScoped<Application.Features.V52.Abstractions.IV52AcademicPortalService, Services.V52.V52AcademicPortalService>();
         services.AddScoped<Application.Features.V52.Abstractions.IV52StageReviewScheduleService, Services.V52.V52StageReviewScheduleService>();
         services.AddScoped<Application.Features.V52.Abstractions.IV52CouncilProposalService, Services.V52.V52CouncilProposalService>();
+        services.AddScoped<Application.Features.V52.Abstractions.IEduNextReminderService, Services.V52.EduNextSubmissionReminderService>();
         services.AddOptions<Application.Common.Options.ExecutionConcurrencySettings>().BindConfiguration(Application.Common.Options.ExecutionConcurrencySettings.SectionName);
         services.AddOptions<Application.Common.Options.DepartmentDigestSettings>().BindConfiguration(Application.Common.Options.DepartmentDigestSettings.SectionName);
         services.AddOptions<Application.Features.Appeals.AppealSettings>().BindConfiguration("Appeals");

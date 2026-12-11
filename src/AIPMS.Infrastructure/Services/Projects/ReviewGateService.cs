@@ -65,15 +65,24 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var nextDeadline = gateMeta?.Status == "REVISION_REQUIRED"
             ? (gateMeta.RevisionDueAt ?? gateMeta.WindowEnd)
             : (gateMeta?.SubmissionDueAt ?? gateMeta?.WindowEnd);
+        var flmUrl = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .SelectMany(p => db.ExternalPortalConfigs.AsNoTracking()
+                .Where(c => c.AcademicSemesterId == p.Team.AcademicSemesterId && c.PortalType == "FLM")
+                .OrderByDescending(c => c.DepartmentId.HasValue)
+                .ThenByDescending(c => c.UpdatedAt)
+                .Select(c => c.Url))
+            .FirstOrDefaultAsync(ct) ?? "https://flm.fpt.edu.vn";
         var lead = projectFull is null ? eventName : $"Đồ án {projectFull}: {eventName}";
         var content = NotificationDetailFormatter.BuildBody(
             lead,
             [
                 ("Đồ án", projectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project?.TeamCode, project?.TeamName)),
-                ("Cổng kiểm duyệt", gateDisplay),
+                ("Chặng", gateDisplay),
                 ("Trạng thái hiện tại", gateMeta is null ? null : GateStatusLabel(gateMeta.Status)),
                 ("Hạn mốc liên quan", nextDeadline.HasValue ? $"{NotificationDetailFormatter.FormatVnDateTime(nextDeadline.Value)} (Việt Nam, UTC+7)" : null),
+                ("Tài liệu gợi ý tham khảo (FLM)", flmUrl),
                 ("Người thực hiện", actorName),
                 ("Thời điểm cập nhật", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
                 ("Lý do ghi đè", eventName.Contains("ghi đè", StringComparison.OrdinalIgnoreCase) ? gateMeta?.OverrideReason : null)
@@ -2648,6 +2657,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         next.ReviewEligibility = "READY";
         next.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
+        await NotifyGateChanged(next.ProjectId, next.Id, next.Code, $"Chặng {next.Code} đã được mở — xem đề cương và tài liệu tham khảo tại FLM.", ct);
     }
     private static long ParseId(string value, string field) => long.TryParse(value, out var id) && id > 0 ? id : throw new ValidationException(new Dictionary<string, string[]> { [field] = ["A positive numeric id is required."] });
 

@@ -52,6 +52,7 @@ public static class DependencyInjection
         services.AddHostedService<Services.MeetingReminderWorker>();
         services.AddHostedService<Services.ScheduledNotificationWorker>();
         services.AddHostedService<Services.RiskAlertWorker>();
+        services.AddHostedService<Services.EduNextReminderWorker>();
         services.AddHostedService<Services.DualDeptSlaWorker>();
         services.AddHostedService<Services.DepartmentDailyDigestWorker>();
         services.AddHostedService<Services.NotificationEmailWorker>();

@@ -443,6 +443,16 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         var extraDetails = await LoadMessageDetailsAsync(
             reportSource, feedbackSource, evaluationAssignmentSource, evaluationSource,
             finalSubmissionSource, supervisorRequestSource, leaderChangeSource, replacementMeta, ct);
+        if (projectActivatedEvent)
+        {
+            var flmUrl = await context.ExternalPortalConfigs.AsNoTracking()
+                .Where(c => c.OrganizationId == teamScope.OrganizationId && c.PortalType == "FLM")
+                .OrderByDescending(c => c.DepartmentId.HasValue)
+                .ThenByDescending(c => c.UpdatedAt)
+                .Select(c => c.Url)
+                .FirstOrDefaultAsync(ct) ?? "https://flm.fpt.edu.vn";
+            extraDetails = extraDetails with { FlmUrl = flmUrl };
+        }
         var (title, content) = BuildMessage(
             notification.Kind, isColdEvaluation, projectInfo?.Code, projectInfo?.Title,
             teamScope.Code, teamScope.Name, meetingSource, actorName, notification.OccurredAt, extraDetails);
@@ -511,6 +521,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         string? EvaluationStageLabel = null,
         string? EvaluationScopeLabel = null,
         string? RubricName = null,
+        string? FlmUrl = null,
         string? EvaluationDeadline = null,
         string? DefenseScheduleSummary = null,
         string? FinalItemCount = null,
@@ -937,6 +948,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
                     ("Đồ án", projectBullet),
                     ("Nhóm thực hiện", teamBullet),
                     ("Trạng thái mới", "Đang thực hiện (ACTIVE)"),
+                    ("Tài liệu gợi ý tham khảo (FLM)", details?.FlmUrl),
                     ("Thời điểm kích hoạt", occurredVn))),
             WorkflowNotificationKind.SupervisorSlotReleased => (
                 $"Giải phóng định mức hướng dẫn đồ án{codeSuffix}",
