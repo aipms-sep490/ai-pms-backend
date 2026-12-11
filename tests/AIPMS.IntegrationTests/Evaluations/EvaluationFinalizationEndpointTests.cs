@@ -26,7 +26,7 @@ public sealed partial class EvaluationDraftEndpointTests
         return (s, assignment, await Body<EvaluationDraftDto>(await Save(lecturer, draft, s)));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Finalize_preserves_scores_evidence_and_blocks_edit_revoke_and_replay()
     {
         using var app = new EvaluationFactory(database);
@@ -76,7 +76,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Equal(finalized.ConcurrencyToken, (await Body<EvaluationDraftDto>(await lecturer.GetAsync(DraftUrl(draft.Id)))).ConcurrencyToken);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("staff")]
     [InlineData("admin")]
     [InlineData("student")]
@@ -93,7 +93,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await NotFinalized(draft.Id);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Any_missing_weighted_criterion_blocks_finalize(bool required)
@@ -108,7 +108,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await NotFinalized(draft.Id);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("closedWindow")]
     [InlineData("overlap")]
     [InlineData("project")]
@@ -144,7 +144,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await NotFinalized(draft.Id);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("save")]
     [InlineData("finalize")]
     [InlineData("revoke")]
@@ -173,7 +173,7 @@ public sealed partial class EvaluationDraftEndpointTests
         else await NotFinalized(draft.Id);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("audit")]
     [InlineData("notification")]
     [InlineData("deadline")]
@@ -198,7 +198,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.False(await db.Notifications.AnyAsync(n => n.NotificationType == "EVALUATION_FINALIZED" && n.RelatedEntityId == id));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Stale_confirmation_and_bad_input_cannot_finalize_new_scores()
     {
         using var app = new EvaluationFactory(database);
@@ -214,7 +214,7 @@ public sealed partial class EvaluationDraftEndpointTests
         await Body<EvaluationDraftDto>(await Finalize(lecturer, saved));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Each_evaluator_finalizes_independently_without_publishing_or_completing_project()
     {
         using var app = new EvaluationFactory(database);
@@ -236,7 +236,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.Equal(2, await db.Set<EvaluationFinalization>().CountAsync(f => f.EvaluationId == draft.Id || f.EvaluationId == other.Id));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Assigned_retired_rubric_can_finalize_but_ended_supervision_cannot()
     {
         using var app = new EvaluationFactory(database);

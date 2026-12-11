@@ -19,7 +19,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabaseFixture database) : IClassFixture<EvaluationDraftDatabaseFixture>
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Status_alone_without_locked_package_cannot_assign_evaluator()
     {
         var s = await database.Seed(lockedSubmission: false);
@@ -48,7 +48,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
     private static Task<HttpResponseMessage> Save(HttpClient client, EvaluationDraftDto draft, EvaluationScenario s) =>
         client.PutAsJsonAsync(DraftUrl(draft.Id) + "/draft", Input(draft, s));
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Assigned_lecturer_saves_partial_complete_and_cleared_drafts_with_deterministic_preview()
     {
         var s = await database.Seed();
@@ -91,7 +91,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         Assert.Equal(3, await db.AuditLogs.CountAsync(a => a.Action == "EVALUATION_DRAFT_SAVED" && a.EntityId == draft.Id.ToString()));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Staff_admin_students_and_unassigned_lecturers_cannot_write_another_evaluators_draft()
     {
         var s = await database.Seed();
@@ -121,7 +121,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
             new AssignEvaluatorRequest(s.Scope.Users.Lecturer, s.PeriodId, "LECTURER"))).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("SCORE_RANGE", 409)]
     [InlineData("NEGATIVE", 400)]
     [InlineData("PRECISION", 400)]
@@ -155,7 +155,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         Assert.Null(after.TotalScore);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("ACTIVE_PROJECT")]
     [InlineData("CLOSED_SEMESTER")]
     [InlineData("NOT_STARTED")]
@@ -191,7 +191,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
             new AssignEvaluatorRequest(s.Scope.Users.NewLecturer, s.PeriodId, "LECTURER"))).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("DRAFT_RUBRIC")]
     [InlineData("RETIRED_RUBRIC")]
     [InlineData("WRONG_SEMESTER")]
@@ -222,7 +222,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
             new AssignEvaluatorRequest(s.Scope.Users.Lecturer, s.PeriodId, "LECTURER"))).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("REVOKED")]
     [InlineData("ROLE_REMOVED")]
     [InlineData("INACTIVE_ACCOUNT")]
@@ -252,7 +252,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         await Body<EvaluationDraftDto>(await staff.GetAsync(DraftUrl(draft.Id)));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Retiring_rubric_and_changing_period_selection_preserve_the_existing_assignment_version()
     {
         var s = await database.Seed();
@@ -277,7 +277,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(AssignUrl(s.ProjectId), await ScopedRequest(staff, s, s.Scope.Users.NewLecturer))).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Concurrent_assignment_creation_draft_creation_and_save_do_not_duplicate_or_lose_edits()
     {
         var s = await database.Seed();
@@ -304,7 +304,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         AssertScoresEqual(saved.Scores, read.Scores);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("SUBMITTED")]
     [InlineData("FINALIZED")]
     public async Task Existing_non_draft_status_is_immutable(string status)
@@ -325,7 +325,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
             new RevokeEvaluatorRequest(assignment.ConcurrencyToken, "Cannot revoke"))).StatusCode);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("ASSIGN")]
     [InlineData("CREATE")]
     [InlineData("SAVE")]
@@ -362,7 +362,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Migration_rerun_preserves_assignments_and_drafts()
     {
         var s = await database.Seed();
@@ -379,7 +379,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         AssertScoresEqual(draft.Scores, after.Scores);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Manager_cannot_assign_ineligible_people_or_forge_supervision_and_removed_staff_role_loses_access()
     {
         var s = await database.Seed();
@@ -398,7 +398,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
             new AssignEvaluatorRequest(s.Scope.Users.Lecturer, s.PeriodId, "LECTURER"))).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Window_start_is_inclusive_and_paginated_lists_do_not_expose_peer_evaluations()
     {
         var s = await database.Seed();
@@ -427,7 +427,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         Assert.Equal(second.Id, Assert.Single(assignments.Items).Id);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Concurrent_save_and_revoke_preserve_history_and_block_further_writes()
     {
         var s = await database.Seed();
@@ -449,7 +449,7 @@ public sealed partial class EvaluationDraftEndpointTests(EvaluationDraftDatabase
         Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.Action == "EVALUATOR_REVOKED" && a.EntityId == assignment.Id.ToString()));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task A_finalization_committed_before_score_read_cannot_be_overwritten_by_the_draft_request()
     {
         var s = await database.Seed();

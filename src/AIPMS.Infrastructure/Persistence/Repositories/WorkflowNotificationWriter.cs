@@ -337,7 +337,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         else if (reportEvent)
         {
             var supervisorUserIds = await context.SupervisorAssignments
-                .Where(a => a.ProjectId == projectId && a.EndedAt == null)
+                .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.IsPrimary && a.AssignmentType == "PRIMARY")
                 .Select(a => a.SupervisorProfile.UserId)
                 .ToListAsync(ct);
 
@@ -443,6 +443,12 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         var extraDetails = await LoadMessageDetailsAsync(
             reportSource, feedbackSource, evaluationAssignmentSource, evaluationSource,
             finalSubmissionSource, supervisorRequestSource, leaderChangeSource, replacementMeta, ct);
+        if (projectActivatedEvent && projectId.HasValue)
+        {
+            var portals = await Services.V52.ExternalPortalUrlResolver.ResolveForProjectAsync(
+                context, null, projectId.Value, null, ct);
+            extraDetails = extraDetails with { FlmUrl = portals.FlmUrl };
+        }
         var (title, content) = BuildMessage(
             notification.Kind, isColdEvaluation, projectInfo?.Code, projectInfo?.Title,
             teamScope.Code, teamScope.Name, meetingSource, actorName, notification.OccurredAt, extraDetails);
@@ -511,6 +517,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         string? EvaluationStageLabel = null,
         string? EvaluationScopeLabel = null,
         string? RubricName = null,
+        string? FlmUrl = null,
         string? EvaluationDeadline = null,
         string? DefenseScheduleSummary = null,
         string? FinalItemCount = null,
@@ -937,6 +944,7 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
                     ("Đồ án", projectBullet),
                     ("Nhóm thực hiện", teamBullet),
                     ("Trạng thái mới", "Đang thực hiện (ACTIVE)"),
+                    ("Tài liệu gợi ý tham khảo (FLM)", details?.FlmUrl),
                     ("Thời điểm kích hoạt", occurredVn))),
             WorkflowNotificationKind.SupervisorSlotReleased => (
                 $"Giải phóng định mức hướng dẫn đồ án{codeSuffix}",

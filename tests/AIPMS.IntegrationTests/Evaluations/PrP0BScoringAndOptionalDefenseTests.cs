@@ -119,7 +119,7 @@ public sealed class PrP0BScoringAndOptionalDefenseTests(EvaluationDraftDatabaseF
             new { draft.ConcurrencyToken }));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Pol06_nonblocking_defense_Pol01_30_50_20_Pol03_gvhd_20_and_atomic_batch_publish_work_end_to_end()
     {
         using var app = new EvaluationFactory(database);
@@ -265,7 +265,7 @@ public sealed class PrP0BScoringAndOptionalDefenseTests(EvaluationDraftDatabaseF
         Assert.Equal("{}", studentRead.SnapshotJson);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Failing_component_floor_below_4_defense_absent_and_archive_open_appeal_guard()
     {
         using var app = new EvaluationFactory(database);

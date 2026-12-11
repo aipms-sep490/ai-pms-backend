@@ -270,7 +270,7 @@ public sealed partial class FinalSubmissionEndpointTests(FinalSubmissionDraftDat
         Assert.Single(await db.Notifications.Where(n => n.NotificationType == "FINAL_SUBMISSION_LOCKED" && n.RelatedEntityType == "PROJECT" && n.RelatedEntityId == snapshot.ProjectId).ToListAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Locked_package_enables_assignment_and_assigned_evaluator_download_only_while_authorized()
     {
         using var app = new Factory(database);

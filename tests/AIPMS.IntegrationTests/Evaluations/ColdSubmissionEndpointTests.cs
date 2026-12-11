@@ -60,7 +60,7 @@ public sealed partial class ColdSubmissionEndpointTests(EvaluationDraftDatabaseF
         return await Body<ColdSubmissionDto>(await student.PostAsJsonAsync(SubmitUrl(draft.Id), new ColdTokenRequest(draft.ConcurrencyToken)));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Common_checklist_is_shared_and_only_the_active_leader_submits_and_locks_it()
     {
         using var app = new ColdFactory(database);
@@ -84,7 +84,7 @@ public sealed partial class ColdSubmissionEndpointTests(EvaluationDraftDatabaseF
             new ColdTokenRequest(checklist.ConcurrencyToken)))).Status);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("MAJOR_SPECIFIC")]
     [InlineData("INDIVIDUAL")]
     public async Task Actual_api_draft_upload_submit_resubmit_lock_keeps_exact_version_and_private_download(string scope)
@@ -136,7 +136,7 @@ public sealed partial class ColdSubmissionEndpointTests(EvaluationDraftDatabaseF
         Assert.Equal("LOCKED", (await Body<ColdChecklistDto>(await staff.GetAsync(ChecklistUrl(s.ProjectId)))).Status);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Concurrent_submit_and_lock_keep_one_transition_and_stale_drafts_fail()
     {
         using var app = new ColdFactory(database); var (s, checklist, _) = await Prepare(app);
@@ -157,7 +157,7 @@ public sealed partial class ColdSubmissionEndpointTests(EvaluationDraftDatabaseF
         Assert.Single(locked, r => r.IsSuccessStatusCode); Assert.Single(locked, r => r.StatusCode == HttpStatusCode.Conflict);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("report.txt", "text/plain", "plain")]
     [InlineData("report.pdf", "text/plain", "%PDF-")]
     [InlineData("report.pdf", "application/pdf", "not a pdf")]
@@ -172,7 +172,7 @@ public sealed partial class ColdSubmissionEndpointTests(EvaluationDraftDatabaseF
         await using var db = database.CreateContext(); Assert.False(await db.Set<ColdSubmissionFile>().AnyAsync(f => f.SubmissionId == draft.Id));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Deadline_missing_content_and_audit_failure_do_not_partially_submit_or_lock()
     {
         using var app = new ColdFactory(database); var (s, checklist, _) = await Prepare(app);
@@ -203,7 +203,7 @@ public sealed partial class ColdSubmissionEndpointTests(EvaluationDraftDatabaseF
         Assert.False(await db.AuditLogs.AnyAsync(a => a.Action == "COLD_PACKAGE_LOCKED" && a.EntityId == checklist.Id.ToString()));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Foreign_department_template_or_student_target_and_archived_writes_fail_closed()
     {
         using var app = new ColdFactory(database); var (s, checklist, template) = await Prepare(app, "INDIVIDUAL");

@@ -44,7 +44,7 @@ public sealed partial class PolicyEvaluationEndpointTests(EvaluationDraftDatabas
         return await Body<EvaluationDraftDto>(await lecturer.PostAsJsonAsync($"/api/v1/evaluations/{draft.Id}/finalize", new { draft.ConcurrencyToken }));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Scoped_scores_publish_individual_result_without_changing_project_score_and_hide_other_students()
     {
         var (s, major) = await Seed(); using var app = new EvaluationFactory(database);
@@ -73,7 +73,7 @@ public sealed partial class PolicyEvaluationEndpointTests(EvaluationDraftDatabas
         Assert.True(await db.Notifications.AnyAsync(n => n.NotificationType == "STUDENT_RESULT_PUBLISHED"));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Scheme_lock_scope_assignment_and_legacy_guards()
     {
         var (s, major) = await Seed(); using var app = new EvaluationFactory(database); using var staff = app.CreateAuthenticatedClient(s.Scope.Users.Staff);

@@ -282,10 +282,14 @@ public sealed class ProjectProgressAnalysisSqlIntegrationTests(SupervisorDatabas
         var (projectAId, studentAId, supervisorAId, _, _) = await SeedTwoProjectsAsync();
         using var app = new Factory(database);
 
-        // V4.0 N6: Student is denied project risk/progress-analysis (403 SCOPE_ACCESS_DENIED)
+        // V5.2: Student on the project can read their own Actionable Risk Banner (scoped strictly to Project A)
         using var studentClientA = app.CreateAuthenticatedClient(studentAId, "studentA@test.local", "Student A", AppRoles.Student);
         var studentResp = await studentClientA.GetAsync($"/api/v1/projects/{projectAId}/progress-analysis");
-        Assert.Equal(HttpStatusCode.Forbidden, studentResp.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, studentResp.StatusCode);
+        var studentDto = await studentResp.Content.ReadFromJsonAsync<ProjectProgressAnalysisDto>();
+        Assert.NotNull(studentDto);
+        Assert.Equal(projectAId, studentDto!.ProjectId);
+        Assert.Equal(1, studentDto.ProgressSummary.TotalTasks);
 
         // Primary supervisor of Project A reads ONLY Project A facts
         using var clientA = app.CreateAuthenticatedClient(supervisorAId, "supervisorA@test.local", "Supervisor A", AppRoles.Lecturer);

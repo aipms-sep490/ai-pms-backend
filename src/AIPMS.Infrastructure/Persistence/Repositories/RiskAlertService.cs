@@ -21,7 +21,8 @@ internal sealed class RiskAlertService(
     IProjectProgressDataReader progressReader,
     IProgressAnalysisService analysis,
     IOptions<RiskAlertSettings> options,
-    IProjectHealthPulseCalculator? healthPulseCalculator = null)
+    IProjectHealthPulseCalculator? healthPulseCalculator = null,
+    IMlProgressRiskPredictor? mlPredictor = null)
     : IRiskAlertService
 {
     public async Task<IReadOnlyList<long>> GetProjectIdsAsync(long afterId, int limit, CancellationToken ct) =>
@@ -59,13 +60,97 @@ internal sealed class RiskAlertService(
         if (pulse.Status is "INSUFFICIENT_DATA" or "GREEN") return;
 
         var riskLevel = HealthPulseMapping.ToRiskLevel(pulse.Status); // YELLOW -> MEDIUM, RED -> HIGH
+        decimal riskScore = pulse.Status == "RED" ? 80m : 50m;
 
         var facts = await progressReader.GetProjectProgressFactsAsync(projectId, ct);
-        var summary = facts is not null ? analysis.Analyze(facts, nowUtc, ct).ProgressSummary : null;
+        var analyzed = facts is not null ? analysis.Analyze(facts, nowUtc, ct) : null;
+        var summary = analyzed?.ProgressSummary;
         var overdueTasks = summary?.OverdueTasks ?? 0;
         var blockedTasks = pulse.Signals.BlockedOver48hCount;
         var unassignedTasks = summary?.UnassignedTasks ?? 0;
         var progressPercent = summary?.ProgressPercentage ?? 0.0;
+
+        // AI-PMS V5.2: Combine Health Pulse + ONNX ML risk predictor (real 14 operational features matching ProgressRiskEnricher)
+        if (mlPredictor is { IsAvailable: true } && analyzed is not null && summary is not null)
+        {
+            try
+            {
+                var snap = analyzed.FeatureSnapshot;
+                var taskRows = await db.Tasks.AsNoTracking()
+                    .Where(t => t.Milestone.ProjectId == projectId && t.DeletedAt == null)
+                    .Select(t => new
+                    {
+                        t.Status,
+                        t.DueAt,
+                        t.UpdatedAt,
+                        Returns = t.TaskStatusHistories.Count(h => h.OldStatus == "IN_REVIEW" && h.NewStatus == "IN_PROGRESS")
+                    })
+                    .ToArrayAsync(ct);
+
+                var activeTasks = taskRows.Where(t => t.Status is not ("DONE" or "CANCELLED")).ToArray();
+                var totalTasksCount = Math.Max(1, taskRows.Length);
+                var activeCount = Math.Max(1, activeTasks.Length);
+                var missingDeadlines = activeTasks.Count(t => t.DueAt == null);
+                var staleCount = activeTasks.Count(t => t.UpdatedAt < nowUtc.AddDays(-7));
+                var repeatedReturns = activeTasks.Count(t => t.Returns >= 2);
+                var overdueActive = activeTasks.Count(t => t.DueAt < nowUtc);
+                var blockedActive = activeTasks.Count(t => t.Status == "BLOCKED");
+
+                var nearDeliverables = await db.Deliverables.AsNoTracking()
+                    .Where(d => d.ProjectId == projectId && d.DueAt <= nowUtc.AddDays(7))
+                    .Select(d => new { HasVersion = d.DeliverableVersions.Any() })
+                    .ToArrayAsync(ct);
+                var missingDeliverables = nearDeliverables.Count(d => !d.HasVersion);
+
+                var activeMemberIds = await db.TeamMembers.AsNoTracking()
+                    .Where(tm => tm.TeamId == project.TeamId && tm.LeftAt == null)
+                    .Select(tm => tm.UserId)
+                    .ToArrayAsync(ct);
+                var missedMeetings = activeMemberIds.Length == 0
+                    ? 0
+                    : await db.Meetings.AsNoTracking()
+                        .CountAsync(m => m.ProjectId == projectId && m.Status == "COMPLETED"
+                            && m.StartAt >= nowUtc.AddDays(-30) && m.EndAt < nowUtc
+                            && m.MeetingParticipants.Any(p => activeMemberIds.Contains(p.UserId) && p.AttendanceStatus == "ABSENT"), ct);
+
+                var deadlineCoverage = activeTasks.Length == 0 ? 1.0 : (double)(activeTasks.Length - missingDeadlines) / activeTasks.Length;
+                var taskCompletionRate = taskRows.Length == 0 ? (progressPercent / 100.0) : (double)summary.DoneTasks / totalTasksCount;
+                var overdueRatio = snap.OverdueTaskRatio ?? (activeTasks.Length > missingDeadlines
+                    ? (double)overdueActive / Math.Max(1, activeTasks.Length - missingDeadlines)
+                    : 0.0);
+                var blockedRatio = snap.BlockedTaskRatio ?? ((double)blockedActive / activeCount);
+
+                var mlFeatures = new ProgressRiskMlFeatures(
+                    OverdueTaskRatio: overdueRatio,
+                    AverageTaskDelayDays: snap.AverageTaskDelayDays ?? 0.0,
+                    BlockedTaskRatio: blockedRatio,
+                    MilestoneCompletionRate: snap.MilestoneCompletionRate ?? 0.0,
+                    MilestoneDelayDays: snap.MilestoneDelayDays ?? 0.0,
+                    MilestoneNearDueCount: snap.MilestoneNearDueCount ?? 0,
+                    MeetingFrequencyCount: snap.MeetingFrequencyCount ?? 0,
+                    UnassignedTaskRatio: snap.UnassignedTaskRatio ?? 0.0,
+                    StaleTaskRatio: activeTasks.Length == 0 ? 0.0 : (double)staleCount / activeCount,
+                    MissingDeliverableRatio: nearDeliverables.Length == 0 ? 0.0 : (double)missingDeliverables / nearDeliverables.Length,
+                    RepeatedReturnRatio: taskRows.Length == 0 ? 0.0 : (double)repeatedReturns / totalTasksCount,
+                    MissedMeetingCount: missedMeetings,
+                    DeadlineCoverageRatio: deadlineCoverage,
+                    TaskCompletionRate: taskCompletionRate);
+
+                var mlScore = mlPredictor.Predict(mlFeatures);
+                if (mlScore is not null)
+                {
+                    var mlProb = (decimal)Math.Clamp(mlScore.RiskScore, 0.0, 100.0);
+                    if (mlProb > riskScore) riskScore = Math.Round(mlProb, 2, MidpointRounding.AwayFromZero);
+                    if ((mlScore.RiskLevel == "CRITICAL" || riskScore >= (decimal)options.Value.CriticalRiskScoreThreshold) && pulse.Status == "RED")
+                        riskLevel = "CRITICAL";
+                }
+            }
+            catch { /* Fallback cleanly to Health Pulse */ }
+        }
+        else if (pulse.Status == "RED" && (overdueTasks >= options.Value.OverdueTaskThreshold || blockedTasks >= options.Value.BlockedTaskThreshold))
+        {
+            riskLevel = "CRITICAL";
+        }
 
         // TK-W2-13: Deduplicate risk_history (insert only when risk level changed OR >= 1 UTC day elapsed)
         var latestHistory = await db.Set<RiskHistory>().AsNoTracking()
@@ -84,7 +169,7 @@ internal sealed class RiskAlertService(
             {
                 ProjectId = projectId,
                 RiskLevel = riskLevel,
-                RiskScore = pulse.Status == "RED" ? 80m : 50m,
+                RiskScore = riskScore,
                 OverdueTasks = overdueTasks,
                 BlockedTasks = blockedTasks,
                 UnassignedTasks = unassignedTasks,
@@ -113,7 +198,14 @@ internal sealed class RiskAlertService(
             && u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF"))
             .Select(u => u.Id).ToListAsync(ct);
 
-        var recipients = supervisors.Concat(staff).Distinct().ToArray();
+        // AI-PMS V5.2: Also notify Team Leader In-App when risk is HIGH or CRITICAL
+        var leaders = riskLevel is "HIGH" or "CRITICAL"
+            ? await db.TeamMembers.AsNoTracking()
+                .Where(tm => tm.TeamId == project.TeamId && tm.IsLeader && tm.LeftAt == null)
+                .Select(tm => tm.UserId).ToListAsync(ct)
+            : new List<long>();
+
+        var recipients = supervisors.Concat(staff).Concat(leaders).Distinct().ToArray();
         if (recipients.Length == 0)
         {
             await db.SaveChangesAsync(ct);

@@ -32,7 +32,7 @@ public sealed partial class FinalSubmissionEndpointTests
         await db.SaveChangesAsync();
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Uploaded_final_package_flows_through_scoring_publication_archive_and_reload()
     {
         using var app = new Factory(database);

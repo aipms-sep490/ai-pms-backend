@@ -263,7 +263,16 @@ public sealed class TeamWorkflow(
         {
             var members = team.Members.Any(m => m.UserId == student.UserId) ? team.Members : [.. team.Members, student];
             var errors = HybridTeamRules.EligibilityErrors(members, policy, organizationId, team.AcademicScope, false);
-            if (errors.Count != 0) throw new ConflictException(string.Join(", ", errors), errors[0]);
+            if (errors.Count != 0)
+            {
+                if (errors.Any(e => e.Equals("MEMBER_MAJOR_NOT_ALLOWED", StringComparison.OrdinalIgnoreCase)))
+                    throw new ConflictException(string.Join(", ", errors), WorkflowErrorCodes.MajorNotInTeamScope);
+                if (errors.Any(e => e.Contains("MAX_MEMBERS", StringComparison.OrdinalIgnoreCase)
+                    || e.Contains("QUOTA", StringComparison.OrdinalIgnoreCase)
+                    || e.Equals("TOO_MANY_MEMBERS", StringComparison.OrdinalIgnoreCase)))
+                    throw new ConflictException(string.Join(", ", errors), WorkflowErrorCodes.MajorQuotaFull);
+                throw new ConflictException(string.Join(", ", errors), errors[0]);
+            }
             return;
         }
         var leaders = team.Members.Where(m => m.IsLeader).ToArray();

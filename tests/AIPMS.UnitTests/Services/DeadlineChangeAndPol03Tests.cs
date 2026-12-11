@@ -257,14 +257,9 @@ public sealed class DeadlineChangeAndPol03Tests
             .Where(n => n.NotificationType == "GATE_PASSED_PROCESS_SCORING_READY")
             .ToListAsync(Ct);
 
-        var notif = Assert.Single(notifications);
-        Assert.Equal("PROJECT", notif.RelatedEntityType);
-        Assert.Equal(500, notif.RelatedEntityId);
-        Assert.Contains("G2", notif.Title);
-        Assert.Contains("PRJ-TEST", notif.Title);
-        Assert.Contains(notif.NotificationRecipients, r => r.UserId == 25);
+        // AI-PMS V5.2: Process scoring is decommissioned, so passing a stage must NOT emit GATE_PASSED_PROCESS_SCORING_READY
+        Assert.Empty(notifications);
 
-        // Overriding an already-PASSED gate to PASSED does NOT send a duplicate reminder
         var staffSvc = CreateReviewGateService(db, actorId: 11, audit);
         var updatedG2 = await db.ProjectGateInstances.AsNoTracking().SingleAsync(g => g.Id == 602, Ct);
         await staffSvc.OverrideDecision(
@@ -274,7 +269,7 @@ public sealed class DeadlineChangeAndPol03Tests
             Ct);
 
         var countAfterRepeat = await db.Notifications.CountAsync(n => n.NotificationType == "GATE_PASSED_PROCESS_SCORING_READY", Ct);
-        Assert.Equal(1, countAfterRepeat);
+        Assert.Equal(0, countAfterRepeat);
     }
 
     private static AcademicBlueprintService CreateBlueprintService(AipmsDbContext db, long actorId, IAuditTrail audit) =>

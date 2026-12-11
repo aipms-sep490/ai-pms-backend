@@ -116,7 +116,7 @@ public sealed class CalendarV5EndpointTests(EvaluationDraftDatabaseFixture datab
         Assert.Empty((await Body(await staff.GetAsync(Url))).Items);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Evaluator_sees_own_authoritative_window_without_project_work_and_revocation_removes_it()
     {
         using var app = new EvaluationFactory(database); var s = await database.Seed(true, confirmedCommittee: true);

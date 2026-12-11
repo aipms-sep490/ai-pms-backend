@@ -89,6 +89,7 @@ public sealed class ProjectChecklistsController(IProjectChecklistService service
         Ok(await service.SubmitAdvisoryEvaluationAsync(projectId, checklistId, request, ct));
 
     [HttpPost("api/v1/projects/{projectId:long}/checklists/{checklistId:long}/reviewer-score")]
+    [AIPMS.Api.Filters.V5Decommissioned("Chấm điểm số Phản biện đã được ngắt trong AI-PMS V5.2; chỉ nhận xét & Đạt/Cần chỉnh sửa.")]
     public async Task<ActionResult<ProjectGateChecklistDto>> SubmitReviewerScore(
         long projectId,
         long checklistId,
@@ -119,6 +120,20 @@ public sealed class ProjectChecklistsController(IProjectChecklistService service
         [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] RequestFinalLockRequest? request = null,
         CancellationToken ct = default) =>
         Ok(await service.RequestFinalLockAsync(projectId, request?.ConcurrencyToken, ct));
+
+    [HttpPost("api/v1/projects/{projectId:long}/final-submission/mentor-review")]
+    public async Task<ActionResult<PreDefenseLockStatusDto>> MentorReviewFinal(
+        long projectId,
+        [FromBody] MentorFinalReviewRequest request,
+        CancellationToken ct = default) =>
+        Ok(await service.MentorReviewFinalSubmissionAsync(projectId, request, ct));
+
+    [HttpPatch("api/v1/projects/{projectId:long}/final-submission/edunext-receipt")]
+    public async Task<ActionResult<EdunextReceiptDto>> SaveEdunextReceipt(
+        long projectId,
+        [FromBody] SaveEdunextReceiptRequest request,
+        CancellationToken ct = default) =>
+        Ok(await service.SaveEdunextReceiptAsync(projectId, request, ct));
 
     [HttpPost("api/v1/projects/{projectId:long}/final-submission/supervisor-lock")]
     public async Task<ActionResult<PreDefenseLockStatusDto>> SupervisorLock(

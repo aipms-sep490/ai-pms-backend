@@ -65,15 +65,17 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         var nextDeadline = gateMeta?.Status == "REVISION_REQUIRED"
             ? (gateMeta.RevisionDueAt ?? gateMeta.WindowEnd)
             : (gateMeta?.SubmissionDueAt ?? gateMeta?.WindowEnd);
+        var flmUrl = (await V52.ExternalPortalUrlResolver.ResolveForProjectAsync(db, null, projectId, null, ct)).FlmUrl;
         var lead = projectFull is null ? eventName : $"Đồ án {projectFull}: {eventName}";
         var content = NotificationDetailFormatter.BuildBody(
             lead,
             [
                 ("Đồ án", projectFull),
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project?.TeamCode, project?.TeamName)),
-                ("Cổng kiểm duyệt", gateDisplay),
+                ("Chặng", gateDisplay),
                 ("Trạng thái hiện tại", gateMeta is null ? null : GateStatusLabel(gateMeta.Status)),
                 ("Hạn mốc liên quan", nextDeadline.HasValue ? $"{NotificationDetailFormatter.FormatVnDateTime(nextDeadline.Value)} (Việt Nam, UTC+7)" : null),
+                ("Tài liệu gợi ý tham khảo (FLM)", flmUrl),
                 ("Người thực hiện", actorName),
                 ("Thời điểm cập nhật", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
                 ("Lý do ghi đè", eventName.Contains("ghi đè", StringComparison.OrdinalIgnoreCase) ? gateMeta?.OverrideReason : null)
@@ -108,6 +110,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
 
     private async Task NotifyPrimarySupervisorProcessScoringReadyAsync(ProjectGateInstance gate, string? previousStatus, CancellationToken ct)
     {
+        // AI-PMS V5.2 (FPTU): 20% process scoring is decommissioned — do not emit GATE_PASSED_PROCESS_SCORING_READY.
+        await Task.CompletedTask;
+        return;
+#pragma warning disable CS0162
         if (gate.Sequence is < 1 or > 3) return;
         if (!string.Equals(gate.Status, "PASSED", StringComparison.OrdinalIgnoreCase)) return;
         if (string.Equals(previousStatus, "PASSED", StringComparison.OrdinalIgnoreCase)) return;
@@ -2644,6 +2650,7 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
         next.ReviewEligibility = "READY";
         next.ConcurrencyToken = Guid.NewGuid();
         await db.SaveChangesAsync(ct);
+        await NotifyGateChanged(next.ProjectId, next.Id, next.Code, $"Chặng {next.Code} đã được mở — xem đề cương và tài liệu tham khảo tại FLM.", ct);
     }
     private static long ParseId(string value, string field) => long.TryParse(value, out var id) && id > 0 ? id : throw new ValidationException(new Dictionary<string, string[]> { [field] = ["A positive numeric id is required."] });
 

@@ -297,7 +297,7 @@ public sealed class Wave2ExecutionAndGatesIntegrationTests(EvaluationDraftDataba
         Assert.Equal("REVISION_REQUIRED", reopened.Gates.Single(g => g.Code == "G1").Status);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task W2_09_POL03_allows_mentor_note_before_primary_draft_and_blocks_finalize_with_null_score()
     {
         var s = await database.Seed(false);

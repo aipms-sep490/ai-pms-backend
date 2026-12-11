@@ -34,7 +34,7 @@ public sealed class PrP0DWorkbenchAndInvariantsTests(EvaluationDraftDatabaseFixt
         return null;
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Scoring_workbench_and_atomic_batch_finalize_enforce_permissions_and_completeness()
     {
         var s = await database.Seed();

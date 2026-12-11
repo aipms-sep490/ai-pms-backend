@@ -22,17 +22,17 @@ namespace AIPMS.IntegrationTests.Teams;
 
 public sealed partial class InterdisciplinaryWorkflowTests
 {
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Depart_D08_qualification_to_archive_uses_real_api_transitions(bool interdisciplinary)
         => await RunLifecycle(interdisciplinary);
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task V5_B_marketing_demo_lifecycle_cannot_publish_official_results()
         => await RunLifecycle(false, marketingDemo: true);
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task V5_C_three_department_lifecycle_uses_frozen_scope_and_real_api_transitions()
         => await RunLifecycle(true, threeDepartments: true);
 

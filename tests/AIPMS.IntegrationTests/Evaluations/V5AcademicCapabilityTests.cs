@@ -9,7 +9,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class EvaluationDraftEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task V5_capabilities_match_lead_mutations_and_admin_is_not_an_academic_publisher()
     {
         var s = await database.Seed();
@@ -41,7 +41,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.True(swagger.RootElement.GetProperty("paths").TryGetProperty("/api/v1/projects/{projectId}/my-capabilities", out _));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task D17_QD06_mentor_is_blocked_from_evaluating_and_has_no_project_structure_authority()
     {
         var s = await database.Seed();

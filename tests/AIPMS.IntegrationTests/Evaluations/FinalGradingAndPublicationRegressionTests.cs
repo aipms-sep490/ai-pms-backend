@@ -26,7 +26,7 @@ public sealed class FinalGradingAndPublicationRegressionTests(EvaluationDraftDat
         return (s, major);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Regression_01_Cold_report_templates_returns_200_and_supports_scope()
     {
         var (s, major) = await Seed();
@@ -48,7 +48,7 @@ public sealed class FinalGradingAndPublicationRegressionTests(EvaluationDraftDat
         Assert.Equal(major, created.MajorId);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Regression_02_to_10_Evaluation_to_Publication_and_Student_View_End_To_End()
     {
         var (s, major) = await Seed();

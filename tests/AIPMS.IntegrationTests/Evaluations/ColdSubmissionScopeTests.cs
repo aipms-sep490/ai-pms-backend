@@ -15,7 +15,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class ColdSubmissionEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Individual_target_denies_another_member_of_the_same_major_and_departed_owner()
     {
         using var app = new ColdFactory(database);
@@ -53,7 +53,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(submitted.Files.Single().DownloadUrl)).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Ten_MiB_and_ten_file_bounds_are_enforced_without_persisting_rejected_uploads()
     {
         using var app = new ColdFactory(database); var (s, checklist, _) = await Prepare(app);
@@ -67,7 +67,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Equal(10, app.Storage.Objects.Count);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Interdisciplinary_checklists_are_major_specific_students_cannot_submit_others_and_ended_mentor_loses_access()
     {
         using var app = new ColdFactory(database);
@@ -177,7 +177,7 @@ public sealed partial class ColdSubmissionEndpointTests
         Assert.Single(progress.Grading);
     }
 
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("zip", "application/zip")]
     [InlineData("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
     public async Task Real_zip_and_docx_contents_are_accepted_and_draft_removal_preserves_scope(string extension, string mime)

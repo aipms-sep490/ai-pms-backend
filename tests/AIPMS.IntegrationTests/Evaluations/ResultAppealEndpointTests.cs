@@ -61,7 +61,7 @@ public sealed partial class PolicyEvaluationEndpointTests
     private static string AppealUrl(long project) => $"/api/v1/projects/{project}/result";
     private static OpenAppealWindowRequest AppealWindow(long policy, long student, int version = 1) => new(policy,
         new(EvaluationDraftDatabaseFixture.Now.AddHours(-1)), new(EvaluationDraftDatabaseFixture.Now.AddDays(2)), [new("STUDENT", student, version)]);
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Appeals_real_api_lifecycle_enforces_scope_two_people_atomic_publication_and_history()
     {
         var evidence = new ApiAcceptanceEvidence("expansion-appeal-lifecycle");
@@ -141,7 +141,7 @@ public sealed partial class PolicyEvaluationEndpointTests
             source = "STUDENT_APPEAL", historyEvents = 5, concurrentWinners = 1, auditRollback = true, originalResultsUnchanged = true });
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Appeals_staff_correction_reassignment_revocation_and_archived_stale_version_are_guarded()
     {
         using var app = new AppealFactory(database);
@@ -199,7 +199,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.True(await check.Set<NotificationEmailDelivery>().AnyAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Appeals_feature_auth_policy_window_and_target_fail_closed()
     {
         using var app = new AppealFactory(database);
@@ -233,7 +233,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal(HttpStatusCode.NotFound, (await staff.GetAsync(AppealUrl(s.ProjectId) + $"/correction-requests/{long.MaxValue}")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Appeals_interdisciplinary_staff_and_reviewer_only_read_assigned_major_and_locked_file()
     {
         var (s, major) = await Seed(); long otherStudent; long otherMajor; long otherRubric; long[] otherCriteria;

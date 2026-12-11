@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AIPMS.Api.Controllers;
 
+[AIPMS.Api.Filters.V5Decommissioned]
 [ApiController, Authorize]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class DefenseChangeRequestsController(IDefenseChangeRequestService changes) : ControllerBase

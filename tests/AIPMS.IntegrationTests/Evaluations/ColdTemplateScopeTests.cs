@@ -26,7 +26,7 @@ public sealed class ColdTemplateScopeTests(EvaluationDraftDatabaseFixture databa
         Assert.Equal(1, nullable);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task CreateTemplate_CommonScope_NullMajor_Returns201Created()
     {
         var s = await database.Seed(lockedSubmission: false);
@@ -53,7 +53,7 @@ public sealed class ColdTemplateScopeTests(EvaluationDraftDatabaseFixture databa
         Assert.Equal("COMMON_DOC", report.Code);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task CreateTemplate_CommonScope_WithMajorId_Returns422CommonHasMajor()
     {
         var s = await database.Seed(lockedSubmission: false);
@@ -79,7 +79,7 @@ public sealed class ColdTemplateScopeTests(EvaluationDraftDatabaseFixture databa
         Assert.Equal("COLD_TEMPLATE_COMMON_HAS_MAJOR", code?.ToString());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task CreateTemplate_MajorSpecificScope_NullMajor_Returns422MajorRequired()
     {
         var s = await database.Seed(lockedSubmission: false);
@@ -102,7 +102,7 @@ public sealed class ColdTemplateScopeTests(EvaluationDraftDatabaseFixture databa
         Assert.Equal("COLD_TEMPLATE_MAJOR_REQUIRED", code?.ToString());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task GetTemplates_LegacyTemplateWithNullScope_ReturnsCorrectlyWithoutError()
     {
         var s = await database.Seed(lockedSubmission: false);

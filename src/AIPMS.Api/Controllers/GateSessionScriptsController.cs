@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AIPMS.Api.Controllers;
 
+[AIPMS.Api.Filters.V5Decommissioned]
 [ApiController, Authorize]
 [Route("api/v1/review-gates/{id:long}")]
 public sealed class GateSessionScriptsController(IGateSessionScriptService service) : ControllerBase

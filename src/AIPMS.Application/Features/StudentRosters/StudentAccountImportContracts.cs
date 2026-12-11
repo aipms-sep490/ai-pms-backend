@@ -16,9 +16,11 @@ public sealed record StudentAccountImportCommit(
     IReadOnlyList<StudentAccountImportRow> Rows,
     bool RequireGoogleSso = true,
     bool MarkProfilesVerified = true,
-    string? OfficialRosterReference = null);
+    string? OfficialRosterReference = null,
+    bool UpsertExisting = false);
 
 public sealed record StudentAccountImportResult(
     int Created,
     IReadOnlyList<StudentImportedCredential>? InitialCredentials = null,
-    bool ProfilesMarkedVerified = false);
+    bool ProfilesMarkedVerified = false,
+    int Updated = 0);

@@ -14,7 +14,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class PolicyEvaluationEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Correction_foundation_preserves_v1_recalculates_affected_targets_and_redacts_history()
     {
         var (s, major) = await Seed();

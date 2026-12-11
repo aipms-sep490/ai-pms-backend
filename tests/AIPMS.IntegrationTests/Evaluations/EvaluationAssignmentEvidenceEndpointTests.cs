@@ -173,7 +173,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         return (await publishResponse.Content.ReadFromJsonAsync<EvaluationSchemeDto>())!;
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task ValidAssignment_ReturnsExistingMetadataAndItems()
     {
         var storage = new MemoryFileStorage();
@@ -200,7 +200,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal($"/api/v1/evaluation-assignments/{assignment.Id}/evidence/files/{item.FileId}", item.DownloadUrl);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task WrongEvaluator_IsDenied()
     {
         var storage = new MemoryFileStorage();
@@ -214,7 +214,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task RevokedAssignment_FollowsCurrentAccessRule()
     {
         var storage = new MemoryFileStorage();
@@ -227,7 +227,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task CrossProjectEvidence_ExcludedAndDenied()
     {
         var storage = new MemoryFileStorage();
@@ -299,7 +299,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.NotFound, downloadResponse.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task MajorSpecific_CannotSeeAnotherMajorEvidence()
     {
         var storage = new MemoryFileStorage();
@@ -405,7 +405,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
     }
 
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Individual_CannotSeeAnotherStudentEvidence()
     {
         var storage = new MemoryFileStorage();
@@ -500,7 +500,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
     }
 
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task FrozenFinalPackageVersion_IsUsed()
     {
         var storage = new MemoryFileStorage();
@@ -518,7 +518,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Contains("Version 1", evidence.Items[0].Description);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task LaterUpload_DoesNotReplaceFrozenItem()
     {
         var storage = new MemoryFileStorage();
@@ -555,7 +555,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.DoesNotContain("Version 2", evidence.Items[0].Description);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task ValidProtectedFileAccess_Succeeds()
     {
         var storage = new MemoryFileStorage();
@@ -576,7 +576,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(content, downloadedBytes);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task WrongAssignmentOrFileScope_Denied()
     {
         var storage = new MemoryFileStorage();
@@ -593,7 +593,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.NotFound, wrongAssignmentResponse.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task ExistingMetadataFields_RemainBackwardCompatible()
     {
         var storage = new MemoryFileStorage();
@@ -623,7 +623,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.True(root.TryGetProperty("items", out var pItems) && pItems.GetArrayLength() == 1);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task UnknownScope_ExposesZeroItems_AndDownloadIsForbidden()
     {
         var storage = new MemoryFileStorage();
@@ -658,7 +658,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.Forbidden, downloadResponse.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task ProjectEvidenceAddedAfterLock_IsExcludedFromItemsAndDownloadReturnsNotFound()
     {
         var storage = new MemoryFileStorage();
@@ -724,7 +724,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.NotFound, downloadResponse.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task FrozenProvenance_MajorAttributionImmuneToLiveUserMajorChange()
     {
         var storage = new MemoryFileStorage();
@@ -753,7 +753,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(0, evidence.ItemCount);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task FreeTextMetadata_DoesNotGrantIndividualEvidenceAccess()
     {
         var storage = new MemoryFileStorage();
@@ -822,7 +822,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.Forbidden, dlResponse.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task DeliverableCreatedBy_DoesNotGrantIndividualEvidenceAccess()
     {
         var storage = new MemoryFileStorage();
@@ -858,7 +858,7 @@ public sealed partial class EvaluationAssignmentEvidenceEndpointTests(Evaluation
         Assert.Equal(HttpStatusCode.Forbidden, dlResponse.StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task MissingStructuredFrozenProvenance_FailsClosed()
     {
         var storage = new MemoryFileStorage();

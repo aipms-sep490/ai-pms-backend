@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AIPMS.Api.Controllers;
 
+[AIPMS.Api.Filters.V5Decommissioned]
 [ApiController, Authorize]
 [Route("api/v1/projects/{projectId:long}")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]

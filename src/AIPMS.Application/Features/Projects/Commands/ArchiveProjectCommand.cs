@@ -64,12 +64,10 @@ public sealed class ArchiveProjectCommandHandler(
 
         var utcNow = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
         var blockers = (await repository.GetArchiveBlockersAsync(request.ProjectId, utcNow, cancellationToken)).ToList();
-        if (blockers.All(b => b.Code != "OPEN_APPEALS_EXIST") && await repository.HasOpenAppealsAsync(request.ProjectId, cancellationToken))
-            blockers.Add(new BlockingRequirement("OPEN_APPEALS_EXIST", "Vẫn còn đơn phúc khảo hoặc đính chính đang chờ xử lý."));
 
         if (blockers.Count > 0)
             throw new ConflictException(
-                "Cannot archive project until all student results are published and all appeal windows/requests are closed.",
+                "Cannot archive project while blocking requirements remain.",
                 WorkflowErrorCodes.ArchiveNotAllowed,
                 new ProblemMetadata(BlockingRequirements: blockers));
 

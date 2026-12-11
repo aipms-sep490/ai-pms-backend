@@ -1,3 +1,4 @@
+using AIPMS.Api.Filters;
 using AIPMS.Application.Features.AcademicTracking;
 using AIPMS.Application.Features.AcademicTracking.Abstractions;
 using Microsoft.AspNetCore.Authorization;
@@ -25,6 +26,7 @@ public sealed class DefenseCatalogController(IDefenseCatalogService catalog) : C
         catalog.DeactivateRoom(id, concurrencyToken, ct);
 
     [HttpGet("api/v1/project-periods/{id:long}/defense-sessions")]
+    [V5Decommissioned("Lịch phiên bảo vệ Khảo thí cũ đã được ngắt; sử dụng Đề xuất Đa Hội đồng V5.2.")]
     public Task<IReadOnlyList<PeriodDefenseSessionDto>> PeriodSessions(long id, [FromQuery] DateOnly? date, CancellationToken ct) =>
         catalog.PeriodSessions(id, date, ct);
 

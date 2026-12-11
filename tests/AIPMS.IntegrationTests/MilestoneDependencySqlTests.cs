@@ -18,27 +18,32 @@ public sealed class MilestoneDependencySqlTests(SupervisorDatabaseFixture databa
     {
         var s = await Seed();
         using var app = new Factory(database);
+        using var supervisor = app.CreateAuthenticatedClient(s.Supervisor);
         using var leader = app.CreateAuthenticatedClient(s.Leader);
-        var before = (await leader.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.Second}"))!;
-        var added = await leader.PostAsJsonAsync("/api/v1/milestones/dependency",
+        var before = (await supervisor.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.Second}"))!;
+        // Student leaders cannot mutate milestone dependencies (reserved for Primary Supervisor / Lead Dept Staff).
+        Assert.Equal(HttpStatusCode.Forbidden, (await leader.PostAsJsonAsync("/api/v1/milestones/dependency",
+            new { milestoneId = s.Second, dependsOnMilestoneId = s.First, concurrencyToken = before.ConcurrencyToken })).StatusCode);
+
+        var added = await supervisor.PostAsJsonAsync("/api/v1/milestones/dependency",
             new { milestoneId = s.Second, dependsOnMilestoneId = s.First, concurrencyToken = before.ConcurrencyToken });
         Assert.True(added.IsSuccessStatusCode, await added.Content.ReadAsStringAsync());
         var after = (await added.Content.ReadFromJsonAsync<MilestoneDto>())!;
         Assert.NotEqual(before.ConcurrencyToken, after.ConcurrencyToken);
         Assert.Equal(s.First, Assert.Single(after.Dependencies!).DependsOnMilestoneId);
-        Assert.Equal(HttpStatusCode.Conflict, (await leader.PostAsJsonAsync("/api/v1/milestones/dependency",
+        Assert.Equal(HttpStatusCode.Conflict, (await supervisor.PostAsJsonAsync("/api/v1/milestones/dependency",
             new { milestoneId = s.Second, dependsOnMilestoneId = s.First, concurrencyToken = before.ConcurrencyToken })).StatusCode);
-        var first = (await leader.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.First}"))!;
-        Assert.Equal(HttpStatusCode.Conflict, (await leader.PostAsJsonAsync("/api/v1/milestones/dependency",
+        var first = (await supervisor.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.First}"))!;
+        Assert.Equal(HttpStatusCode.Conflict, (await supervisor.PostAsJsonAsync("/api/v1/milestones/dependency",
             new { milestoneId = s.First, dependsOnMilestoneId = s.Second, concurrencyToken = first.ConcurrencyToken })).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await leader.DeleteAsync($"/api/v1/milestones/{s.First}?concurrencyToken={first.ConcurrencyToken}")).StatusCode);
-        var removed = await leader.DeleteAsync($"/api/v1/milestones/{s.Second}/dependency/{s.First}?concurrencyToken={after.ConcurrencyToken}");
+        Assert.Equal(HttpStatusCode.Conflict, (await supervisor.DeleteAsync($"/api/v1/milestones/{s.First}?concurrencyToken={first.ConcurrencyToken}")).StatusCode);
+        var removed = await supervisor.DeleteAsync($"/api/v1/milestones/{s.Second}/dependency/{s.First}?concurrencyToken={after.ConcurrencyToken}");
         Assert.True(removed.IsSuccessStatusCode, await removed.Content.ReadAsStringAsync());
         var final = (await removed.Content.ReadFromJsonAsync<MilestoneDto>())!;
         Assert.Empty(final.Dependencies!);
         Assert.NotEqual(after.ConcurrencyToken, final.ConcurrencyToken);
         Assert.Equal(HttpStatusCode.NoContent,
-            (await leader.DeleteAsync($"/api/v1/milestones/{s.First}?concurrencyToken={first.ConcurrencyToken}")).StatusCode);
+            (await supervisor.DeleteAsync($"/api/v1/milestones/{s.First}?concurrencyToken={first.ConcurrencyToken}")).StatusCode);
     }
 
     [Fact]
@@ -46,15 +51,15 @@ public sealed class MilestoneDependencySqlTests(SupervisorDatabaseFixture databa
     {
         var s = await Seed();
         using var app = new Factory(database);
-        using var leader = app.CreateAuthenticatedClient(s.Leader);
+        using var supervisor = app.CreateAuthenticatedClient(s.Supervisor);
         using var outsider = app.CreateAuthenticatedClient(s.Outsider);
-        var first = (await leader.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.First}"))!;
-        var second = (await leader.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.Second}"))!;
+        var first = (await supervisor.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.First}"))!;
+        var second = (await supervisor.GetFromJsonAsync<MilestoneDto>($"/api/v1/milestones/{s.Second}"))!;
         Assert.Equal(HttpStatusCode.Forbidden, (await outsider.PostAsJsonAsync("/api/v1/milestones/dependency",
             new { milestoneId = s.Second, dependsOnMilestoneId = s.First, concurrencyToken = second.ConcurrencyToken })).StatusCode);
         var responses = await Task.WhenAll(
-            leader.PostAsJsonAsync("/api/v1/milestones/dependency", new { milestoneId = s.First, dependsOnMilestoneId = s.Second, concurrencyToken = first.ConcurrencyToken }),
-            leader.PostAsJsonAsync("/api/v1/milestones/dependency", new { milestoneId = s.Second, dependsOnMilestoneId = s.First, concurrencyToken = second.ConcurrencyToken }));
+            supervisor.PostAsJsonAsync("/api/v1/milestones/dependency", new { milestoneId = s.First, dependsOnMilestoneId = s.Second, concurrencyToken = first.ConcurrencyToken }),
+            supervisor.PostAsJsonAsync("/api/v1/milestones/dependency", new { milestoneId = s.Second, dependsOnMilestoneId = s.First, concurrencyToken = second.ConcurrencyToken }));
         Assert.Single(responses, r => r.IsSuccessStatusCode);
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
         await using var readback = database.CreateContext();
@@ -95,7 +100,7 @@ public sealed class MilestoneDependencySqlTests(SupervisorDatabaseFixture databa
         }
     }
 
-    private async Task<(long Leader, long Outsider, long First, long Second)> Seed()
+    private async Task<(long Supervisor, long Leader, long Outsider, long First, long Second)> Seed()
     {
         var accounts = await database.SeedAsync();
         await using var db = database.CreateContext();
@@ -105,11 +110,14 @@ public sealed class MilestoneDependencySqlTests(SupervisorDatabaseFixture databa
         var project = new M.Project { Code = Guid.NewGuid().ToString("N"), Title = "Dependency test", Status = "ACTIVE", CreatedBy = accounts.Student,
             Team = new M.Team { AcademicSemester = semester, Code = Guid.NewGuid().ToString("N"), Name = "Team", Status = "ELIGIBLE", CreatedBy = accounts.Student,
                 TeamMembers = [new M.TeamMember { UserId = accounts.Student, IsLeader = true, JoinedAt = DateTime.UtcNow }] } };
-        var first = new M.Milestone { Project = project, Title = "First", Status = "PLANNED", CreatedBy = accounts.Student };
-        var second = new M.Milestone { Project = project, Title = "Second", Status = "PLANNED", CreatedBy = accounts.Student };
+        var request = new M.SupervisorRequest { Project = project, SupervisorProfileId = accounts.ProfileId, RequestedBy = accounts.Student, Status = "ACCEPTED", RequestedAt = DateTime.UtcNow.AddDays(-2), RespondedAt = DateTime.UtcNow.AddDays(-1) };
+        var assignment = new M.SupervisorAssignment { Project = project, SupervisorRequest = request, SupervisorProfileId = accounts.ProfileId, AssignmentType = "PRIMARY", IsPrimary = true, AssignedAt = DateTime.UtcNow.AddDays(-1) };
+        var first = new M.Milestone { Project = project, Title = "First", Status = "PLANNED", CreatedBy = accounts.Lecturer };
+        var second = new M.Milestone { Project = project, Title = "Second", Status = "PLANNED", CreatedBy = accounts.Lecturer };
+        db.SupervisorAssignments.Add(assignment);
         db.Milestones.AddRange(first, second);
         await db.SaveChangesAsync();
-        return (accounts.Student, accounts.OtherLecturer, first.Id, second.Id);
+        return (accounts.Lecturer, accounts.Student, accounts.OtherLecturer, first.Id, second.Id);
     }
 
     private sealed class Factory(SupervisorDatabaseFixture database) : AipmsWebApplicationFactory

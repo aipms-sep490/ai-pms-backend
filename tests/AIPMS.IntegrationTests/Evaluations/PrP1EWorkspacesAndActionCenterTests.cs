@@ -131,9 +131,10 @@ public sealed class PrP1EWorkspacesAndActionCenterTests(EvaluationDraftDatabaseF
         Assert.Contains(studentActions.Items, x => x.Kind == "TASK" && x.Id == activeTaskId);
         Assert.DoesNotContain(studentActions.Items, x => x.Kind == "TASK" && x.Id == deletedTaskId);
 
-        // 2. Lecturer Unified Action Center surfaces Evaluation Assignment, Blocked > 48h Task, and Pending Final Lock
+        // 2. Lecturer Unified Action Center excludes decommissioned V4 Evaluation Assignments,
+        // while surfacing Blocked > 48h Task and Pending Final Lock (V5.2)
         var triage = await Body<SupervisorTriageQueueDto>(await supervisorClient.GetAsync("/api/v1/supervisors/me/triage-queue"));
-        Assert.Contains(triage.Items, x => x.Kind == "EVALUATION_ASSIGNMENT" && x.Id == evalAssignmentId && x.DeepLink == $"/evaluator/assignments/{evalAssignmentId}");
+        Assert.DoesNotContain(triage.Items, x => x.Kind == "EVALUATION_ASSIGNMENT" && x.Id == evalAssignmentId);
         Assert.Contains(triage.Items, x => x.Kind == "TASK_BLOCKED_48H" && x.Id == blockedTaskId);
         Assert.Contains(triage.Items, x => x.Kind == "FINAL_LOCK_APPROVAL" && x.ProjectId == s.ProjectId);
 

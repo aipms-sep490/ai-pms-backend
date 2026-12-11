@@ -10,7 +10,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class EvaluationDraftEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Hierarchical_rubric_scores_only_leaves_and_preserves_finalized_result()
     {
         var s = await database.Seed();

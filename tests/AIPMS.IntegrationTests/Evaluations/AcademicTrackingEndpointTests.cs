@@ -29,7 +29,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
     private static string Project(long id) => $"/api/v1/projects/{id}";
     private static string Evidence(long id) => $"/api/v1/project-evidence/{id}";
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Committee_requires_explicit_confirmation_and_rejects_stale_tokens()
     {
         using var app = new TrackingFactory(database);
@@ -96,7 +96,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.True(await db.AuditLogs.AnyAsync(a => a.Action == "REVIEW_GATE_OVERRIDE" && a.EntityId == gate.Id.ToString()));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Gate_script_requires_chair_or_secretary_and_sync_cannot_replay_stale_token()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -149,7 +149,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal(synced.ConcurrencyToken, readback.ConcurrencyToken);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Offline_gate_script_uses_real_roster_and_period_working_days()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -199,7 +199,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal("PASSED", final.Verdict);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Offline_gate_script_cannot_take_a_room_already_booked_for_defense()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -274,7 +274,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         return r3;
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Room_catalog_period_timetable_and_availability_use_stable_room_ids()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -310,7 +310,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
             new SaveRoomRequest(room.Code, room.Building, room.Floor, room.Capacity, room.Status, Guid.NewGuid().ToString("N")))).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Inactive_staff_department_cannot_read_rooms_or_manage_period_schedules()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -333,7 +333,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
             $"/api/v1/project-periods/{x.S.PeriodId}/defense-sessions/auto-schedule/preview", request)).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Auto_schedule_preview_is_read_only_and_apply_rechecks_revision_under_lock()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
@@ -386,7 +386,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Auto_schedule_avoids_room_and_reviewer_occupied_by_offline_gate()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
@@ -420,7 +420,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.DoesNotContain(available, room => room.Id == roomId);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Auto_schedule_requires_passed_R3_and_a_configured_R4_window()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
@@ -468,7 +468,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
             Assert.False(await verify.Set<DefenseSession>().AnyAsync(s => s.ProjectId == x.S.ProjectId && s.Status == "SCHEDULED"));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Three_gate_V4_project_schedules_and_auto_schedules_defense_using_evaluation_period_window()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(finalPackage: true);
@@ -564,7 +564,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Gate3_auto_schedule_requires_R2_and_publishes_then_admin_changes_with_notification()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -653,7 +653,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
             && n.RelatedEntityId == studentView.Id));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Chair_can_request_change_lead_staff_decides_and_token_prevents_replay()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -832,7 +832,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Contains(WorkflowErrorCodes.EvaluatorRoleConflict, await supervisor.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Defense_candidates_show_supervisor_as_locked_and_committee_write_rechecks_it()
     {
         using var app = new TrackingFactory(database); var x = await Prepare();
@@ -860,7 +860,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Contains(WorkflowErrorCodes.EvaluatorRoleConflict, await response.Content.ReadAsStringAsync());
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Exact_source_review_is_append_only_stale_safe_and_checkpoint_never_changes_project_state()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(); using var primary = app.CreateAuthenticatedClient(x.Primary);
@@ -889,7 +889,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.DoesNotContain("sourceSnapshotJson", JsonSerializer.Serialize(history), StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Scoped_mentor_review_ended_assignment_admin_and_archived_write_denials()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(); using var primary = app.CreateAuthenticatedClient(x.Primary);
@@ -936,7 +936,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Single((await Body<PagedResult<EvidenceReviewDto>>(await primary.GetAsync(Evidence(x.Evidence) + "/reviews"))).Items);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Lead_schedules_qualified_committee_concurrent_room_booking_and_explicit_cancellation()
     {
         using var app = new TrackingFactory(database); var a = await Prepare(finalPackage: true); var b = await Prepare(finalPackage: true);
@@ -1076,7 +1076,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Contains("private/exact-v1", (await verify.Set<ProjectEvidenceReview>().FindAsync(review.Id))!.SourceSnapshotJson);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Checkpoint_decision_audit_rollback_and_foreign_evidence_are_atomic()
     {
         using var app = new TrackingFactory(database); var x = await Prepare(); var foreign = await Prepare();
@@ -1100,7 +1100,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal(HttpStatusCode.Forbidden, (await primary.GetAsync(Project(x.S.ProjectId) + "/checkpoints")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Committee_member_can_read_only_schedule_and_qualification_is_rechecked()
     {
         using var app = new TrackingFactory(database); var a = await Prepare(finalPackage: true); var b = await Prepare();
@@ -1130,7 +1130,7 @@ public sealed class AcademicTrackingEndpointTests(EvaluationDraftDatabaseFixture
         Assert.Equal(HttpStatusCode.Forbidden, (await staffB.GetAsync($"/api/v1/defense-sessions/{session.Id}")).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Lecturer_conflict_cross_project_and_interdisciplinary_coverage_fail_closed()
     {
         using var app = new TrackingFactory(database); var a = await Prepare(finalPackage: true); var b = await Prepare(finalPackage: true); long additionalMajor;

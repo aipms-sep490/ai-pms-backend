@@ -75,7 +75,8 @@ public sealed class GovernanceBaselineEndpointTests(SupervisorDatabaseFixture da
     public async Task Two_writers_one_wins_and_stale_write_has_no_audit(string resource)
     {
         var s = await Seed(); using var factory = new Factory(database);
-        using var client = factory.CreateAuthenticatedClient(s.Users.Student);
+        var actorId = resource == "milestone" ? s.Users.Lecturer : s.Users.Student;
+        using var client = factory.CreateAuthenticatedClient(actorId);
         string url; object body;
         if (resource == "task")
         {
@@ -101,7 +102,7 @@ public sealed class GovernanceBaselineEndpointTests(SupervisorDatabaseFixture da
         Assert.Single(replies.Where(x => x.StatusCode == HttpStatusCode.OK));
         Assert.Single(replies.Where(x => x.StatusCode == HttpStatusCode.Conflict));
         await using var db = database.CreateContext();
-        Assert.Equal(1, await db.AuditLogs.CountAsync(x => x.ActorUserId == s.Users.Student));
+        Assert.Equal(1, await db.AuditLogs.CountAsync(x => x.ActorUserId == actorId));
     }
 
     [Fact]

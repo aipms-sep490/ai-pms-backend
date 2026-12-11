@@ -221,13 +221,18 @@ public sealed class ScopedProgressAnalysisTests(EvaluationDraftDatabaseFixture d
         using var student = app.CreateAuthenticatedClient(x.Scenario.Scope.Users.Student);
         using var stranger = app.CreateAuthenticatedClient(foreign.Scope.Users.Student);
         using var anonymous = app.CreateClient();
-        foreach (var client in new[] { admin, student, stranger, anonymous })
+        foreach (var client in new[] { admin, stranger, anonymous })
         {
             var expected = client == anonymous ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
             Assert.Equal(expected, (await client.GetAsync(Root(x.Scenario.ProjectId) + "/progress-analysis")).StatusCode);
             Assert.Equal(expected, (await client.PostAsync(Root(x.Scenario.ProjectId) + "/ai/progress-analysis", null)).StatusCode);
             Assert.Equal(expected, (await client.GetAsync(Root(x.Scenario.ProjectId) + "/ai/digest")).StatusCode);
         }
+        // V5.2: Student on the project can read GET /progress-analysis & GET /ai/digest (Actionable Risk Banner) without creating AiRuns,
+        // while still unable to trigger recorded POST /ai/progress-analysis.
+        Assert.Equal(HttpStatusCode.OK, (await student.GetAsync(Root(x.Scenario.ProjectId) + "/progress-analysis")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await student.PostAsync(Root(x.Scenario.ProjectId) + "/ai/progress-analysis", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await student.GetAsync(Root(x.Scenario.ProjectId) + "/ai/digest")).StatusCode);
         await using var db = database.CreateContext(); Assert.False(await db.Set<AiRun>().AnyAsync(r => r.ProjectId == x.Scenario.ProjectId));
     }
 

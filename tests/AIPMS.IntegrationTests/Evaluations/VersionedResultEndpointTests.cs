@@ -10,7 +10,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class PolicyEvaluationEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Default_demo_scheme_can_be_locked_and_scored_but_cannot_publish_official_results()
     {
         var (s, major) = await Seed();
@@ -46,7 +46,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal("FINAL_SUBMISSION", (await db.Projects.FindAsync(s.ProjectId))!.Status);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Explicit_evaluator_weights_require_each_configured_slot_and_preserve_frozen_result_readback()
     {
         var (s, major) = await Seed();
@@ -106,7 +106,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Equal(input.Name, projectHistory.Breakdown!.SchemeName);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Unknown_legacy_approval_remains_read_only_and_successor_does_not_inherit_approval()
     {
         var (s, major) = await Seed();
@@ -131,7 +131,7 @@ public sealed partial class PolicyEvaluationEndpointTests
         Assert.Null(successor.LockedAt);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Malformed_evaluator_weights_and_approval_metadata_return_validation_errors()
     {
         var (s, major) = await Seed();

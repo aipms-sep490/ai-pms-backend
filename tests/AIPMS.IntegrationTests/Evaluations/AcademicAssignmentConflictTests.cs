@@ -12,7 +12,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class EvaluationDraftEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task D17_primary_is_excluded_before_paging_and_cannot_be_assigned()
     {
         var s = await database.Seed();
@@ -31,7 +31,7 @@ public sealed partial class EvaluationDraftEndpointTests
         Assert.False(await db.AuditLogs.AnyAsync(a => a.Action == "EVALUATOR_ASSIGNED" && a.ActorUserId == s.Scope.Users.Staff));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task D17_existing_legacy_supervisor_may_finalize_without_allowing_new_legacy_assignments()
     {
         var s = await database.Seed();
@@ -46,7 +46,7 @@ public sealed partial class EvaluationDraftEndpointTests
             await ScopedRequest(staff, s, type: "SUPERVISOR"))).StatusCode);
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task TEST_P0_04_Revoked_and_expired_evaluation_assignments_return_403_ASSIGNMENT_REVOKED_without_writes()
     {
         var s = await database.Seed();

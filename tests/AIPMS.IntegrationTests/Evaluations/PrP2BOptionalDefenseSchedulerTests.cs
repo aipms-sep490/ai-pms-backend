@@ -32,7 +32,7 @@ public sealed class PrP2BOptionalDefenseSchedulerTests(EvaluationDraftDatabaseFi
         return null;
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Optional_defense_scheduler_enforces_buffer_quorum_coi_conflicts_standby_revocation_and_non_blocking_mode()
     {
         var s = await database.Seed(true);
@@ -371,7 +371,7 @@ public sealed class PrP2BOptionalDefenseSchedulerTests(EvaluationDraftDatabaseFi
         Assert.Equal(WorkflowErrorCodes.AssignmentRevoked, await ReadProblemCode(revokedGrading));
     }
 
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task General_room_cluster_equipment_tags_roundtrip_timezone_conversion_and_tech_check_listing()
     {
         var s = await database.Seed(true);

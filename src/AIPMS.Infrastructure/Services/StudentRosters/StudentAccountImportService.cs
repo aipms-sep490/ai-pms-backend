@@ -24,16 +24,40 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
 {
     private static readonly Regex ClassCodePattern = new("^[A-Z0-9][A-Z0-9._ /-]{0,49}$", RegexOptions.Compiled);
 
-    private async Task<long> RequireAdmin(CancellationToken ct)
+    private sealed record ImportAuthority(long ActorId, bool IsAdmin, long? DepartmentId);
+
+    private async Task<ImportAuthority> RequireImportAuthorityAsync(long majorId, CancellationToken ct)
     {
         if (currentUser.UserId is not long id || !currentUser.IsAuthenticated) throw new UnauthorizedException();
-        if (!await db.Users.AnyAsync(x => x.Id == id && x.Status == "ACTIVE" && x.UserRoleUsers.Any(r => r.Role.Code == "ADMIN"), ct)) throw new ForbiddenException();
-        return id;
+        var actor = await db.Users.AsNoTracking()
+            .Where(x => x.Id == id && x.Status == "ACTIVE")
+            .Select(x => new
+            {
+                x.Id,
+                x.DepartmentId,
+                IsAdmin = x.UserRoleUsers.Any(r => r.Role.Code == "ADMIN"),
+                IsDeptStaff = x.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF")
+            })
+            .SingleOrDefaultAsync(ct) ?? throw new ForbiddenException();
+
+        if (actor.IsAdmin) return new(actor.Id, true, actor.DepartmentId);
+        if (!actor.IsDeptStaff || !actor.DepartmentId.HasValue)
+            throw new ForbiddenException("Only Admin or Department Staff can import students.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var majorDeptId = await db.Majors.AsNoTracking()
+            .Where(m => m.Id == majorId)
+            .Select(m => (long?)m.DepartmentId)
+            .SingleOrDefaultAsync(ct);
+
+        if (majorDeptId.HasValue && majorDeptId.Value != actor.DepartmentId.Value)
+            throw new ForbiddenException("Department staff can only import students belonging to their own department.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        return new(actor.Id, false, actor.DepartmentId);
     }
 
-    public async Task<StudentAccountImportPreview> PreviewAsync(Stream file, string fileName, long majorId, CancellationToken ct)
+    public async Task<StudentAccountImportPreview> PreviewAsync(Stream file, string fileName, long majorId, CancellationToken ct, bool upsertExisting = false)
     {
-        await RequireAdmin(ct);
+        var auth = await RequireImportAuthorityAsync(majorId, ct);
         using var buffer = new MemoryStream();
         var block = new byte[81920];
         int read;
@@ -42,10 +66,11 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
             if (buffer.Length + read > CurriculumFileReader.MaxBytes) throw CurriculumFileReader.Invalid("IMPORT_FILE_SIZE_INVALID");
             await buffer.WriteAsync(block.AsMemory(0, read), ct);
         }
-        return await ValidateAsync(majorId, StudentAccountFileReader.Read(buffer.ToArray(), fileName), ct);
+        return await ValidateAsync(majorId, StudentAccountFileReader.Read(buffer.ToArray(), fileName), auth, upsertExisting, ct);
     }
 
-    private async Task<StudentAccountImportPreview> ValidateAsync(long majorId, IReadOnlyList<StudentAccountImportRow> input, CancellationToken ct)
+    private async Task<StudentAccountImportPreview> ValidateAsync(
+        long majorId, IReadOnlyList<StudentAccountImportRow> input, ImportAuthority auth, bool upsertExisting, CancellationToken ct)
     {
         var major = await db.Majors.Include(x => x.Department).ThenInclude(x => x.Organization)
             .SingleOrDefaultAsync(x => x.Id == majorId, ct);
@@ -57,7 +82,15 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
             ClassCode = Optional(x.ClassCode)?.ToUpperInvariant(), SpecializationCode = Optional(x.SpecializationCode)?.ToUpperInvariant() }).ToArray();
         var emails = rows.Select(x => x.Email).ToArray(); var codes = rows.Select(x => x.StudentCode).ToArray();
         var existing = await db.Users.AsNoTracking().Where(x => emails.Contains(x.Email) || codes.Contains(x.StudentCode!))
-            .Select(x => new { x.Email, x.StudentCode }).ToArrayAsync(ct);
+            .Select(x => new
+            {
+                x.Id,
+                x.Email,
+                x.StudentCode,
+                x.DepartmentId,
+                IsStudent = x.UserRoleUsers.Any(r => r.Role.Code == "STUDENT"),
+                HasNonStudentRole = x.UserRoleUsers.Any(r => r.Role.Code != "STUDENT")
+            }).ToArrayAsync(ct);
         var specs = await db.DepartmentSpecializations.AsNoTracking()
             .Where(s => s.DepartmentId == major.DepartmentId && s.IsActive && (s.MajorId == null || s.MajorId == majorId))
             .Select(s => new { s.Id, s.Code, s.Name }).ToArrayAsync(ct);
@@ -77,8 +110,29 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                 errors.Add("SPECIALIZATION_NOT_FOUND");
             if (duplicateEmails.Contains(row.Email)) errors.Add("DUPLICATE_EMAIL");
             if (duplicateCodes.Contains(row.StudentCode)) errors.Add("DUPLICATE_STUDENT_CODE");
-            if (existing.Any(x => string.Equals(x.Email, row.Email, StringComparison.OrdinalIgnoreCase))) errors.Add("EMAIL_ALREADY_EXISTS");
-            if (existing.Any(x => string.Equals(x.StudentCode, row.StudentCode, StringComparison.OrdinalIgnoreCase))) errors.Add("STUDENT_CODE_ALREADY_EXISTS");
+
+            var byEmail = existing.FirstOrDefault(x => string.Equals(x.Email, row.Email, StringComparison.OrdinalIgnoreCase));
+            var byCode = existing.FirstOrDefault(x => string.Equals(x.StudentCode, row.StudentCode, StringComparison.OrdinalIgnoreCase));
+            if (!upsertExisting)
+            {
+                if (byEmail is not null) errors.Add("EMAIL_ALREADY_EXISTS");
+                if (byCode is not null) errors.Add("STUDENT_CODE_ALREADY_EXISTS");
+            }
+            else if (byEmail is not null || byCode is not null)
+            {
+                if (byEmail is not null && byCode is not null && byEmail.Id != byCode.Id)
+                {
+                    errors.Add("IDENTITY_CONFLICT");
+                }
+                else
+                {
+                    var matched = byEmail ?? byCode!;
+                    if (!matched.IsStudent || matched.HasNonStudentRole)
+                        errors.Add("NON_STUDENT_ACCOUNT_CONFLICT");
+                    else if (!auth.IsAdmin && matched.DepartmentId.HasValue && matched.DepartmentId.Value != auth.DepartmentId)
+                        errors.Add("CROSS_DEPARTMENT_UPDATE_FORBIDDEN");
+                }
+            }
             return new StudentAccountImportPreviewRow(row, errors);
         }).ToArray();
         return new(major.Id, major.Name, major.Department.Name, preview, preview.All(x => x.Errors.Count == 0));
@@ -86,16 +140,19 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
 
     public async Task<StudentAccountImportResult> CommitAsync(StudentAccountImportCommit request, CancellationToken ct)
     {
-        await RequireAdmin(ct);
+        await RequireImportAuthorityAsync(request.MajorId, ct);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
-            var actor = await RequireAdmin(ct);
-            var preview = await ValidateAsync(request.MajorId, request.Rows, ct);
+            var auth = await RequireImportAuthorityAsync(request.MajorId, ct);
+            var actor = auth.ActorId;
+            var preview = await ValidateAsync(request.MajorId, request.Rows, auth, request.UpsertExisting, ct);
             if (!preview.CanCommit)
             {
-                if (preview.Rows.Any(x => x.Errors.Any(e => e.EndsWith("_ALREADY_EXISTS", StringComparison.Ordinal))))
-                    throw new ConflictException("Student identities already exist. Preview the file again.");
+                if (preview.Rows.Any(x => x.Errors.Contains("CROSS_DEPARTMENT_UPDATE_FORBIDDEN")))
+                    throw new ForbiddenException("Department staff cannot update student accounts belonging to another department.", WorkflowErrorCodes.ScopeAccessDenied);
+                if (preview.Rows.Any(x => x.Errors.Any(e => e.EndsWith("_ALREADY_EXISTS", StringComparison.Ordinal) || e.EndsWith("_CONFLICT", StringComparison.Ordinal))))
+                    throw new ConflictException("Student identities already exist or conflict. Preview the file again.");
                 throw new ValidationException(new Dictionary<string, string[]> { ["rows"] = preview.Rows.SelectMany(x => x.Errors).Distinct().ToArray() });
             }
             var role = await db.Roles.SingleOrDefaultAsync(x => x.Code == "STUDENT", ct) ?? throw new ConflictException("Student role is not configured.");
@@ -103,9 +160,18 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
             var specs = await db.DepartmentSpecializations.AsNoTracking()
                 .Where(s => s.DepartmentId == departmentId && s.IsActive && (s.MajorId == null || s.MajorId == request.MajorId))
                 .Select(s => new { s.Id, s.Code, s.Name }).ToArrayAsync(ct);
+
+            var emails = preview.Rows.Select(r => r.Account.Email).ToArray();
+            var codes = preview.Rows.Select(r => r.Account.StudentCode).ToArray();
+            var existingUsers = request.UpsertExisting
+                ? await db.Users.Where(x => emails.Contains(x.Email) || codes.Contains(x.StudentCode!)).ToListAsync(ct)
+                : new List<User>();
+
             var now = clock.GetUtcNow().UtcDateTime;
             var createdUsers = new List<User>(preview.Rows.Count);
+            var updatedUsers = new List<User>();
             var initialCredentials = request.RequireGoogleSso ? null : new List<StudentImportedCredential>(preview.Rows.Count);
+
             foreach (var item in preview.Rows.OrderBy(x => x.Account.Email, StringComparer.Ordinal))
             {
                 var row = item.Account;
@@ -113,6 +179,33 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                     ? null
                     : specs.FirstOrDefault(s => string.Equals(s.Code, row.SpecializationCode, StringComparison.OrdinalIgnoreCase)
                         || string.Equals(s.Name, row.SpecializationCode, StringComparison.OrdinalIgnoreCase))?.Id;
+
+                var existingUser = request.UpsertExisting
+                    ? existingUsers.FirstOrDefault(u => string.Equals(u.Email, row.Email, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(u.StudentCode, row.StudentCode, StringComparison.OrdinalIgnoreCase))
+                    : null;
+
+                if (existingUser is not null)
+                {
+                    existingUser.Email = row.Email;
+                    existingUser.StudentCode = row.StudentCode;
+                    existingUser.FullName = row.FullName;
+                    existingUser.Phone = row.Phone ?? existingUser.Phone;
+                    existingUser.CurriculumCode = row.CurriculumCode ?? existingUser.CurriculumCode;
+                    existingUser.ClassCode = row.ClassCode ?? existingUser.ClassCode;
+                    if (specId.HasValue) existingUser.SpecializationId = specId;
+                    existingUser.MajorId = request.MajorId;
+                    existingUser.DepartmentId = departmentId;
+                    if (request.MarkProfilesVerified)
+                    {
+                        existingUser.AcademicProfileStatus = "VERIFIED";
+                        existingUser.AcademicProfileReviewedBy = actor;
+                        existingUser.AcademicProfileReviewedAt = now;
+                    }
+                    existingUser.UpdatedAt = now;
+                    updatedUsers.Add(existingUser);
+                    continue;
+                }
 
                 string rawPassword;
                 if (request.RequireGoogleSso)
@@ -154,11 +247,11 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
 
             if (request.MarkProfilesVerified)
             {
-                foreach (var createdUser in createdUsers)
+                foreach (var verifiedUser in createdUsers.Concat(updatedUsers))
                 {
                     db.AcademicProfileVerifications.Add(new()
                     {
-                        UserId = createdUser.Id,
+                        UserId = verifiedUser.Id,
                         Status = "VERIFIED",
                         ReviewedBy = actor,
                         ReviewedAt = now,
@@ -167,7 +260,7 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                 }
                 await db.SaveChangesAsync(ct);
             }
-            else
+            else if (createdUsers.Count > 0)
             {
                 var staffIds = await V4WorkflowNotificationHelper.GetDepartmentStaffIdsAsync(db, departmentId, ct);
                 if (staffIds.Length > 0)
@@ -177,7 +270,7 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
                         actor,
                         "STUDENT_ACCOUNTS_IMPORTED_PENDING_VERIFICATION",
                         $"Có {createdUsers.Count} hồ sơ sinh viên mới chờ xác minh",
-                        $"Admin vừa nhập lô {createdUsers.Count} sinh viên thuộc ngành {preview.MajorName} ở trạng thái chờ xác minh hồ sơ học vụ.",
+                        $"Hệ thống vừa nhập lô {createdUsers.Count} sinh viên thuộc ngành {preview.MajorName} ở trạng thái chờ xác minh hồ sơ học vụ.",
                         "DEPARTMENT",
                         departmentId,
                         staffIds,
@@ -190,14 +283,16 @@ internal sealed class StudentAccountImportService(AipmsDbContext db, ICurrentUse
             await audit.RecordAsync(new AuditEntry(actor, "STUDENT_ACCOUNTS_IMPORTED", "USER", null,
                 new Dictionary<string, object?>
                 {
-                    ["count"] = preview.Rows.Count,
+                    ["count"] = createdUsers.Count,
+                    ["updated"] = updatedUsers.Count,
+                    ["upsertExisting"] = request.UpsertExisting,
                     ["majorId"] = request.MajorId,
                     ["loginMethod"] = request.RequireGoogleSso ? "GOOGLE" : "PASSWORD",
                     ["markProfilesVerified"] = request.MarkProfilesVerified,
                     ["officialRosterReference"] = Optional(request.OfficialRosterReference)
                 }), ct);
             await transaction.CommitAsync(ct);
-            return new(preview.Rows.Count, initialCredentials, request.MarkProfilesVerified);
+            return new(createdUsers.Count, initialCredentials, request.MarkProfilesVerified, updatedUsers.Count);
         }
         catch (Exception ex)
         {

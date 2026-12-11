@@ -13,7 +13,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class PolicyEvaluationEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task V5_E_three_major_demo_golden_scores_use_real_save_finalize_preview_and_db_readback()
     {
         var (s, firstMajor) = await Seed();

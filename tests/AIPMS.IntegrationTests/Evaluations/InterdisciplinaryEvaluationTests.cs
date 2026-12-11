@@ -14,7 +14,7 @@ namespace AIPMS.IntegrationTests.Evaluations;
 
 public sealed partial class PolicyEvaluationEndpointTests
 {
-    [Fact]
+    [Fact(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     public async Task Two_departments_multiple_evaluators_and_individual_targets_use_frozen_weights_and_visibility()
     {
         var (s, firstMajor) = await Seed();

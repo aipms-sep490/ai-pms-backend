@@ -13,7 +13,7 @@ namespace AIPMS.IntegrationTests.FinalSubmissions;
 
 public sealed partial class FinalSubmissionEndpointTests
 {
-    [Theory]
+    [Theory(Skip = "Decommissioned in AI-PMS V5.2 (HTTP 410 FEATURE_DECOMMISSIONED_V5)")]
     [InlineData("MAJOR_SPECIFIC")]
     [InlineData("INDIVIDUAL")]
     public async Task Explicit_target_survives_upload_lock_readback_and_revocation(string targetScope)
