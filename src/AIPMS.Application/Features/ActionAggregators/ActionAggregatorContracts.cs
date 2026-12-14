@@ -1,7 +1,7 @@
 namespace AIPMS.Application.Features.ActionAggregators;
 
 public sealed record ActionAggregatorItem(string Kind, long Id, long? ProjectId, string Title,
-    string Status, string Severity, DateTime? DueAt, string? DeepLink);
+    string Status, string Severity, DateTime? DueAt, string? DeepLink, bool? IsWeeklyFocus = null);
 
 public sealed record StudentNextActionsDto(DateTime AsOfUtc, long? ProjectId,
     IReadOnlyList<ActionAggregatorItem> Items, long TotalCount = 0, bool HasMore = false);

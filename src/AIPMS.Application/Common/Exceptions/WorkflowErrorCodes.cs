@@ -158,4 +158,11 @@ public static class WorkflowErrorCodes
     public const string DefenseNotEligible = "DEFENSE_NOT_ELIGIBLE";
     public const string BoxVotingSumInvalid = "BOX_VOTING_SUM_INVALID";
     public const string LowRatingCommentRequired = "LOW_RATING_COMMENT_REQUIRED";
+
+    // AI-PMS V5.3 Seamless Execution (4 Pillars)
+    public const string BroadcastProjectOutOfScope = "BROADCAST_PROJECT_OUT_OF_SCOPE";
+    public const string AnnotationAlreadyPublished = "ANNOTATION_ALREADY_PUBLISHED";
+    public const string ChatMessageNotPromotable = "CHAT_MESSAGE_NOT_PROMOTABLE";
+    public const string WeeklyFocusLimitExceeded = "WEEKLY_FOCUS_LIMIT_EXCEEDED";
+    public const string StreamPdfUnsupported = "STREAM_PDF_UNSUPPORTED";
 }

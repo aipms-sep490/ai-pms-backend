@@ -7,6 +7,7 @@ using AIPMS.Application.Common.Models;
 using AIPMS.Application.Features.Deliverables.Commands;
 using AIPMS.Application.Features.Deliverables.DTOs;
 using AIPMS.Application.Features.Deliverables.Queries;
+using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
@@ -29,7 +30,9 @@ public sealed class FilesController(
     ICurrentUser currentUser,
     ISignedPreviewTokenService previewTokens,
     IOfficePreviewService officePreview,
-    TimeProvider clock) : ControllerBase
+    TimeProvider clock,
+    IOfficePdfConverter? pdfConverter = null,
+    IOfficePdfPrewarmer? pdfPrewarmer = null) : ControllerBase
 {
     [HttpGet("/api/v1/projects/{projectId:long}/files")]
     [ProducesResponseType<PagedResult<ProjectFileDto>>(200)]
@@ -99,6 +102,46 @@ public sealed class FilesController(
         return File(file.Content, file.ContentType, enableRangeProcessing: true);
     }
 
+    [HttpGet("{id:long}/stream-pdf")]
+    [ProducesResponseType(typeof(FileStreamResult), 200)]
+    [ProducesResponseType<ProblemDetails>(422)]
+    public async Task<IActionResult> StreamPdf(long id, [FromQuery] string token, CancellationToken ct)
+    {
+        var actorId = currentUser.UserId ?? throw new UnauthorizedException();
+        if (previewTokens.Validate(token, "FILE", id, actorId) is null)
+            throw new ForbiddenException("Preview stream token is invalid, expired, or bound to another user.", WorkflowErrorCodes.Forbidden);
+        var scanStatus = await db.Files.AsNoTracking().Where(f => f.Id == id).Select(f => f.ScanStatus).SingleOrDefaultAsync(ct);
+        if (scanStatus is not null && scanStatus != FileScanStatuses.Ready)
+            throw new ConflictException("File is quarantined or not ready for streaming.", WorkflowErrorCodes.FileQuarantined);
+
+        var file = await sender.Send(new DownloadProjectFileQuery(id), ct);
+        var fileName = string.IsNullOrWhiteSpace(file.FileName) ? "document" : file.FileName;
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        var isPdf = ext == ".pdf" || string.Equals(file.ContentType, "application/pdf", StringComparison.OrdinalIgnoreCase);
+        var baseName = Path.GetFileNameWithoutExtension(fileName);
+        if (string.IsNullOrWhiteSpace(baseName)) baseName = "document";
+
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers.ContentDisposition = $"inline; filename=\"{baseName.Replace("\"", "")}.pdf\"";
+
+        if (isPdf)
+            return File(file.Content, "application/pdf", enableRangeProcessing: true);
+
+        await using (file.Content)
+        {
+            if (!OfficePdfFormats.IsConvertibleOfficeFile(fileName))
+                throw new DomainException("Định dạng tệp không hỗ trợ chuyển đổi sang PDF trực tuyến.", WorkflowErrorCodes.StreamPdfUnsupported);
+            if (pdfConverter is null || !pdfConverter.IsEnabled)
+                throw new ServiceUnavailableException("Office PDF preview service is not configured.", "OFFICE_PDF_PREVIEW_DISABLED");
+
+            using var buffer = new MemoryStream();
+            await file.Content.CopyToAsync(buffer, ct);
+            var pdfBytes = await pdfConverter.ConvertToPdfAsync(fileName, buffer.ToArray(), ct);
+            return File(pdfBytes, "application/pdf", enableRangeProcessing: true);
+        }
+    }
+
     [HttpGet("{id:long}/safe-preview")]
     [ProducesResponseType<OfficePreviewDto>(200)]
     public async Task<ActionResult<OfficePreviewDto>> SafePreview(long id, CancellationToken ct)
@@ -133,6 +176,12 @@ public sealed class FilesController(
         await using var content = request.File.OpenReadStream();
         var file = await sender.Send(new UploadProjectFileCommand(request.ParentType, request.ParentId,
             new(request.File.FileName, request.File.ContentType, request.File.Length, content)), ct);
+        if (pdfPrewarmer is not null && OfficePdfFormats.IsConvertibleOfficeFile(file.FileName))
+        {
+            var storagePath = await db.Files.AsNoTracking().Where(f => f.Id == file.Id).Select(f => f.StoragePath).FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(storagePath))
+                pdfPrewarmer.Enqueue(file.FileName, storagePath);
+        }
         return CreatedAtAction(nameof(Get), new { id = file.Id }, file);
     }
 

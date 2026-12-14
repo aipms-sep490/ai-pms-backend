@@ -21,7 +21,9 @@ public sealed record ProjectActionItemDto(
     long CreatedBy,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    string ConcurrencyToken);
+    string ConcurrencyToken,
+    long? DocumentAnnotationId = null,
+    long? BroadcastTargetId = null);
 
 public sealed record CreateProjectActionItemRequest(
     string SourceType,
@@ -32,7 +34,9 @@ public sealed record CreateProjectActionItemRequest(
     long? OwnerId = null,
     long? TaskId = null,
     long? MilestoneId = null,
-    DateTime? DueAt = null);
+    DateTime? DueAt = null,
+    long? DocumentAnnotationId = null,
+    long? BroadcastTargetId = null);
 
 public sealed record UpdateProjectActionItemRequest(
     string Title,

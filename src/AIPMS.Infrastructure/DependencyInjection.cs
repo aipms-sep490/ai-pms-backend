@@ -312,6 +312,17 @@ public static class DependencyInjection
         services.AddScoped<Application.Features.V52.Abstractions.IV52StageReviewScheduleService, Services.V52.V52StageReviewScheduleService>();
         services.AddScoped<Application.Features.V52.Abstractions.IV52CouncilProposalService, Services.V52.V52CouncilProposalService>();
         services.AddScoped<Application.Features.V52.Abstractions.IEduNextReminderService, Services.V52.EduNextSubmissionReminderService>();
+        services.AddScoped<Application.Features.WeeklyFocus.Abstractions.IWeeklyFocusService, Services.Projects.WeeklyFocusService>();
+        services.AddScoped<Application.Features.Broadcasts.Abstractions.ISupervisorBroadcastService, Services.Projects.SupervisorBroadcastService>();
+        services.AddScoped<Application.Features.Chat.Abstractions.IChatPromotionService, Chat.ChatPromotionService>();
+        services.AddScoped<Application.Features.DocumentAnnotations.Abstractions.IDocumentAnnotationService, Services.Projects.DocumentAnnotationService>();
+        services.AddSingleton<Services.Files.OfficePdfPrewarmWorker>();
+        services.AddSingleton<Application.Features.Files.Abstractions.IOfficePdfPrewarmer>(sp => sp.GetRequiredService<Services.Files.OfficePdfPrewarmWorker>());
+        services.AddHostedService(sp => sp.GetRequiredService<Services.Files.OfficePdfPrewarmWorker>());
+        services.AddTransient<MediatR.INotificationHandler<Application.Features.Tasks.Events.TaskStatusChangedNotification>, Chat.TaskStatusChangedChatSyncHandler>();
+        Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddScoped<
+            Application.Features.Chat.Abstractions.IChatRealtimeNotifier,
+            Chat.NullChatRealtimeNotifier>(services);
         services.AddOptions<Application.Common.Options.ExecutionConcurrencySettings>().BindConfiguration(Application.Common.Options.ExecutionConcurrencySettings.SectionName);
         services.AddOptions<Application.Common.Options.DepartmentDigestSettings>().BindConfiguration(Application.Common.Options.DepartmentDigestSettings.SectionName);
         services.AddOptions<Application.Features.Appeals.AppealSettings>().BindConfiguration("Appeals");

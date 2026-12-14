@@ -85,4 +85,29 @@ public interface IProjectActionItemRepository
     Task<bool> HasAdminRoleInDbAsync(long userId, CancellationToken cancellationToken = default);
 
     Task<bool> IsLeadDepartmentStaffAsync(long projectId, long userId, CancellationToken cancellationToken = default);
+
+    Task<ProjectActionItemDto> CreateWithV53SourceAsync(
+        long projectId,
+        string sourceType,
+        long? meetingId,
+        long? progressReportId,
+        long? documentAnnotationId,
+        long? broadcastTargetId,
+        string title,
+        string? description,
+        long? ownerId,
+        long? taskId,
+        long? milestoneId,
+        DateTime? dueAt,
+        long createdBy,
+        DateTime now,
+        Func<ProjectActionItemDto, Task>? onCreated = null,
+        CancellationToken cancellationToken = default) =>
+        CreateAsync(projectId, sourceType, meetingId, progressReportId, title, description, ownerId, taskId, milestoneId, dueAt, createdBy, now, onCreated, cancellationToken);
+
+    Task<bool> IsDocumentAnnotationInProjectAsync(long annotationId, long projectId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
+    Task<bool> IsBroadcastTargetInProjectAsync(long targetId, long projectId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
 }

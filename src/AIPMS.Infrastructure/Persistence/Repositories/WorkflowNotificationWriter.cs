@@ -507,6 +507,12 @@ internal sealed class WorkflowNotificationWriter(AipmsDbContext context) : IWork
         WorkflowNotificationKind.ProjectActivated => ("PROJECT_ACTIVATED", "ACTIVE", "PROJECT_ACTIVATED"),
         WorkflowNotificationKind.SupervisorSlotReleased => ("SUPERVISOR_SLOT_RELEASED", "REJECTED", "SUPERVISOR_SLOT_RELEASED"),
         WorkflowNotificationKind.EvaluatorRevoked => ("EVALUATION_ASSIGNMENT_REVOKED", "REVOKED", "EVALUATOR_REVOKED"),
+        WorkflowNotificationKind.DocumentAnnotationsPublished => ("DOCUMENT_ANNOTATION", "PUBLISHED", "DOCUMENT_ANNOTATIONS_PUBLISHED"),
+        WorkflowNotificationKind.DocumentAnnotationsResolved => ("DOCUMENT_ANNOTATION", "RESOLVED_BY_STUDENT", "DOCUMENT_ANNOTATIONS_RESOLVED"),
+        WorkflowNotificationKind.SupervisorBroadcastSent => ("SUPERVISOR_BROADCAST", "UNREAD", "SUPERVISOR_BROADCAST_SENT"),
+        WorkflowNotificationKind.SupervisorBroadcastResponded => ("SUPERVISOR_BROADCAST", "SUBMITTED", "SUPERVISOR_BROADCAST_RESPONDED"),
+        WorkflowNotificationKind.SupervisorBroadcastVerified => ("SUPERVISOR_BROADCAST", "VERIFIED", "SUPERVISOR_BROADCAST_VERIFIED"),
+        WorkflowNotificationKind.WeeklyFocusPinnedBySupervisor => ("WEEKLY_FOCUS_TASK", "PINNED", "WEEKLY_FOCUS_PINNED_BY_SUPERVISOR"),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 

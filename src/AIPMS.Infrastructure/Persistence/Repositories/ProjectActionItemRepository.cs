@@ -84,11 +84,31 @@ public sealed class ProjectActionItemRepository(AipmsDbContext context, ICurrent
         return new PagedResult<ProjectActionItemDto>(items.Select(ToDto).ToList(), page, pageSize, total);
     }
 
-    public async Task<ProjectActionItemDto> CreateAsync(
+    public Task<ProjectActionItemDto> CreateAsync(
         long projectId,
         string sourceType,
         long? meetingId,
         long? progressReportId,
+        string title,
+        string? description,
+        long? ownerId,
+        long? taskId,
+        long? milestoneId,
+        DateTime? dueAt,
+        long createdBy,
+        DateTime now,
+        Func<ProjectActionItemDto, Task>? onCreated = null,
+        CancellationToken cancellationToken = default) =>
+        CreateWithV53SourceAsync(projectId, sourceType, meetingId, progressReportId, null, null,
+            title, description, ownerId, taskId, milestoneId, dueAt, createdBy, now, onCreated, cancellationToken);
+
+    public async Task<ProjectActionItemDto> CreateWithV53SourceAsync(
+        long projectId,
+        string sourceType,
+        long? meetingId,
+        long? progressReportId,
+        long? documentAnnotationId,
+        long? broadcastTargetId,
         string title,
         string? description,
         long? ownerId,
@@ -139,6 +159,8 @@ public sealed class ProjectActionItemRepository(AipmsDbContext context, ICurrent
                 SourceType = normalizedSourceType,
                 MeetingId = meetingId,
                 ProgressReportId = progressReportId,
+                DocumentAnnotationId = documentAnnotationId,
+                BroadcastTargetId = broadcastTargetId,
                 Title = title,
                 Description = description,
                 OwnerId = ownerId,
@@ -504,6 +526,14 @@ public sealed class ProjectActionItemRepository(AipmsDbContext context, ICurrent
         return scope.LeadDepartmentId.HasValue && scope.LeadDepartmentId.Value == staffDeptId.Value;
     }
 
+    public Task<bool> IsDocumentAnnotationInProjectAsync(long annotationId, long projectId, CancellationToken cancellationToken = default) =>
+        context.DocumentAnnotations.AsNoTracking()
+            .AnyAsync(a => a.Id == annotationId && a.ProjectId == projectId, cancellationToken);
+
+    public Task<bool> IsBroadcastTargetInProjectAsync(long targetId, long projectId, CancellationToken cancellationToken = default) =>
+        context.SupervisorBroadcastTargets.AsNoTracking()
+            .AnyAsync(t => t.Id == targetId && t.ProjectId == projectId, cancellationToken);
+
     private static ProjectActionItemDto ToDto(ProjectActionItem x) =>
         new(
             x.Id,
@@ -524,5 +554,7 @@ public sealed class ProjectActionItemRepository(AipmsDbContext context, ICurrent
             x.CreatedBy,
             x.CreatedAt,
             x.UpdatedAt,
-            x.ConcurrencyToken.ToString("N"));
+            x.ConcurrencyToken.ToString("N"),
+            x.DocumentAnnotationId,
+            x.BroadcastTargetId);
 }

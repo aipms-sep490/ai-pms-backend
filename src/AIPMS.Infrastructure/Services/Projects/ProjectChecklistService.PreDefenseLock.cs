@@ -701,6 +701,9 @@ internal sealed partial class ProjectChecklistService
             draft.ConcurrencyToken = Guid.NewGuid();
             await db.SaveChangesAsync(ct);
 
+            // V5.3 Pillar 1: Auto-publish Mentor's DRAFT annotations on final package files when returning to OPEN
+            await DocumentAnnotationService.AutoPublishForProjectAuthorAsync(db, projectId, ActorId, now, ct);
+
             await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_MENTOR_RETURNED", "PROJECT", projectId,
                 new Dictionary<string, object?> { ["reviewId"] = review.Id, ["cycle"] = draft.SubmissionCycle, ["notes"] = review.FeedbackNotes }), ct);
 
@@ -820,6 +823,9 @@ internal sealed partial class ProjectChecklistService
             }
 
             await db.SaveChangesAsync(ct);
+
+            // V5.3 Pillar 1: Auto-publish Primary Supervisor's DRAFT annotations when returning final package to OPEN
+            await DocumentAnnotationService.AutoPublishForProjectAuthorAsync(db, projectId, ActorId, Now, ct);
 
             await auditTrail.RecordAsync(new AuditEntry(ActorId, "FINAL_LOCK_RETURNED", "PROJECT", projectId,
                 new Dictionary<string, object?> { ["draftId"] = draft.Id, ["notes"] = request.Notes.Trim() }), ct);

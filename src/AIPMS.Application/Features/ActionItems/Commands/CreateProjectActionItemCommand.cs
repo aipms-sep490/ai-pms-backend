@@ -47,10 +47,10 @@ public sealed class CreateProjectActionItemCommandHandler(
             });
 
         var sourceType = req.SourceType?.Trim().ToUpperInvariant() ?? "";
-        if (sourceType != "MEETING" && sourceType != "PROGRESS_REPORT")
+        if (sourceType is not ("MEETING" or "PROGRESS_REPORT" or "DOCUMENT_ANNOTATION" or "SUPERVISOR_BROADCAST"))
             throw new ValidationException(new Dictionary<string, string[]>
             {
-                ["sourceType"] = ["SourceType must be either MEETING or PROGRESS_REPORT."]
+                ["sourceType"] = ["SourceType must be MEETING, PROGRESS_REPORT, DOCUMENT_ANNOTATION, or SUPERVISOR_BROADCAST."]
             });
 
         var isAdmin = await repository.HasAdminRoleInDbAsync(actorId, cancellationToken);
@@ -60,10 +60,10 @@ public sealed class CreateProjectActionItemCommandHandler(
 
         if (sourceType == "MEETING")
         {
-            if (!req.MeetingId.HasValue || req.ProgressReportId.HasValue)
+            if (!req.MeetingId.HasValue || req.ProgressReportId.HasValue || req.DocumentAnnotationId.HasValue || req.BroadcastTargetId.HasValue)
                 throw new ValidationException(new Dictionary<string, string[]>
                 {
-                    ["source"] = ["Meeting action items must specify meetingId and have no progressReportId."]
+                    ["source"] = ["Meeting action items must specify meetingId and no other source IDs."]
                 });
 
             if (!await repository.IsMeetingInProjectAsync(req.MeetingId.Value, projectId, cancellationToken))
@@ -80,12 +80,12 @@ public sealed class CreateProjectActionItemCommandHandler(
             if (!isAdmin && !isLeader && !isSupervisor && !isLeadDeptStaff && !isCreator && !(isParticipant && isActiveMember))
                 throw new ForbiddenException("You do not have permission to create an action item for this meeting.");
         }
-        else // PROGRESS_REPORT
+        else if (sourceType == "PROGRESS_REPORT")
         {
-            if (!req.ProgressReportId.HasValue || req.MeetingId.HasValue)
+            if (!req.ProgressReportId.HasValue || req.MeetingId.HasValue || req.DocumentAnnotationId.HasValue || req.BroadcastTargetId.HasValue)
                 throw new ValidationException(new Dictionary<string, string[]>
                 {
-                    ["source"] = ["Progress report action items must specify progressReportId and have no meetingId."]
+                    ["source"] = ["Progress report action items must specify progressReportId and no other source IDs."]
                 });
 
             if (!await repository.IsProgressReportInProjectAsync(req.ProgressReportId.Value, projectId, cancellationToken))
@@ -95,6 +95,36 @@ public sealed class CreateProjectActionItemCommandHandler(
 
             if (!isAdmin && !isActiveMember && !isSupervisor && !isLeadDeptStaff)
                 throw new ForbiddenException("Only active team members, assigned supervisors, or lead department staff can create action items from progress reports.");
+        }
+        else if (sourceType == "DOCUMENT_ANNOTATION")
+        {
+            if (!req.DocumentAnnotationId.HasValue || req.MeetingId.HasValue || req.ProgressReportId.HasValue || req.BroadcastTargetId.HasValue)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["source"] = ["Document annotation action items must specify documentAnnotationId and no other source IDs."]
+                });
+
+            if (!await repository.IsDocumentAnnotationInProjectAsync(req.DocumentAnnotationId.Value, projectId, cancellationToken))
+                throw new NotFoundException("DocumentAnnotation", req.DocumentAnnotationId.Value);
+
+            var isActiveMember = await repository.IsActiveTeamMemberAsync(projectId, actorId, cancellationToken);
+            if (!isAdmin && !isActiveMember && !isSupervisor && !isLeadDeptStaff)
+                throw new ForbiddenException("Only active team members, assigned supervisors, or lead department staff can create action items from document annotations.");
+        }
+        else // SUPERVISOR_BROADCAST
+        {
+            if (!req.BroadcastTargetId.HasValue || req.MeetingId.HasValue || req.ProgressReportId.HasValue || req.DocumentAnnotationId.HasValue)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["source"] = ["Supervisor broadcast action items must specify broadcastTargetId and no other source IDs."]
+                });
+
+            if (!await repository.IsBroadcastTargetInProjectAsync(req.BroadcastTargetId.Value, projectId, cancellationToken))
+                throw new NotFoundException("SupervisorBroadcastTarget", req.BroadcastTargetId.Value);
+
+            var isActiveMember = await repository.IsActiveTeamMemberAsync(projectId, actorId, cancellationToken);
+            if (!isAdmin && !isActiveMember && !isSupervisor && !isLeadDeptStaff)
+                throw new ForbiddenException("Only active team members, assigned supervisors, or lead department staff can create action items from supervisor broadcasts.");
         }
 
         if (req.OwnerId.HasValue)
@@ -122,11 +152,13 @@ public sealed class CreateProjectActionItemCommandHandler(
             {
                 ["dueAt"] = ["Due date must be in the future."]
             });
-        return await repository.CreateAsync(
+        return await repository.CreateWithV53SourceAsync(
             projectId,
             sourceType,
             req.MeetingId,
             req.ProgressReportId,
+            req.DocumentAnnotationId,
+            req.BroadcastTargetId,
             req.Title,
             req.Description,
             req.OwnerId,
@@ -148,6 +180,8 @@ public sealed class CreateProjectActionItemCommandHandler(
                         ["sourceType"] = created.SourceType,
                         ["meetingId"] = created.MeetingId,
                         ["progressReportId"] = created.ProgressReportId,
+                        ["documentAnnotationId"] = created.DocumentAnnotationId,
+                        ["broadcastTargetId"] = created.BroadcastTargetId,
                         ["title"] = created.Title,
                         ["ownerId"] = created.OwnerId
                     }), cancellationToken);

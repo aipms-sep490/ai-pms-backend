@@ -56,6 +56,8 @@ public sealed class ProjectActionItem
     public long? MeetingId { get; set; }
     public long? MeetingActionItemId { get; set; }
     public long? ProgressReportId { get; set; }
+    public long? DocumentAnnotationId { get; set; }
+    public long? BroadcastTargetId { get; set; }
     public string Title { get; set; } = null!;
     public string? Description { get; set; }
     public long? OwnerId { get; set; }

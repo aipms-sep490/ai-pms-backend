@@ -247,6 +247,10 @@ public sealed class ExceptionHandlingMiddleware(
             StatusCodes.Status409Conflict,
             "The request conflicts with the current resource state.",
             "https://www.rfc-editor.org/rfc/rfc9110#section-15.5.10"),
+        DomainException domain when domain.Code == WorkflowErrorCodes.RateLimited => new(
+            StatusCodes.Status429TooManyRequests,
+            "Too many requests.",
+            "https://www.rfc-editor.org/rfc/rfc6585#section-4"),
         DomainException => new(
             StatusCodes.Status422UnprocessableEntity,
             "A business rule was violated.",

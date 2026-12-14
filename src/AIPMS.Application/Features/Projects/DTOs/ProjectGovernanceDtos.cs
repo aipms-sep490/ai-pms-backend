@@ -14,7 +14,20 @@ public sealed record ProjectGovernanceDto(
     GovernanceActorScopeDto ActorScope,
     IReadOnlyList<string> AllowedActions,
     string AcademicScopeProvenance = "UNKNOWN",
-    int? ResultVersion = null, long? ResultRevisionId = null);
+    int? ResultVersion = null, long? ResultRevisionId = null,
+    IReadOnlyList<ProjectDecisionSummaryDto>? Decisions = null);
+
+public sealed record ProjectDecisionSummaryDto(
+    long Id,
+    string SourceType, // MEETING | CHAT | MANUAL
+    long? MeetingId,
+    long? SourceConversationId,
+    long? SourceMessageId,
+    string Title,
+    string Content,
+    long DecidedBy,
+    string DecidedByName,
+    DateTime DecidedAt);
 
 public sealed record GovernanceDepartmentDto(long DepartmentId, string Code, string Name, bool IsLead, IReadOnlyList<long> MajorIds);
 public sealed record GovernanceSupervisorDto(long AssignmentId, long UserId, string FullName, string AssignmentType, long? MajorId, bool IsActive);
