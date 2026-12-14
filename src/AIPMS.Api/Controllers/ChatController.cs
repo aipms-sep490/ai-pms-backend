@@ -18,7 +18,7 @@ namespace AIPMS.Api.Controllers;
 [ProducesResponseType<ProblemDetails>(409)]
 [ProducesResponseType<ProblemDetails>(429)]
 [ProducesResponseType<ProblemDetails>(503)]
-public sealed class ChatController(IChatService chat,ICurrentUser user) : ControllerBase
+public sealed class ChatController(IChatService chat, IChatPromotionService promotion, ICurrentUser user) : ControllerBase
 {
     private long Actor=>user.UserId??throw new UnauthorizedException("Authentication required.");
     private static long Id(string s)=>long.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out var id)&&id>0?id:throw new ArgumentException("CHAT_INVALID_ID");
@@ -73,6 +73,21 @@ public sealed class ChatController(IChatService chat,ICurrentUser user) : Contro
     public Task<ChatAiSummaryDto> Summarize(long id, ChatAiSummaryRequest request, CancellationToken ct) => chat.SummarizeAsync(Actor, id, request, ct);
     [HttpPost("conversations/{id:long}/ai/assist"), EnableRateLimiting("ai-assistant"), AIPMS.Api.Filters.AiFeatureGate(AIPMS.Api.Filters.AiFeatureArea.ChatAi), ProducesResponseType<ChatAiAssistDto>(200)]
     public Task<ChatAiAssistDto> Assist(long id, ChatAiAssistRequest request, CancellationToken ct) => chat.AssistAsync(Actor, id, request, ct);
+
+    [HttpPost("conversations/{id:long}/messages/{messageId:long}/promote-task"), EnableRateLimiting("chat-write")]
+    [ProducesResponseType<ChatMessageLinkDto>(201), ProducesResponseType<ProblemDetails>(422)]
+    public async Task<ActionResult<ChatMessageLinkDto>> PromoteToTask(long id, long messageId, [FromBody] PromoteMessageToTaskRequest request, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status201Created, await promotion.PromoteToTaskAsync(Actor, id, messageId, request, ct));
+
+    [HttpPost("conversations/{id:long}/messages/{messageId:long}/promote-decision"), EnableRateLimiting("chat-write")]
+    [ProducesResponseType<ChatMessageLinkDto>(201), ProducesResponseType<ProblemDetails>(422)]
+    public async Task<ActionResult<ChatMessageLinkDto>> PromoteToDecision(long id, long messageId, [FromBody] PromoteMessageToDecisionRequest request, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status201Created, await promotion.PromoteToDecisionAsync(Actor, id, messageId, request, ct));
+
+    [HttpPost("conversations/{id:long}/messages/{messageId:long}/promote-evidence"), EnableRateLimiting("chat-write")]
+    [ProducesResponseType<ChatMessageLinkDto>(201), ProducesResponseType<ProblemDetails>(422)]
+    public async Task<ActionResult<ChatMessageLinkDto>> PromoteToEvidence(long id, long messageId, [FromBody] PromoteMessageToEvidenceRequest request, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status201Created, await promotion.PromoteToEvidenceAsync(Actor, id, messageId, request, ct));
 }
 
 public sealed class ChatUploadForm

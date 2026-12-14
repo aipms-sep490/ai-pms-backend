@@ -10,6 +10,7 @@ using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Features.Milestones.Abstractions;
 using AIPMS.Application.Features.Tasks.Abstractions;
 using AIPMS.Application.Features.Tasks.DTOs;
+using AIPMS.Application.Features.Tasks.Events;
 using AIPMS.Domain.Tasks;
 using MediatR;
 
@@ -29,7 +30,8 @@ public sealed class UpdateTaskStatusCommandHandler(
     IMilestoneRepository milestoneRepository,
     IProjectExecutionGuard executionGuard,
     ICurrentUser currentUser,
-    IAuditTrail auditTrail)
+    IAuditTrail auditTrail,
+    IPublisher? publisher = null)
     : IRequestHandler<UpdateTaskStatusCommand, TaskDto>
 {
     public async Task<TaskDto> Handle(
@@ -147,6 +149,13 @@ public sealed class UpdateTaskStatusCommandHandler(
                     ["assigneeUserIds"] = task.Assignees.Select(x => x.UserId).Order().ToArray()
                 }),
             cancellationToken);
+
+        if (publisher is not null)
+        {
+            await publisher.Publish(
+                new TaskStatusChangedNotification(request.TaskId, projectId, task.Status, request.NewStatus),
+                cancellationToken);
+        }
 
         return (await repository.GetByIdAsync(request.TaskId, cancellationToken))!;
     }

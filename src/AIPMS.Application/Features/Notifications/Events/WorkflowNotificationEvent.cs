@@ -10,7 +10,11 @@ public enum WorkflowNotificationKind
     TeamLeaderChangeRequested, TeamLeaderChangeApproved, TeamLeaderChangeRejected,
     FinalSubmissionLocked, EvaluationFinalized, ProjectResultPublished, ProjectApproved,
     ProjectRejected, ProjectRevisionRequested, SupervisorFeedbackAdded, EvaluatorAssigned, SupervisorReplaced, StudentResultPublished, MeetingScheduled, ProgressReportSubmitted,
-    ProjectSubmitted, ProjectActivated, SupervisorSlotReleased, EvaluatorRevoked
+    ProjectSubmitted, ProjectActivated, SupervisorSlotReleased, EvaluatorRevoked,
+    // AI-PMS V5.3 Seamless Execution
+    DocumentAnnotationsPublished, DocumentAnnotationsResolved,
+    SupervisorBroadcastSent, SupervisorBroadcastResponded, SupervisorBroadcastVerified,
+    WeeklyFocusPinnedBySupervisor
 }
 
 // Published synchronously inside the source workflow's transaction, never from a controller.

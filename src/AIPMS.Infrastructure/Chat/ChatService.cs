@@ -296,13 +296,50 @@ internal sealed partial class ChatService(AipmsDbContext db, ChatAccessService a
             where visibleIds.Contains(a.MessageId) && u.Status == "ATTACHED" select new { a.MessageId, Upload = u }).AsNoTracking().ToArrayAsync(ct);
         var reactions = await db.Set<ChatReaction>().Where(r => visibleIds.Contains(r.MessageId)).GroupBy(r => new { r.MessageId, r.Emoji })
             .Select(g => new { g.Key.MessageId, g.Key.Emoji, Count = g.Count(), Mine = g.Any(r => r.UserId == actor) }).ToArrayAsync(ct);
+        var rawLinks = visibleIds.Length == 0
+            ? []
+            : await db.ChatMessageLinks.AsNoTracking()
+                .Where(l => visibleIds.Contains(l.MessageId))
+                .OrderBy(l => l.Id)
+                .ToArrayAsync(ct);
+        var linkedTaskIds = rawLinks
+            .Select(l => l.LinkType == "TASK" ? l.TargetId : l.SecondaryTaskId)
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToArray();
+        var taskStatuses = linkedTaskIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Tasks.AsNoTracking()
+                .Where(t => linkedTaskIds.Contains(t.Id) && t.DeletedAt == null)
+                .ToDictionaryAsync(t => t.Id, t => t.Status, ct);
+        var linksByMsg = rawLinks
+            .GroupBy(l => l.MessageId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<ChatMessageLinkDto>)g.Select(l =>
+                {
+                    var taskId = l.LinkType == "TASK" ? (long?)l.TargetId : l.SecondaryTaskId;
+                    var liveStatus = taskId.HasValue
+                        ? taskStatuses.GetValueOrDefault(taskId.Value, "DELETED")
+                        : (l.LinkType == "DECISION" ? "RECORDED" : null);
+                    var targetCode = l.LinkType == "TASK"
+                        ? $"TASK-{l.TargetId}"
+                        : l.LinkType == "TASK_EVIDENCE" && l.SecondaryTaskId.HasValue
+                            ? $"TASK-{l.SecondaryTaskId.Value}"
+                            : l.LinkType == "DECISION"
+                                ? $"DEC-{l.TargetId}"
+                                : null;
+                    return new ChatMessageLinkDto(l.Id, l.LinkType, l.TargetId, l.SecondaryTaskId, l.TargetLabel, liveStatus, targetCode);
+                }).ToArray());
         return rows.Select(m=>new ChatMessageDto(S(m.Id),S(m.ConversationId),S(m.Sequence),S(m.SenderId),names.GetValueOrDefault(m.SenderId,"Member"),m.ClientMessageId,
             m.Body,Utc(m.CreatedAt),m.EditedAt.HasValue?Utc(m.EditedAt.Value):null,m.RecalledAt.HasValue?Utc(m.RecalledAt.Value):null,m.ConcurrencyToken,
             m.ReplyToMessageId is long r ? replies.TryGetValue(r,out var parent)&&parent.RecalledAt is null?new(S(r),parent.Body,false):new(S(r),null,true):null,
             writable.Contains(m.ConversationId)&&m.SenderId==actor&&m.RecalledAt is null&&Now<=m.CreatedAt.AddMinutes(settings.Value.EditWindowMinutes),
             writable.Contains(m.ConversationId)&&m.SenderId==actor&&m.RecalledAt is null&&Now<=m.CreatedAt.AddMinutes(settings.Value.RecallWindowMinutes),
             attachments.Where(a => a.MessageId == m.Id).OrderBy(a => a.Upload.Id).Select(a => Attachment(a.Upload)).ToArray(),
-            reactions.Where(r => r.MessageId == m.Id).OrderBy(r => r.Emoji).Select(r => new ChatReactionDto(r.Emoji, r.Count, r.Mine)).ToArray())).ToArray();
+            reactions.Where(r => r.MessageId == m.Id).OrderBy(r => r.Emoji).Select(r => new ChatReactionDto(r.Emoji, r.Count, r.Mine)).ToArray(),
+            linksByMsg.GetValueOrDefault(m.Id))).ToArray();
     }
     private static DateTime Utc(DateTime date)=>DateTime.SpecifyKind(date,DateTimeKind.Utc);
 }

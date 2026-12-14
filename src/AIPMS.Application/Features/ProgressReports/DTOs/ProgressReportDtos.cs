@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AIPMS.Application.Features.Deliverables.DTOs;
+using AIPMS.Application.Features.WeeklyFocus;
 
 namespace AIPMS.Application.Features.ProgressReports.DTOs;
 
@@ -55,7 +56,8 @@ public sealed record ProgressReportDetailDto(
     string? Risks = null,
     string? NextActions = null,
     DateTime? DueAt = null,
-    int AttachmentCount = 0);
+    int AttachmentCount = 0,
+    WeeklyFocusComparisonDto? WeeklyFocusComparison = null);
 
 public sealed record ProgressReportFeedbackDto(
     long Id,
@@ -104,7 +106,8 @@ public sealed record ProgressReportPrefillDto(
     DateOnly PeriodEnd,
     ProgressReportSuggestedContentDto Suggested,
     IReadOnlyList<ProgressReportPrefillEvidenceDto> Evidence,
-    bool InsufficientData);
+    bool InsufficientData,
+    WeeklyFocusComparisonDto? WeeklyFocusComparison = null);
 
 public sealed record ProgressReportSuggestedContentDto(
     string? CompletedWork,

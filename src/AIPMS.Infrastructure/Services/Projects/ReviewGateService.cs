@@ -28,7 +28,8 @@ namespace AIPMS.Infrastructure.Services.Projects;
 internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser current, IProjectRepository transactions,
     IAuditTrail audit, TimeProvider clock, IFileStorage storage, ColdSubmissionService cold,
     IFileSecurityScanner scanner, ISignedPreviewTokenService previewTokens, IOfficePreviewService officePreview,
-    AIPMS.Application.Features.Semesters.Abstractions.IWorkingDayCalculator? workingDayCalculator = null) : IReviewGateService
+    AIPMS.Application.Features.Semesters.Abstractions.IWorkingDayCalculator? workingDayCalculator = null,
+    IOfficePdfPrewarmer? pdfPrewarmer = null) : IReviewGateService
 {
     private long Actor => current.UserId ?? throw new UnauthorizedException();
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
@@ -663,6 +664,10 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
                         new Dictionary<string, object?> { ["requirementId"] = req.Id, ["version"] = evidence.Version, ["reason"] = scan.Details }), token);
                 }
                 var current = await db.ProjectGateInstances.AsNoTracking().Include(x => x.Requirements).ThenInclude(x => x.Evidence).Where(x => x.ProjectId == projectId).OrderBy(x => x.Sequence).ToArrayAsync(token);
+                if (scan.IsSafe && !string.IsNullOrWhiteSpace(newKey))
+                {
+                    pdfPrewarmer?.Enqueue(validated.FileName, newKey);
+                }
                 return await TimelineDto(project, scope, current, token);
             }, ct);
             return result!;
@@ -1150,6 +1155,8 @@ internal sealed partial class ReviewGateService(AipmsDbContext db, ICurrentUser 
             : gatePassed ? "PASSED" : "IN_REVIEW";
         row.GateInstance.ReviewEligibility = row.GateInstance.Status == "REVISION_REQUIRED" ? "BLOCKED" : "READY";
         await db.SaveChangesAsync(token);
+        // V5.3 Pillar 1: Auto-publish reviewer's DRAFT annotations on this gate inside the decision transaction
+        await DocumentAnnotationService.AutoPublishForGateAsync(db, row.GateInstance.ProjectId, row.GateInstance.Code, Actor, Now, token);
         await NotifyGateChanged(row.GateInstance.ProjectId, row.GateInstance.Id, row.GateInstance.Code, $"Quyết định kiểm duyệt cổng {row.GateInstance.Code}: {GateStatusLabel(input.Decision)}.", token, enqueueEmail: true, includeDepartmentStaff: true);
         if (gatePassed)
         {

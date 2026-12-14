@@ -1,7 +1,10 @@
 using AIPMS.Application.Features.Files;
+using AIPMS.Application.Features.Files.Abstractions;
 using AIPMS.Application.Features.ReviewGates;
 using AIPMS.Application.Features.ReviewGates.Abstractions;
+using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Common.Models;
+using AIPMS.Domain.Exceptions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.ComponentModel.DataAnnotations;
@@ -15,7 +18,9 @@ namespace AIPMS.Api.Controllers;
 
 [ApiController, Authorize]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class ReviewGatesController(IReviewGateService service) : ControllerBase
+public sealed class ReviewGatesController(
+    IReviewGateService service,
+    IOfficePdfConverter? pdfConverter = null) : ControllerBase
 {
     [HttpGet("api/v1/academic/gate-templates")]
     public async Task<ActionResult<IReadOnlyList<ReviewGateTemplateDto>>> Templates(CancellationToken ct) => Ok(await service.Templates(ct));
@@ -146,6 +151,39 @@ public sealed class ReviewGatesController(IReviewGateService service) : Controll
         Response.Headers.CacheControl = "no-store";
         Response.Headers.ContentDisposition = $"inline; filename=\"{SafeZipName(file.FileName)}\"";
         return File(file.Content, file.ContentType, enableRangeProcessing: true);
+    }
+
+    [HttpGet("api/v1/projects/{projectId:long}/review-gates/{gateCode}/requirements/{requirementId:long}/evidence/{version:int}/stream-pdf")]
+    [ProducesResponseType(typeof(FileStreamResult), 200)]
+    [ProducesResponseType<ProblemDetails>(422)]
+    public async Task<IActionResult> StreamEvidencePdf(
+        long projectId, string gateCode, long requirementId, int version, [FromQuery] string token, CancellationToken ct)
+    {
+        var file = await service.StreamEvidence(projectId, gateCode, requirementId, version, token, ct);
+        var fileName = string.IsNullOrWhiteSpace(file.FileName) ? "document" : file.FileName;
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        var isPdf = ext == ".pdf" || string.Equals(file.ContentType, "application/pdf", StringComparison.OrdinalIgnoreCase);
+        var baseName = Path.GetFileNameWithoutExtension(fileName);
+
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers.ContentDisposition = $"inline; filename=\"{SafeZipName(string.IsNullOrWhiteSpace(baseName) ? "document" : baseName)}.pdf\"";
+
+        if (isPdf)
+            return File(file.Content, "application/pdf", enableRangeProcessing: true);
+
+        await using (file.Content)
+        {
+            if (!OfficePdfFormats.IsConvertibleOfficeFile(fileName))
+                throw new DomainException("Định dạng tệp minh chứng không hỗ trợ chuyển đổi sang PDF trực tuyến.", WorkflowErrorCodes.StreamPdfUnsupported);
+            if (pdfConverter is null || !pdfConverter.IsEnabled)
+                throw new ServiceUnavailableException("Office PDF preview service is not configured.", "OFFICE_PDF_PREVIEW_DISABLED");
+
+            using var buffer = new MemoryStream();
+            await file.Content.CopyToAsync(buffer, ct);
+            var pdfBytes = await pdfConverter.ConvertToPdfAsync(fileName, buffer.ToArray(), ct);
+            return File(pdfBytes, "application/pdf", enableRangeProcessing: true);
+        }
     }
 
     [HttpGet("api/v1/projects/{projectId:long}/review-gates/{gateCode}/requirements/{requirementId:long}/evidence/{version:int}/safe-preview")]

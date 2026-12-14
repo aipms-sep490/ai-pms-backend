@@ -64,6 +64,7 @@ public static class DependencyInjection
         services.AddHostedService<Services.ChatUploadCleanupWorker>();
         services.AddSingleton<Hubs.ChatConnections>();
         services.AddScoped<Hubs.ChatDelivery>();
+        services.AddScoped<AIPMS.Application.Features.Chat.Abstractions.IChatRealtimeNotifier, Hubs.ApiChatRealtimeNotifier>();
         services.AddSingleton<Hubs.ChatHubFilter>();
         services.AddOptions<CorsSettings>()
             .BindConfiguration(CorsSettings.SectionName)

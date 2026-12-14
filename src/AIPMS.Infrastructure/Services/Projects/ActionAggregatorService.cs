@@ -4,6 +4,7 @@ using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Common.Security;
 using AIPMS.Application.Features.ActionAggregators;
 using AIPMS.Application.Features.ActionAggregators.Abstractions;
+using AIPMS.Domain.Time;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Models;
 using Microsoft.EntityFrameworkCore;
@@ -27,6 +28,11 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
         if (project is null) return new(Now, null, [], 0, false);
         var items = new List<ActionAggregatorItem>();
         var now = Now;
+        var weekStart = VietnamWeekHelper.GetMonday(now);
+        var weeklyFocusMap = await db.WeeklyFocusTasks.AsNoTracking()
+            .Where(w => w.ProjectId == project.Id && w.WeekStartDate == weekStart)
+            .ToDictionaryAsync(w => w.TaskId, w => w.PinnedByRole, ct);
+
         var taskCount = await db.Tasks.AsNoTracking()
             .LongCountAsync(t => t.DeletedAt == null && t.Milestone.ProjectId == project.Id && t.TaskAssignees.Any(a => a.UserId == Actor)
                 && t.Status != "DONE" && t.Status != "CANCELLED", ct);
@@ -37,8 +43,13 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             .ThenBy(t => !t.DueAt.HasValue)
             .ThenBy(t => t.DueAt).Take(20)
             .Select(t => new { t.Id, t.Title, t.Status, t.DueAt }).ToArrayAsync(ct);
-        items.AddRange(tasks.Select(t => new ActionAggregatorItem("TASK", t.Id, project.Id, t.Title, t.Status,
-            t.DueAt < now ? "HIGH" : "NORMAL", t.DueAt, $"/project/tasks/{t.Id}")));
+        items.AddRange(tasks.Select(t =>
+        {
+            var isFocus = weeklyFocusMap.TryGetValue(t.Id, out var focusRole);
+            var isHigh = (t.DueAt.HasValue && t.DueAt.Value < now) || (isFocus && focusRole != "STUDENT");
+            return new ActionAggregatorItem("TASK", t.Id, project.Id, t.Title, t.Status,
+                isHigh ? "HIGH" : "NORMAL", t.DueAt, $"/project/tasks?taskDetail={t.Id}", isFocus);
+        }));
         var reports = await db.ProgressReports.AsNoTracking().Where(r => r.ProjectId == project.Id && r.SubmittedBy == Actor && r.Status == "DRAFT")
             .OrderByDescending(r => r.UpdatedAt).Take(10).Select(r => new { r.Id, r.ReportType }).ToArrayAsync(ct);
         items.AddRange(reports.Select(r => new ActionAggregatorItem("PROGRESS_REPORT", r.Id, project.Id,
@@ -46,7 +57,7 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
         var gates = await db.ProjectGateInstances.AsNoTracking().Where(g => g.ProjectId == project.Id && g.Status != "PASSED")
             .OrderBy(g => g.Sequence).Take(10).Select(g => new { g.Id, g.Code, g.Title, g.Status }).ToArrayAsync(ct);
         items.AddRange(gates.Select(g => new ActionAggregatorItem("REVIEW_GATE", g.Id, project.Id, g.Title, g.Status,
-            g.Status == "BLOCKED" ? "HIGH" : "NORMAL", null, "/project/review-gates")));
+            g.Status == "BLOCKED" ? "HIGH" : "NORMAL", null, "/project/stages")));
         var milestones = await db.Milestones.AsNoTracking()
             .Where(m => m.ProjectId == project.Id && m.Status != "COMPLETED" && m.Status != "CANCELLED")
             .OrderByDescending(m => m.DueDate.HasValue && m.DueDate.Value < DateOnly.FromDateTime(now))
@@ -55,10 +66,100 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
         items.AddRange(milestones.Select(m => new ActionAggregatorItem("MILESTONE", m.Id, project.Id, m.Title, m.Status,
             m.DueDate.HasValue && m.DueDate.Value < DateOnly.FromDateTime(now) ? "HIGH" : "NORMAL",
             m.DueDate?.ToDateTime(TimeOnly.MinValue), $"/project/milestones/{m.Id}")));
-        var total = taskCount + await db.ProgressReports.LongCountAsync(r => r.ProjectId == project.Id && r.SubmittedBy == Actor && r.Status == "DRAFT", ct)
+
+        // V5.3 Bridge 4A: Open / Reopened published document annotations grouped by document
+        var openAnnotations = await db.DocumentAnnotations.AsNoTracking()
+            .Where(a => a.ProjectId == project.Id && a.Visibility == "PUBLISHED" && (a.Status == "OPEN" || a.Status == "REOPENED"))
+            .Select(a => new { a.Id, a.TargetType, a.TargetId, a.FileVersion, a.Severity })
+            .ToArrayAsync(ct);
+        var annotationGroups = openAnnotations
+            .GroupBy(a => new { a.TargetType, a.TargetId, a.FileVersion })
+            .Take(20)
+            .ToArray();
+        foreach (var g in annotationGroups)
+        {
+            var firstId = g.Min(x => x.Id);
+            var hasMustFix = g.Any(x => x.Severity == "MUST_FIX");
+            var route = g.Key.TargetType switch
+            {
+                "GATE_EVIDENCE" => $"/project/stages?openDoc={g.Key.TargetId}&annotationId={firstId}",
+                "DELIVERABLE_VERSION" => $"/project/deliverables?openDoc={g.Key.TargetId}&annotationId={firstId}",
+                _ => $"/project/files?openDoc={g.Key.TargetId}&annotationId={firstId}"
+            };
+            items.Add(new ActionAggregatorItem(
+                "DOCUMENT_ANNOTATION_OPEN",
+                firstId,
+                project.Id,
+                $"Cần sửa {g.Count()} lỗi trên tài liệu #{g.Key.TargetId} (v{g.Key.FileVersion})",
+                "OPEN",
+                hasMustFix ? "HIGH" : "NORMAL",
+                null,
+                route));
+        }
+
+        // V5.3 Bridge 4B: Pending Supervisor Broadcasts
+        var pendingBroadcasts = await db.SupervisorBroadcastTargets.AsNoTracking()
+            .Where(t => t.ProjectId == project.Id && (t.Status == "UNREAD" || t.Status == "ACKNOWLEDGED" || t.Status == "NEEDS_REVISION"))
+            .OrderBy(t => t.Broadcast.DueAt.HasValue ? 0 : 1)
+            .ThenBy(t => t.Broadcast.DueAt)
+            .Take(20)
+            .Select(t => new { t.Id, t.BroadcastId, t.Status, t.Broadcast.Title, t.Broadcast.DueAt })
+            .ToArrayAsync(ct);
+        var soonCutoff = now.AddHours(24);
+        items.AddRange(pendingBroadcasts.Select(b => new ActionAggregatorItem(
+            "SUPERVISOR_BROADCAST_PENDING",
+            b.Id,
+            project.Id,
+            $"Mốc kiểm tra chung: {b.Title}",
+            b.Status,
+            b.Status == "NEEDS_REVISION" || (b.DueAt.HasValue && b.DueAt.Value <= soonCutoff) ? "HIGH" : "NORMAL",
+            b.DueAt,
+            $"/project/home?broadcastId={b.BroadcastId}&targetId={b.Id}")));
+
+        // V5.3 Bridge 4C: Open Project Action Items assigned to Actor
+        var openActionItemsQuery = db.ProjectActionItems.AsNoTracking()
+            .Where(a => a.ProjectId == project.Id && a.OwnerId == Actor && a.Status != "DONE" && a.Status != "CANCELLED");
+        var openActionItemsCount = await openActionItemsQuery.LongCountAsync(ct);
+        var openActionItems = await openActionItemsQuery
+            .OrderBy(a => a.DueAt.HasValue ? 0 : 1)
+            .ThenBy(a => a.DueAt)
+            .Take(20)
+            .Select(a => new { a.Id, a.SourceType, a.ProgressReportId, a.BroadcastTargetId, a.DocumentAnnotationId, a.Title, a.Status, a.DueAt })
+            .ToArrayAsync(ct);
+        items.AddRange(openActionItems.Select(a =>
+        {
+            var deepLink = a.SourceType switch
+            {
+                "PROGRESS_REPORT" when a.ProgressReportId.HasValue => $"/project/reports/{a.ProgressReportId.Value}",
+                "SUPERVISOR_BROADCAST" => "/project/home",
+                "DOCUMENT_ANNOTATION" => $"/project/files?annotationId={a.DocumentAnnotationId}",
+                _ => $"/project/meetings?actionItemId={a.Id}"
+            };
+            return new ActionAggregatorItem(
+                "ACTION_ITEM_OPEN",
+                a.Id,
+                project.Id,
+                a.Title,
+                a.Status,
+                a.DueAt.HasValue && a.DueAt.Value < now ? "HIGH" : "NORMAL",
+                a.DueAt,
+                deepLink);
+        }));
+
+        var total = taskCount
+            + await db.ProgressReports.LongCountAsync(r => r.ProjectId == project.Id && r.SubmittedBy == Actor && r.Status == "DRAFT", ct)
             + await db.ProjectGateInstances.LongCountAsync(g => g.ProjectId == project.Id && g.Status != "PASSED", ct)
-            + await db.Milestones.LongCountAsync(m => m.ProjectId == project.Id && m.Status != "COMPLETED" && m.Status != "CANCELLED", ct);
-        var ordered = items.OrderByDescending(x => x.Severity == "HIGH").ThenBy(x => !x.DueAt.HasValue).ThenBy(x => x.DueAt).Take(100).ToArray();
+            + await db.Milestones.LongCountAsync(m => m.ProjectId == project.Id && m.Status != "COMPLETED" && m.Status != "CANCELLED", ct)
+            + annotationGroups.LongLength
+            + pendingBroadcasts.LongLength
+            + openActionItemsCount;
+        var ordered = items
+            .OrderByDescending(x => x.Severity == "HIGH")
+            .ThenByDescending(x => x.IsWeeklyFocus == true)
+            .ThenBy(x => !x.DueAt.HasValue)
+            .ThenBy(x => x.DueAt)
+            .Take(100)
+            .ToArray();
         return new(Now, project.Id, ordered, total, total > ordered.Length);
     }
 
@@ -273,6 +374,63 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
         // 8. AI-PMS V5.2: Legacy Defense Committees decommissioned.
         var committeeCount = 0L;
 
+        // 9. V5.3 Pillar 1: Document Annotations resolved by students awaiting verification by Actor
+        var resolvedAnnotations = await db.DocumentAnnotations.AsNoTracking()
+            .Where(a => a.AuthorUserId == Actor && a.Visibility == "PUBLISHED" && a.Status == "RESOLVED_BY_STUDENT")
+            .Select(a => new { a.Id, a.ProjectId, a.TargetType, a.TargetId, a.FileVersion, a.AuthorRole, a.ResolvedAt })
+            .ToArrayAsync(ct);
+        var resolvedGroups = resolvedAnnotations
+            .GroupBy(a => new { a.ProjectId, a.TargetType, a.TargetId, a.FileVersion, a.AuthorRole })
+            .Take(20)
+            .ToArray();
+        foreach (var g in resolvedGroups)
+        {
+            var firstId = g.Min(x => x.Id);
+            var latestResolved = g.Max(x => x.ResolvedAt);
+            var link = g.Key.AuthorRole == "STAGE_REVIEWER"
+                ? $"/lecturer/stage-reviews?projectId={g.Key.ProjectId}&annotationId={firstId}"
+                : primaryProjectIds.Contains(g.Key.ProjectId)
+                    ? (g.Key.TargetType == "GATE_EVIDENCE"
+                        ? $"/supervisor/projects/{g.Key.ProjectId}/review-gates?annotationId={firstId}"
+                        : $"/supervisor/projects/{g.Key.ProjectId}/files?annotationId={firstId}")
+                    : mentorOnlyMap.TryGetValue(g.Key.ProjectId, out var mId)
+                        ? (g.Key.TargetType == "GATE_EVIDENCE"
+                            ? $"/mentor/projects/{g.Key.ProjectId}/majors/{mId}/review-gates?annotationId={firstId}"
+                            : $"/mentor/projects/{g.Key.ProjectId}/majors/{mId}/files?annotationId={firstId}")
+                        : $"/lecturer/stage-reviews?projectId={g.Key.ProjectId}&annotationId={firstId}";
+            items.Add(new ActionAggregatorItem(
+                "ANNOTATION_REVISION_READY",
+                firstId,
+                g.Key.ProjectId,
+                $"Xác nhận {g.Count()} lỗi SV báo đã sửa trên tài liệu #{g.Key.TargetId}",
+                "RESOLVED_BY_STUDENT",
+                "HIGH",
+                latestResolved,
+                link));
+        }
+
+        // 10. V5.3 Pillar 3: Broadcast submissions awaiting lecturer verification
+        var broadcastSubQuery = db.SupervisorBroadcastTargets.AsNoTracking()
+            .Where(t => t.Broadcast.LecturerUserId == Actor && t.Status == "SUBMITTED");
+        var broadcastSubCount = await broadcastSubQuery.LongCountAsync(ct);
+        if (broadcastSubCount > 0)
+        {
+            var broadcastSubs = await broadcastSubQuery
+                .OrderBy(t => t.RespondedAt)
+                .Take(30)
+                .Select(t => new { t.Id, t.BroadcastId, t.ProjectId, t.Broadcast.Title, t.Broadcast.DueAt, t.RespondedAt })
+                .ToArrayAsync(ct);
+            items.AddRange(broadcastSubs.Select(b => new ActionAggregatorItem(
+                "BROADCAST_SUBMISSION_REVIEW",
+                b.Id,
+                b.ProjectId,
+                $"Duyệt phản hồi mốc chung: {b.Title}",
+                "SUBMITTED",
+                b.DueAt.HasValue && b.DueAt.Value < now ? "HIGH" : "NORMAL",
+                b.DueAt ?? b.RespondedAt,
+                $"/lecturer/projects?tab=broadcasts&broadcastId={b.BroadcastId}")));
+        }
+
         var ordered = items
             .OrderByDescending(x => x.Severity == "HIGH")
             .ThenBy(x => !x.DueAt.HasValue)
@@ -280,7 +438,8 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             .Take(100)
             .ToArray();
         var total = reportCount + requestCount + meetingCount + gateAssignCount + evalCount
-            + primaryBlockedCount + mentorBlockedCount + pendingLockCount + pendingMentorCheckCount + committeeCount;
+            + primaryBlockedCount + mentorBlockedCount + pendingLockCount + pendingMentorCheckCount + committeeCount
+            + resolvedGroups.LongLength + broadcastSubCount;
         return new(Now, ordered, total, total > ordered.Length);
     }
 

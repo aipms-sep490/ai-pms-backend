@@ -20,10 +20,39 @@ public sealed record ChatPerson(string UserId, string FullName, string? LastRead
 public sealed record ChatConversationDto(string Id, string Kind, string Title, string Status, string? TeamId, string? ProjectId,
     string Sequence, string Version, DateTime UpdatedAt, long UnreadCount, ChatMessageDto? LastMessage, bool CanSend, DateTime? MutedUntil = null);
 public sealed record ChatReply(string Id, string? Body, bool Unavailable);
+public sealed record ChatMessageLinkDto(
+    long Id,
+    string LinkType,
+    long TargetId,
+    long? SecondaryTaskId,
+    string? TargetLabel,
+    string? LiveStatus,
+    string? TargetCode);
+
+public sealed record PromoteMessageToTaskRequest(
+    string Title,
+    long MilestoneId,
+    string? Description = null,
+    long? SprintId = null,
+    IReadOnlyList<long>? AssigneeUserIds = null,
+    string? Priority = null,
+    DateTime? DueAt = null,
+    bool PinWeeklyFocus = false,
+    DateOnly? WeekStartDate = null);
+
+public sealed record PromoteMessageToDecisionRequest(
+    string Title,
+    string? Content = null);
+
+public sealed record PromoteMessageToEvidenceRequest(
+    string AttachmentId,
+    long TaskId);
+
 public sealed record ChatMessageDto(string Id, string ConversationId, string Sequence, string SenderId, string SenderName,
     Guid ClientMessageId, string? Body, DateTime CreatedAt, DateTime? EditedAt, DateTime? RecalledAt,
     Guid ConcurrencyToken, ChatReply? Reply, bool CanEdit, bool CanRecall,
-    IReadOnlyList<ChatAttachmentDto>? Attachments = null, IReadOnlyList<ChatReactionDto>? Reactions = null);
+    IReadOnlyList<ChatAttachmentDto>? Attachments = null, IReadOnlyList<ChatReactionDto>? Reactions = null,
+    IReadOnlyList<ChatMessageLinkDto>? Links = null);
 public sealed record ChatSendRequest(Guid ClientMessageId, string? Body, string? ReplyToMessageId = null, IReadOnlyList<string>? AttachmentIds = null);
 public sealed record ChatEditRequest(string Body, Guid ConcurrencyToken);
 public sealed record ChatRecallRequest(Guid ConcurrencyToken);

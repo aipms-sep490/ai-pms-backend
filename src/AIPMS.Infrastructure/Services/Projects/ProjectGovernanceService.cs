@@ -81,12 +81,74 @@ internal sealed class ProjectGovernanceService(AipmsDbContext db, ICurrentUser c
             catch (ConflictException) { blockers.Add("RESULT_NOT_READY"); }
             catch (ForbiddenException) { blockers.Add("RESULT_PUBLICATION_FORBIDDEN"); }
         }
+        var decisions = await LoadMergedDecisionsAsync(projectId, ct);
         return new(project.Id, project.Status, scopeDepartments.FirstOrDefault(x => x.IsLead), scopeDepartments.Where(x => !x.IsLead).ToArray(),
             project.Supervisors.Select(x => new GovernanceSupervisorDto(x.Id, x.UserId, x.FullName, x.AssignmentType, x.MajorId, true)).ToArray(),
             assignments, finalStatus, resultStatus,
             new(project.Status == "ACTIVE" && hasPrimary && scopeValid,
                 canEvaluate && publishedScheme && scopeValid && project.Status == "FINAL_SUBMISSION", canPublish, project.Status == "ACTIVE", hasPrimary),
             blockers, new(scopeKind, actorDept, actorMajors.Where(x => x.HasValue).Select(x => x!.Value).ToArray(), isAdmin), actions,
-            scopeValid ? frozenScope.Provenance : "UNKNOWN", publishedResult?.Version, publishedResult?.RevisionId);
+            scopeValid ? frozenScope.Provenance : "UNKNOWN", publishedResult?.Version, publishedResult?.RevisionId, decisions);
+    }
+
+    public async Task<IReadOnlyList<ProjectDecisionSummaryDto>> ListDecisionsAsync(long projectId, CancellationToken ct = default)
+    {
+        var actor = currentUser.UserId ?? throw new UnauthorizedException();
+        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
+            throw new NotFoundException("Project", projectId);
+        if (!await access.CanAccessAsync(actor, projectId, ct))
+            throw new ForbiddenException();
+        return await LoadMergedDecisionsAsync(projectId, ct);
+    }
+
+    private async Task<IReadOnlyList<ProjectDecisionSummaryDto>> LoadMergedDecisionsAsync(long projectId, CancellationToken ct)
+    {
+        var projectDecisions = await db.ProjectDecisions.AsNoTracking()
+            .Where(d => d.ProjectId == projectId && d.SupersededById == null)
+            .OrderByDescending(d => d.DecidedAt)
+            .Take(100)
+            .ToListAsync(ct);
+
+        var meetingDecisions = await (
+            from d in db.MeetingDecisions.AsNoTracking()
+            join m in db.Meetings.AsNoTracking() on d.MeetingId equals m.Id
+            where m.ProjectId == projectId && d.SupersededByDecisionId == null
+            orderby d.DecidedAt descending
+            select new { d.Id, d.MeetingId, MeetingTitle = m.Title, d.Content, d.DecidedBy, d.DecidedAt }
+        ).Take(100).ToListAsync(ct);
+
+        var userIds = projectDecisions.Select(d => d.DecidedBy)
+            .Concat(meetingDecisions.Select(d => d.DecidedBy))
+            .Distinct()
+            .ToArray();
+        var userNames = userIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        return projectDecisions.Select(d => new ProjectDecisionSummaryDto(
+                d.Id,
+                d.SourceType,
+                null,
+                d.SourceConversationId,
+                d.SourceMessageId,
+                d.Title,
+                d.Content,
+                d.DecidedBy,
+                userNames.GetValueOrDefault(d.DecidedBy, "Thành viên"),
+                d.DecidedAt))
+            .Concat(meetingDecisions.Select(d => new ProjectDecisionSummaryDto(
+                d.Id,
+                "MEETING",
+                d.MeetingId,
+                null,
+                null,
+                $"Cuộc họp: {d.MeetingTitle}",
+                d.Content,
+                d.DecidedBy,
+                userNames.GetValueOrDefault(d.DecidedBy, "Thành viên"),
+                d.DecidedAt)))
+            .OrderByDescending(x => x.DecidedAt)
+            .Take(100)
+            .ToArray();
     }
 }

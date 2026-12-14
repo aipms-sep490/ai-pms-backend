@@ -1,16 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AIPMS.Application.Common.Exceptions;
 using AIPMS.Application.Common.Models;
 using AIPMS.Application.Features.ProgressReports.Abstractions;
 using AIPMS.Application.Features.ProgressReports.DTOs;
+using AIPMS.Application.Features.WeeklyFocus;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Generated.Models;
 using AIPMS.Infrastructure.Persistence.Mappers;
 using AIPMS.Infrastructure.Persistence.Models;
+using AIPMS.Infrastructure.Services.Projects;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Task = System.Threading.Tasks.Task;
@@ -44,7 +47,21 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
                         .ThenInclude(p => p.User)
             .FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
 
-        return entity?.ToDetailDto();
+        if (entity is null) return null;
+
+        WeeklyFocusComparisonDto? comparison = null;
+        if (!string.Equals(entity.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
+        {
+            comparison = WeeklyFocusService.TryDeserializeSnapshot(entity.WeeklyFocusSnapshotJson);
+        }
+        else
+        {
+            var live = await WeeklyFocusService.BuildComparisonAsync(
+                context, entity.ProjectId, entity.ProgressReportPeriodId, entity.PeriodStart, entity.PeriodEnd, cancellationToken);
+            if (live.TotalCommitted > 0) comparison = live;
+        }
+
+        return entity.ToDetailDto() with { WeeklyFocusComparison = comparison };
     }
 
     public async Task<PagedResult<ProgressReportDto>> GetReportsAsync(
@@ -373,9 +390,11 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
             ? await context.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        var entity = await context.ProgressReports
-            .FromSqlInterpolated($"SELECT * FROM dbo.progress_reports WITH (UPDLOCK, ROWLOCK) WHERE id = {id}")
-            .FirstOrDefaultAsync(cancellationToken);
+        var entity = context.Database.IsSqlServer()
+            ? await context.ProgressReports
+                .FromSqlInterpolated($"SELECT * FROM dbo.progress_reports WITH (UPDLOCK, ROWLOCK) WHERE id = {id}")
+                .FirstOrDefaultAsync(cancellationToken)
+            : await context.ProgressReports.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
 
         if (entity is null)
             throw new NotFoundException("ProgressReport", id);
@@ -386,9 +405,11 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
         if (!entity.ProgressReportPeriodId.HasValue)
             throw new ConflictException("Progress report must be linked to a reporting cycle before submission.", WorkflowErrorCodes.ReportCycleRequired);
 
-        var cycle = await context.ProgressReportPeriods
-            .FromSqlInterpolated($"SELECT * FROM dbo.progress_report_periods WITH (UPDLOCK, HOLDLOCK) WHERE id = {entity.ProgressReportPeriodId.Value}")
-            .FirstOrDefaultAsync(cancellationToken);
+        var cycle = context.Database.IsSqlServer()
+            ? await context.ProgressReportPeriods
+                .FromSqlInterpolated($"SELECT * FROM dbo.progress_report_periods WITH (UPDLOCK, HOLDLOCK) WHERE id = {entity.ProgressReportPeriodId.Value}")
+                .FirstOrDefaultAsync(cancellationToken)
+            : await context.ProgressReportPeriods.FirstOrDefaultAsync(p => p.Id == entity.ProgressReportPeriodId.Value, cancellationToken);
 
         if (cycle is null)
             throw new NotFoundException("ProgressReportPeriod", entity.ProgressReportPeriodId.Value);
@@ -421,6 +442,18 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
 
         if (errors.Count > 0)
             throw new ValidationException(errors);
+
+        // V5.3 Pillar 4: Freeze Weekly Focus comparison snapshot immutably on submit
+        var weeklyFocusSnapshot = await WeeklyFocusService.BuildComparisonAsync(
+            context,
+            entity.ProjectId,
+            entity.ProgressReportPeriodId,
+            entity.PeriodStart,
+            entity.PeriodEnd,
+            cancellationToken);
+        entity.WeeklyFocusSnapshotJson = weeklyFocusSnapshot.TotalCommitted > 0
+            ? JsonSerializer.Serialize(weeklyFocusSnapshot, WeeklyFocusService.SnapshotJsonOptions)
+            : null;
 
         entity.Status = "SUBMITTED";
         entity.SubmittedBy = actorId;
@@ -720,8 +753,22 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
 
         var scheduledMeetingsCount = meetings.Count(m => m.Status == "SCHEDULED");
 
+        // V5.3 Pillar 4: Weekly Focus comparison for prefill
+        var weeklyFocusComparison = await WeeklyFocusService.BuildComparisonAsync(
+            context,
+            projectId,
+            progressReportPeriodId,
+            periodStart,
+            periodEnd,
+            cancellationToken);
+
         string? summaryText = null;
         var summaryParts = new List<string>();
+        if (weeklyFocusComparison.TotalCommitted > 0)
+        {
+            summaryParts.Add($"Trong tuần này, nhóm hoàn thành {weeklyFocusComparison.CompletedCount}/{weeklyFocusComparison.TotalCommitted} công việc trọng tâm đã cam kết.");
+            insufficientData = false;
+        }
         if (completedTasksCount > 0 && completedMeetingsCount > 0)
         {
             summaryParts.Add($"Trong kỳ báo cáo, nhóm đã hoàn thành {completedTasksCount} công việc và tổ chức {completedMeetingsCount} cuộc họp.");
@@ -770,6 +817,7 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
             periodEnd,
             suggested,
             evidenceList,
-            insufficientData);
+            insufficientData,
+            weeklyFocusComparison.TotalCommitted > 0 ? weeklyFocusComparison : null);
     }
 }
