@@ -191,11 +191,13 @@ IF COL_LENGTH(N'dbo.project_action_items', N'broadcast_target_id') IS NULL
 IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.project_action_items') AND name = N'ck_project_action_items_source')
     ALTER TABLE dbo.project_action_items DROP CONSTRAINT ck_project_action_items_source;
 
+EXEC(N'
 ALTER TABLE dbo.project_action_items ADD CONSTRAINT ck_project_action_items_source CHECK (
-    (source_type = N'MEETING' AND meeting_id IS NOT NULL AND progress_report_id IS NULL AND document_annotation_id IS NULL AND broadcast_target_id IS NULL) OR
-    (source_type = N'PROGRESS_REPORT' AND progress_report_id IS NOT NULL AND meeting_id IS NULL AND document_annotation_id IS NULL AND broadcast_target_id IS NULL) OR
-    (source_type = N'DOCUMENT_ANNOTATION' AND document_annotation_id IS NOT NULL AND meeting_id IS NULL AND progress_report_id IS NULL AND broadcast_target_id IS NULL) OR
-    (source_type = N'SUPERVISOR_BROADCAST' AND broadcast_target_id IS NOT NULL AND meeting_id IS NULL AND progress_report_id IS NULL AND document_annotation_id IS NULL)
+    (source_type = N''MEETING'' AND meeting_id IS NOT NULL AND progress_report_id IS NULL AND document_annotation_id IS NULL AND broadcast_target_id IS NULL) OR
+    (source_type = N''PROGRESS_REPORT'' AND progress_report_id IS NOT NULL AND meeting_id IS NULL AND document_annotation_id IS NULL AND broadcast_target_id IS NULL) OR
+    (source_type = N''DOCUMENT_ANNOTATION'' AND document_annotation_id IS NOT NULL AND meeting_id IS NULL AND progress_report_id IS NULL AND broadcast_target_id IS NULL) OR
+    (source_type = N''SUPERVISOR_BROADCAST'' AND broadcast_target_id IS NOT NULL AND meeting_id IS NULL AND progress_report_id IS NULL AND document_annotation_id IS NULL)
 );
+');
 
 COMMIT TRANSACTION;
