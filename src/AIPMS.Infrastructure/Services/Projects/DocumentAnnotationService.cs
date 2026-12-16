@@ -43,7 +43,9 @@ internal sealed class DocumentAnnotationService(
         string? GateCode,
         string? GateStatus,
         long? TargetMajorId,
-        string DisplayName);
+        string DisplayName,
+        long? BoundMilestoneId = null,
+        string? BoundMilestoneTitle = null);
 
     private sealed record ActorContext(
         bool IsStudent,
@@ -117,7 +119,9 @@ internal sealed class DocumentAnnotationService(
             dtos.Count(x => x.Visibility == "PUBLISHED" && x.Status == "RESOLVED_BY_STUDENT"),
             dtos.Count(x => x.Visibility == "PUBLISHED" && x.Status == "VERIFIED"),
             dtos.Count(x => x.Visibility == "PUBLISHED" && x.Status == "REOPENED"),
-            dtos);
+            dtos,
+            meta.BoundMilestoneId,
+            meta.BoundMilestoneTitle);
     }
 
     public async Task<DocumentAnnotationDto> CreateAsync(
@@ -568,6 +572,8 @@ internal sealed class DocumentAnnotationService(
             return new ConvertAnnotationToTaskResultDto(entity.Id, entity.LinkedTaskId.Value, $"TASK-{entity.LinkedTaskId.Value}", pinnedExisting, hydratedExisting);
         }
 
+        var meta = await ResolveTargetMetaAsync(projectId, entity.TargetType, entity.TargetId, entity.FileVersion, ct);
+        var effectiveMilestoneId = meta.BoundMilestoneId ?? request.MilestoneId;
         var defaultTitle = Truncate($"[Trang {entity.PageNumber}] {entity.CommentBody}", 200);
         var title = string.IsNullOrWhiteSpace(request.Title) ? defaultTitle : request.Title.Trim();
         var description = $"Nguồn góp ý tài liệu (Trang {entity.PageNumber}):\n" +
@@ -578,16 +584,26 @@ internal sealed class DocumentAnnotationService(
         var priority = string.IsNullOrWhiteSpace(request.Priority)
             ? (entity.Severity == "MUST_FIX" ? "HIGH" : "MEDIUM")
             : request.Priority.Trim().ToUpperInvariant();
+        var disciplines = await ProjectTaskDisciplineHelper.ResolveEffectiveDisciplinesAsync(
+            db, projectId, actorId, request.Disciplines, entity.TargetMajorId ?? meta.TargetMajorId, ct);
+        var labels = request.Labels?
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Select(l => l.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         var createdTask = await sender.Send(new CreateTaskCommand(
-            MilestoneId: request.MilestoneId,
+            MilestoneId: effectiveMilestoneId,
             ParentTaskId: null,
             Title: title,
             Description: description,
             Priority: priority,
-            StartAt: null,
+            StartAt: request.StartAt,
             DueAt: request.DueAt,
-            AssigneeUserIds: assignees), ct);
+            AssigneeUserIds: assignees,
+            Disciplines: disciplines,
+            Labels: labels is { Length: > 0 } ? labels : null,
+            TaskCategory: string.IsNullOrWhiteSpace(request.TaskCategory) ? null : request.TaskCategory.Trim()), ct);
 
         var now = NowUtc;
         entity.LinkedTaskId = createdTask.Id;
@@ -607,7 +623,7 @@ internal sealed class DocumentAnnotationService(
                 Description = description,
                 OwnerId = assignees[0],
                 TaskId = createdTask.Id,
-                MilestoneId = request.MilestoneId,
+                MilestoneId = effectiveMilestoneId,
                 DueAt = request.DueAt,
                 Status = "TODO",
                 ConcurrencyToken = Guid.NewGuid(),
@@ -755,6 +771,11 @@ internal sealed class DocumentAnnotationService(
                 ?? throw new NotFoundException("GateEvidence", targetId);
 
             long? majorId = ev.Requirement.Scope == "MAJOR_SPECIFIC" ? ev.Requirement.MajorId : null;
+            var gateTaskMilestone = await db.Tasks.AsNoTracking()
+                .Where(t => t.GateRequirementId == ev.RequirementId && t.DeletedAt == null && t.Milestone.ProjectId == projectId)
+                .OrderBy(t => t.Id)
+                .Select(t => new { t.MilestoneId, t.Milestone.Title })
+                .FirstOrDefaultAsync(ct);
             return new TargetMeta(
                 targetType,
                 targetId,
@@ -763,13 +784,15 @@ internal sealed class DocumentAnnotationService(
                 ev.Requirement.GateInstance.Code,
                 ev.Requirement.GateInstance.Status,
                 majorId,
-                string.IsNullOrWhiteSpace(ev.ArtifactName) ? ev.Requirement.Title : ev.ArtifactName);
+                string.IsNullOrWhiteSpace(ev.ArtifactName) ? ev.Requirement.Title : ev.ArtifactName,
+                gateTaskMilestone?.MilestoneId,
+                gateTaskMilestone?.Title);
         }
 
         if (targetType == "DELIVERABLE_VERSION")
         {
             var dv = await db.DeliverableVersions.AsNoTracking()
-                .Include(v => v.Deliverable)
+                .Include(v => v.Deliverable).ThenInclude(d => d.Milestone)
                 .Include(v => v.Files)
                 .FirstOrDefaultAsync(v => v.Id == targetId && v.Deliverable.ProjectId == projectId, ct)
                 ?? throw new NotFoundException("DeliverableVersion", targetId);
@@ -786,12 +809,14 @@ internal sealed class DocumentAnnotationService(
                 null,
                 null,
                 majorId,
-                primaryFile?.OriginalFileName ?? dv.Deliverable.Title);
+                primaryFile?.OriginalFileName ?? dv.Deliverable.Title,
+                dv.Deliverable.MilestoneId,
+                dv.Deliverable.Milestone?.Title);
         }
 
         // PROJECT_FILE
         var file = await db.Files.AsNoTracking()
-            .Include(f => f.DeliverableVersion).ThenInclude(dv => dv!.Deliverable)
+            .Include(f => f.DeliverableVersion).ThenInclude(dv => dv!.Deliverable).ThenInclude(d => d.Milestone)
             .Include(f => f.ProgressReport)
             .Include(f => f.Meeting)
             .Include(f => f.SupervisorFeedback)
@@ -823,6 +848,11 @@ internal sealed class DocumentAnnotationService(
             if (taskMajors.Length == 1) fileMajorId = taskMajors[0];
         }
 
+        long? boundMilestoneId = file.DeliverableVersion?.Deliverable.MilestoneId
+            ?? file.Task?.MilestoneId;
+        string? boundMilestoneTitle = file.DeliverableVersion?.Deliverable.Milestone?.Title
+            ?? file.Task?.Milestone.Title;
+
         return new TargetMeta(
             targetType,
             targetId,
@@ -831,7 +861,9 @@ internal sealed class DocumentAnnotationService(
             null,
             null,
             fileMajorId,
-            file.OriginalFileName);
+            file.OriginalFileName,
+            boundMilestoneId,
+            boundMilestoneTitle);
     }
 
     private async Task<ActorContext> ResolveActorContextAsync(

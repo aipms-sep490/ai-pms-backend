@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using AIPMS.Application.Features.Disciplines.DTOs;
 
 namespace AIPMS.Application.Features.Chat;
 
@@ -38,7 +39,9 @@ public sealed record PromoteMessageToTaskRequest(
     string? Priority = null,
     DateTime? DueAt = null,
     bool PinWeeklyFocus = false,
-    DateOnly? WeekStartDate = null);
+    DateOnly? WeekStartDate = null,
+    IReadOnlyList<TaskDisciplineInput>? Disciplines = null,
+    IReadOnlyList<string>? Labels = null);
 
 public sealed record PromoteMessageToDecisionRequest(
     string Title,

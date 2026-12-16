@@ -344,6 +344,14 @@ internal sealed class SupervisorBroadcastService(
             {
                 var roleLabel = target.Broadcast.SenderRole == "PRIMARY" ? "GVHD Chính" : "Cố vấn chuyên ngành";
                 var taskDesc = $"[Mốc kiểm tra chung từ {roleLabel}]\n{target.Broadcast.Instructions}";
+                long? preferredMajorId = target.Broadcast.SenderRole == "DISCIPLINE_MENTOR"
+                    ? await db.SupervisorAssignments.AsNoTracking()
+                        .Where(a => a.ProjectId == projectId && a.EndedAt == null && a.SupervisorProfile.UserId == target.Broadcast.LecturerUserId && a.MajorId != null)
+                        .Select(a => a.MajorId)
+                        .FirstOrDefaultAsync(ct)
+                    : null;
+                var disciplines = await ProjectTaskDisciplineHelper.ResolveEffectiveDisciplinesAsync(
+                    db, projectId, actorId, null, preferredMajorId, ct);
                 var taskDto = await sender.Send(new CreateTaskCommand(
                     MilestoneId: milestoneId.Value,
                     ParentTaskId: null,
@@ -352,7 +360,8 @@ internal sealed class SupervisorBroadcastService(
                     Priority: "HIGH",
                     StartAt: null,
                     DueAt: target.Broadcast.DueAt,
-                    AssigneeUserIds: [actorId]), ct);
+                    AssigneeUserIds: [actorId],
+                    Disciplines: disciplines), ct);
 
                 createdTaskId = taskDto.Id;
                 target.LinkedTaskId = taskDto.Id;

@@ -19,6 +19,7 @@ using AIPMS.Domain.Exceptions;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Generated.Models;
 using AIPMS.Infrastructure.Persistence.Models;
+using AIPMS.Infrastructure.Services.Projects;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Task = System.Threading.Tasks.Task;
@@ -65,6 +66,13 @@ internal sealed class ChatPromotionService(
 
         var description = string.IsNullOrWhiteSpace(request.Description) ? message.Body : request.Description.Trim();
         var assignees = request.AssigneeUserIds ?? [];
+        var disciplines = await ProjectTaskDisciplineHelper.ResolveEffectiveDisciplinesAsync(
+            db, projectId, actorId, request.Disciplines, null, ct);
+        var labels = request.Labels?
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Select(l => l.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         // Phase 2: Execute CreateTaskCommand in its own independent transaction
         var createdTask = await sender.Send(new CreateTaskCommand(
@@ -76,7 +84,9 @@ internal sealed class ChatPromotionService(
             StartAt: null,
             DueAt: request.DueAt,
             AssigneeUserIds: assignees,
-            SprintId: request.SprintId), ct);
+            Disciplines: disciplines,
+            SprintId: request.SprintId,
+            Labels: labels is { Length: > 0 } ? labels : null), ct);
 
         var createdTaskEntity = await db.Tasks.FirstOrDefaultAsync(t => t.Id == createdTask.Id, ct);
         if (createdTaskEntity is not null && createdTaskEntity.SourceMessageId != messageId)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AIPMS.Application.Features.Disciplines.DTOs;
 
 namespace AIPMS.Application.Features.DocumentAnnotations;
 
@@ -54,7 +55,9 @@ public sealed record DocumentAnnotationListDto(
     int ResolvedCount,
     int VerifiedCount,
     int ReopenedCount,
-    IReadOnlyList<DocumentAnnotationDto> Items);
+    IReadOnlyList<DocumentAnnotationDto> Items,
+    long? BoundMilestoneId = null,
+    string? BoundMilestoneTitle = null);
 
 public sealed record CreateDocumentAnnotationRequest(
     string TargetType,
@@ -97,7 +100,11 @@ public sealed record ConvertAnnotationToTaskRequest(
     IReadOnlyList<long>? AssigneeUserIds = null,
     string? Priority = null,
     DateTime? DueAt = null,
-    bool PinWeeklyFocus = true);
+    bool PinWeeklyFocus = true,
+    IReadOnlyList<TaskDisciplineInput>? Disciplines = null,
+    IReadOnlyList<string>? Labels = null,
+    string? TaskCategory = null,
+    DateTime? StartAt = null);
 
 public sealed record ConvertAnnotationToTaskResultDto(
     long AnnotationId,
