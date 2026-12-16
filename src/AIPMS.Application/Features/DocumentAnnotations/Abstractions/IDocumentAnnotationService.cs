@@ -53,4 +53,11 @@ public interface IDocumentAnnotationService
         long targetId,
         int previousVersion,
         CancellationToken ct = default);
+
+    Task<DocumentAnnotationSummaryDto> GetSummaryAsync(
+        long projectId,
+        string? targetType = null,
+        IReadOnlyList<long>? targetIds = null,
+        bool includeItems = false,
+        CancellationToken ct = default);
 }

@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AIPMS.Application.Common.Security;
@@ -104,4 +106,26 @@ public sealed class DocumentAnnotationsController(IDocumentAnnotationService ser
         [FromQuery] int previousVersion = 1,
         CancellationToken ct = default) =>
         service.GetRevisionChecklistAsync(projectId, targetType, targetId, previousVersion, ct);
+
+    [HttpGet("summary")]
+    [ProducesResponseType<DocumentAnnotationSummaryDto>(200)]
+    public Task<DocumentAnnotationSummaryDto> Summary(
+        long projectId,
+        [FromQuery] string? targetType = null,
+        [FromQuery] string? targetIds = null,
+        [FromQuery] bool includeItems = false,
+        CancellationToken ct = default)
+    {
+        long[]? parsedIds = null;
+        if (!string.IsNullOrWhiteSpace(targetIds))
+        {
+            parsedIds = targetIds
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(s => long.TryParse(s, out var id) && id > 0 ? id : 0L)
+                .Where(id => id > 0)
+                .Distinct()
+                .ToArray();
+        }
+        return service.GetSummaryAsync(projectId, targetType, parsedIds, includeItems, ct);
+    }
 }

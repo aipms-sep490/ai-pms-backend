@@ -472,6 +472,28 @@ internal sealed class DocumentAnnotationService(
                     ct);
             }
         }
+        else if (string.Equals(request.Status, "VERIFIED", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.Status, "REOPENED", StringComparison.OrdinalIgnoreCase))
+        {
+            var isVerified = string.Equals(request.Status, "VERIFIED", StringComparison.OrdinalIgnoreCase);
+            var students = await V4WorkflowNotificationHelper.GetActiveTeamStudentIdsAsync(db, projectId, ct);
+            await V4WorkflowNotificationHelper.EmitAsync(
+                db,
+                actorId,
+                isVerified ? "DOCUMENT_ANNOTATION_VERIFIED" : "DOCUMENT_ANNOTATION_REOPENED",
+                isVerified
+                    ? $"GV đã xác nhận sửa đạt (Trang {entity.PageNumber}) trên {meta.DisplayName}"
+                    : $"GV mở lại lỗi cần sửa tiếp (Trang {entity.PageNumber}) trên {meta.DisplayName}",
+                isVerified
+                    ? $"Góp ý tại Trang {entity.PageNumber} trên tài liệu \"{meta.DisplayName}\" đã được giảng viên xác nhận đạt."
+                    : $"Giảng viên yêu cầu chỉnh sửa lại góp ý tại Trang {entity.PageNumber} trên tài liệu \"{meta.DisplayName}\": {Truncate(entity.CommentBody, 200)}",
+                "DOCUMENT_ANNOTATION",
+                entity.Id,
+                students,
+                now,
+                enqueueEmail: false,
+                ct);
+        }
 
         return (await HydrateAsync([entity], ct))[0];
     }
@@ -680,6 +702,96 @@ internal sealed class DocumentAnnotationService(
             items.Count(i => i.Status is "RESOLVED_BY_STUDENT" or "VERIFIED"),
             items.Count(i => i.Status == "VERIFIED"),
             items);
+    }
+
+    public async Task<DocumentAnnotationSummaryDto> GetSummaryAsync(
+        long projectId,
+        string? targetType = null,
+        IReadOnlyList<long>? targetIds = null,
+        bool includeItems = false,
+        CancellationToken ct = default)
+    {
+        var actorId = ActorId;
+        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
+            throw new NotFoundException("Project", projectId);
+
+        var actor = await ResolveActorContextAsync(projectId, null, actorId, ct);
+        if (!actor.IsStudent && !actor.IsPrimarySupervisor && !actor.IsDisciplineMentor && !actor.IsStageReviewer && !actor.IsStaffOrAdmin)
+            throw new ForbiddenException("Bạn không có quyền truy cập tổng hợp góp ý của đồ án này.", WorkflowErrorCodes.ScopeAccessDenied);
+
+        var query = db.DocumentAnnotations.AsNoTracking()
+            .Where(a => a.ProjectId == projectId);
+
+        if (!string.IsNullOrWhiteSpace(targetType))
+        {
+            var norm = NormalizeTargetType(targetType);
+            query = query.Where(a => a.TargetType == norm);
+        }
+
+        if (targetIds is { Count: > 0 })
+        {
+            query = query.Where(a => targetIds.Contains(a.TargetId));
+        }
+
+        if (actor.IsStudent)
+        {
+            query = query.Where(a => a.Visibility == "PUBLISHED");
+        }
+        else
+        {
+            query = query.Where(a => a.Visibility == "PUBLISHED" || a.AuthorUserId == actorId);
+        }
+
+        if (actor.IsDisciplineMentor && !actor.IsPrimarySupervisor && !actor.IsStageReviewer && !actor.IsStaffOrAdmin && actor.MentorMajorId.HasValue)
+        {
+            var mId = actor.MentorMajorId.Value;
+            query = query.Where(a => a.TargetMajorId == null || a.TargetMajorId == mId);
+        }
+
+        var rows = includeItems
+            ? await query.Include(a => a.Replies).OrderBy(a => a.TargetId).ThenBy(a => a.PageNumber).ThenBy(a => a.Id).ToListAsync(ct)
+            : await query.OrderBy(a => a.TargetId).ThenBy(a => a.PageNumber).ThenBy(a => a.Id).ToListAsync(ct);
+
+        if (rows.Count == 0)
+            return new DocumentAnnotationSummaryDto([], []);
+
+        var fileIds = rows.Where(r => r.TargetType == "PROJECT_FILE").Select(r => r.TargetId).Distinct().ToArray();
+        var fileNameMap = fileIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Files.AsNoTracking()
+                .Where(f => fileIds.Contains(f.Id))
+                .ToDictionaryAsync(f => f.Id, f => f.OriginalFileName, ct);
+
+        var targets = rows
+            .GroupBy(r => new { r.TargetType, r.TargetId, r.FileVersion })
+            .Select(g =>
+            {
+                var published = g.Where(x => x.Visibility == "PUBLISHED").ToArray();
+                var openItems = published.Where(x => x.Status is "OPEN" or "REOPENED").ToArray();
+                var displayName = g.Key.TargetType == "PROJECT_FILE"
+                    ? fileNameMap.GetValueOrDefault(g.Key.TargetId)
+                    : null;
+                return new DocumentAnnotationTargetSummaryDto(
+                    g.Key.TargetType,
+                    g.Key.TargetId,
+                    g.Key.FileVersion,
+                    displayName,
+                    g.Count(),
+                    g.Count(x => x.Visibility == "DRAFT"),
+                    openItems.Length,
+                    openItems.Count(x => x.Severity == "MUST_FIX"),
+                    published.Count(x => x.Status == "RESOLVED_BY_STUDENT"),
+                    published.Count(x => x.Status == "VERIFIED"),
+                    openItems.OrderBy(x => x.PageNumber).ThenBy(x => x.Id).Select(x => (long?)x.Id).FirstOrDefault(),
+                    g.OrderBy(x => x.PageNumber).ThenBy(x => x.Id).Select(x => (long?)x.Id).FirstOrDefault());
+            })
+            .ToArray();
+
+        var hydratedItems = includeItems
+            ? await HydrateAsync(rows.Where(r => r.Visibility == "PUBLISHED").ToArray(), ct)
+            : [];
+
+        return new DocumentAnnotationSummaryDto(targets, hydratedItems);
     }
 
     /// <summary>

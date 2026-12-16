@@ -121,3 +121,21 @@ public sealed record RevisionChecklistDto(
     int ResolvedOrVerifiedCount,
     int VerifiedCount,
     IReadOnlyList<DocumentAnnotationDto> Items);
+
+public sealed record DocumentAnnotationTargetSummaryDto(
+    string TargetType,
+    long TargetId,
+    int FileVersion,
+    string? DisplayName,
+    int TotalCount,
+    int DraftCount,
+    int OpenCount,
+    int MustFixOpenCount,
+    int ResolvedCount,
+    int VerifiedCount,
+    long? FirstOpenAnnotationId,
+    long? FirstAnnotationId);
+
+public sealed record DocumentAnnotationSummaryDto(
+    IReadOnlyList<DocumentAnnotationTargetSummaryDto> Targets,
+    IReadOnlyList<DocumentAnnotationDto> Items);

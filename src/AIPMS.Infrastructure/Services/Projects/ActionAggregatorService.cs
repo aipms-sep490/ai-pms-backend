@@ -76,21 +76,33 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             .GroupBy(a => new { a.TargetType, a.TargetId, a.FileVersion })
             .Take(20)
             .ToArray();
+        var openFileIds = annotationGroups.Where(g => g.Key.TargetType == "PROJECT_FILE").Select(g => g.Key.TargetId).Distinct().ToArray();
+        var openFileInfo = openFileIds.Length == 0
+            ? new Dictionary<long, (string Name, long? ReportId)>()
+            : (await db.Files.AsNoTracking()
+                .Where(f => openFileIds.Contains(f.Id))
+                .Select(f => new { f.Id, f.OriginalFileName, f.ProgressReportId })
+                .ToArrayAsync(ct))
+                .ToDictionary(f => f.Id, f => (Name: f.OriginalFileName, ReportId: f.ProgressReportId));
         foreach (var g in annotationGroups)
         {
             var firstId = g.Min(x => x.Id);
             var hasMustFix = g.Any(x => x.Severity == "MUST_FIX");
+            (string Name, long? ReportId) fInfo = default;
+            var hasFileInfo = g.Key.TargetType == "PROJECT_FILE" && openFileInfo.TryGetValue(g.Key.TargetId, out fInfo);
+            var docLabel = hasFileInfo ? fInfo.Name : $"tài liệu #{g.Key.TargetId} (v{g.Key.FileVersion})";
             var route = g.Key.TargetType switch
             {
                 "GATE_EVIDENCE" => $"/project/stages?openDoc={g.Key.TargetId}&annotationId={firstId}",
                 "DELIVERABLE_VERSION" => $"/project/deliverables?openDoc={g.Key.TargetId}&annotationId={firstId}",
+                _ when hasFileInfo && fInfo.ReportId.HasValue => $"/project/reports/{fInfo.ReportId.Value}?openFile={g.Key.TargetId}&annotationId={firstId}",
                 _ => $"/project/files?openDoc={g.Key.TargetId}&annotationId={firstId}"
             };
             items.Add(new ActionAggregatorItem(
                 "DOCUMENT_ANNOTATION_OPEN",
                 firstId,
                 project.Id,
-                $"Cần sửa {g.Count()} lỗi trên tài liệu #{g.Key.TargetId} (v{g.Key.FileVersion})",
+                $"Cần sửa {g.Count()} góp ý trên {docLabel}",
                 "OPEN",
                 hasMustFix ? "HIGH" : "NORMAL",
                 null,
@@ -383,10 +395,19 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
             .GroupBy(a => new { a.ProjectId, a.TargetType, a.TargetId, a.FileVersion, a.AuthorRole })
             .Take(20)
             .ToArray();
+        var resolvedFileIds = resolvedGroups.Where(g => g.Key.TargetType == "PROJECT_FILE").Select(g => g.Key.TargetId).Distinct().ToArray();
+        var resolvedFileNames = resolvedFileIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await db.Files.AsNoTracking()
+                .Where(f => resolvedFileIds.Contains(f.Id))
+                .ToDictionaryAsync(f => f.Id, f => f.OriginalFileName, ct);
         foreach (var g in resolvedGroups)
         {
             var firstId = g.Min(x => x.Id);
             var latestResolved = g.Max(x => x.ResolvedAt);
+            var docName = g.Key.TargetType == "PROJECT_FILE" && resolvedFileNames.TryGetValue(g.Key.TargetId, out var resolvedName)
+                ? resolvedName
+                : $"tài liệu #{g.Key.TargetId}";
             var link = g.Key.AuthorRole == "STAGE_REVIEWER"
                 ? $"/lecturer/stage-reviews?projectId={g.Key.ProjectId}&annotationId={firstId}"
                 : primaryProjectIds.Contains(g.Key.ProjectId)
@@ -402,7 +423,7 @@ internal sealed class ActionAggregatorService(AipmsDbContext db, ICurrentUser cu
                 "ANNOTATION_REVISION_READY",
                 firstId,
                 g.Key.ProjectId,
-                $"Xác nhận {g.Count()} lỗi SV báo đã sửa trên tài liệu #{g.Key.TargetId}",
+                $"Xác nhận {g.Count()} lỗi SV báo đã sửa trên {docName}",
                 "RESOLVED_BY_STUDENT",
                 "HIGH",
                 latestResolved,
