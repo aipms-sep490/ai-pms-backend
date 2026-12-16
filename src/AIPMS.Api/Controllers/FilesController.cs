@@ -98,7 +98,7 @@ public sealed class FilesController(
         var file = await sender.Send(new DownloadProjectFileQuery(id), ct);
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers.CacheControl = "no-store";
-        Response.Headers.ContentDisposition = $"inline; filename=\"{Path.GetFileName(file.FileName).Replace("\"", "")}\"";
+        Response.Headers.ContentDisposition = BuildInlineContentDisposition(file.FileName);
         return File(file.Content, file.ContentType, enableRangeProcessing: true);
     }
 
@@ -123,7 +123,7 @@ public sealed class FilesController(
 
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers.CacheControl = "no-store";
-        Response.Headers.ContentDisposition = $"inline; filename=\"{baseName.Replace("\"", "")}.pdf\"";
+        Response.Headers.ContentDisposition = BuildInlineContentDisposition($"{baseName}.pdf");
 
         if (isPdf)
             return File(file.Content, "application/pdf", enableRangeProcessing: true);
@@ -191,6 +191,15 @@ public sealed class FilesController(
     {
         await sender.Send(new DeleteProjectFileCommand(id), ct);
         return NoContent();
+    }
+
+    private static string BuildInlineContentDisposition(string? fileName)
+    {
+        var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(fileName) ? "document" : fileName);
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "document";
+        var header = new Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("inline");
+        header.SetHttpFileName(safeName);
+        return header.ToString();
     }
 }
 

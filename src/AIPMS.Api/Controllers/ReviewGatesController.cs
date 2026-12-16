@@ -149,7 +149,7 @@ public sealed class ReviewGatesController(
         var file = await service.StreamEvidence(projectId, gateCode, requirementId, version, token, ct);
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers.CacheControl = "no-store";
-        Response.Headers.ContentDisposition = $"inline; filename=\"{SafeZipName(file.FileName)}\"";
+        Response.Headers.ContentDisposition = BuildContentDisposition("inline", file.FileName);
         return File(file.Content, file.ContentType, enableRangeProcessing: true);
     }
 
@@ -167,7 +167,7 @@ public sealed class ReviewGatesController(
 
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers.CacheControl = "no-store";
-        Response.Headers.ContentDisposition = $"inline; filename=\"{SafeZipName(string.IsNullOrWhiteSpace(baseName) ? "document" : baseName)}.pdf\"";
+        Response.Headers.ContentDisposition = BuildContentDisposition("inline", $"{(string.IsNullOrWhiteSpace(baseName) ? "document" : baseName)}.pdf");
 
         if (isPdf)
             return File(file.Content, "application/pdf", enableRangeProcessing: true);
@@ -197,7 +197,7 @@ public sealed class ReviewGatesController(
         var manifest = await service.ArchiveManifest(projectId, gateCode, ct);
         var fileName = $"{SafeZipName(manifest.ProjectCode)}_{SafeZipName(manifest.GateCode)}_Evidence_{DateTime.UtcNow:yyyyMMdd}.zip";
         Response.ContentType = "application/zip";
-        Response.Headers.ContentDisposition = $"attachment; filename=\"{fileName}\"";
+        Response.Headers.ContentDisposition = BuildContentDisposition("attachment", fileName);
         Response.Headers.XContentTypeOptions = "nosniff";
         Response.Headers.CacheControl = "no-store";
         // ZipArchive writes its central directory synchronously on dispose; file payloads are copied asynchronously.
@@ -228,6 +228,15 @@ public sealed class ReviewGatesController(
     {
         var clean = new string(value.Take(100).Select(c => char.IsLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '_').ToArray());
         return string.IsNullOrWhiteSpace(clean) || clean is "." or ".." ? "evidence" : clean;
+    }
+
+    private static string BuildContentDisposition(string dispositionType, string? fileName)
+    {
+        var safeName = Path.GetFileName(string.IsNullOrWhiteSpace(fileName) ? "document" : fileName);
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "document";
+        var header = new Microsoft.Net.Http.Headers.ContentDispositionHeaderValue(dispositionType);
+        header.SetHttpFileName(safeName);
+        return header.ToString();
     }
 }
 
