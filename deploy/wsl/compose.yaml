@@ -17,6 +17,7 @@ services:
       FileStorage__RootPath: /var/lib/aipms/files
       OfficePreview__GotenbergUrl: http://aipms-gotenberg:3000
       SupervisorRecommendations__Enabled: "true"
+      PeerEvaluation__Enabled: "true"
     ports:
       - "127.0.0.1:5088:8080"
     volumes:
