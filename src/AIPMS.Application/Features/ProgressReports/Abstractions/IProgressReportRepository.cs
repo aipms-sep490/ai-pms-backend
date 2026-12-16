@@ -22,6 +22,18 @@ public interface IProgressReportRepository
         int pageSize,
         CancellationToken cancellationToken);
 
+    Task<PagedResult<ProgressReportDto>> GetReportsAsync(
+        long projectId,
+        string? reportType,
+        string? status,
+        DateOnly? from,
+        DateOnly? to,
+        int page,
+        int pageSize,
+        bool includeDrafts,
+        CancellationToken cancellationToken) =>
+        GetReportsAsync(projectId, reportType, status, from, to, page, pageSize, cancellationToken);
+
     Task<bool> ExistsForPeriodAsync(
         long projectId,
         string reportType,

@@ -40,13 +40,21 @@ public sealed class ProgressReportHandlerTests
             return Task.FromResult(Detail);
         }
 
+        public bool? LastIncludeDrafts { get; private set; }
+
         public Task<PagedResult<ProgressReportDto>> GetReportsAsync(
-            long projectId, string? reportType, string? status, DateOnly? from, DateOnly? to, int page, int pageSize, CancellationToken ct)
+            long projectId, string? reportType, string? status, DateOnly? from, DateOnly? to, int page, int pageSize, CancellationToken ct) =>
+            GetReportsAsync(projectId, reportType, status, from, to, page, pageSize, true, ct);
+
+        public Task<PagedResult<ProgressReportDto>> GetReportsAsync(
+            long projectId, string? reportType, string? status, DateOnly? from, DateOnly? to, int page, int pageSize, bool includeDrafts, CancellationToken ct)
         {
             LastToken = ct;
+            LastIncludeDrafts = includeDrafts;
+            var visible = Report != null && (includeDrafts || !string.Equals(Report.Status, "DRAFT", StringComparison.OrdinalIgnoreCase));
             return Task.FromResult(new PagedResult<ProgressReportDto>(
-                Report != null ? new[] { Report } : Array.Empty<ProgressReportDto>(),
-                page, pageSize, Report != null ? 1 : 0));
+                visible ? new[] { Report! } : Array.Empty<ProgressReportDto>(),
+                page, pageSize, visible ? 1 : 0));
         }
 
         public Task<bool> ExistsForPeriodAsync(long projectId, string reportType, DateOnly periodStart, DateOnly periodEnd, long? excludeId, CancellationToken ct)
@@ -757,6 +765,36 @@ public sealed class ProgressReportHandlerTests
 
         Assert.Equal("SUBMITTED", repository.Report.Status);
         Assert.Empty(audit.Entries);
+    }
+
+    [Fact]
+    public async Task Supervisor_CannotSeeDraftReports_InListOrDetail_UntilSubmitted()
+    {
+        repository.IsActiveMember = false;
+        repository.IsLeader = false;
+        repository.Report = new ProgressReportDto(10, 1, 2, "Student", "WEEKLY", new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 7),
+            "Unsubmitted draft", null, null, null, "DRAFT", null, false, DateTime.UtcNow, DateTime.UtcNow);
+        repository.Detail = new ProgressReportDetailDto(10, 1, 2, "Student", "WEEKLY", new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 7),
+            "Unsubmitted draft", null, null, null, "DRAFT", null, false, DateTime.UtcNow, DateTime.UtcNow, Array.Empty<ProgressReportFeedbackDto>());
+
+        var listHandler = new GetProgressReportsQueryHandler(repository, projectAccess, currentUser);
+        var list = await listHandler.Handle(new GetProgressReportsQuery(1), CancellationToken.None);
+        Assert.False(repository.LastIncludeDrafts);
+        Assert.Empty(list.Items);
+
+        var draftFilterList = await listHandler.Handle(new GetProgressReportsQuery(1, Status: "DRAFT"), CancellationToken.None);
+        Assert.Empty(draftFilterList.Items);
+
+        var detailHandler = new GetProgressReportByIdQueryHandler(repository, projectAccess, currentUser);
+        await Assert.ThrowsAsync<NotFoundException>(() => detailHandler.Handle(new GetProgressReportByIdQuery(10), CancellationToken.None));
+
+        // Once submitted, supervisor sees both list and detail.
+        repository.Report = repository.Report with { Status = "SUBMITTED", SubmittedAt = DateTime.UtcNow };
+        repository.Detail = repository.Detail with { Status = "SUBMITTED", SubmittedAt = DateTime.UtcNow };
+        var submittedList = await listHandler.Handle(new GetProgressReportsQuery(1), CancellationToken.None);
+        Assert.Single(submittedList.Items);
+        var submittedDetail = await detailHandler.Handle(new GetProgressReportByIdQuery(10), CancellationToken.None);
+        Assert.Equal("SUBMITTED", submittedDetail.Status);
     }
 
     #endregion

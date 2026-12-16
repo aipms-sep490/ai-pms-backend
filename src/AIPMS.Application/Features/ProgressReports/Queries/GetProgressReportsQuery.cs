@@ -35,6 +35,10 @@ public sealed class GetProgressReportsQueryHandler(
         if (!await projectAccess.CanAccessAsync(actorId, projectId, cancellationToken))
             throw new ForbiddenException("You cannot access this project's progress reports.");
 
+        var canSeeDrafts = await repository.IsActiveTeamMemberAsync(projectId, actorId, cancellationToken);
+        if (!canSeeDrafts && string.Equals(query.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
+            return new PagedResult<ProgressReportDto>(Array.Empty<ProgressReportDto>(), query.Page, query.PageSize, 0);
+
         return await repository.GetReportsAsync(
             projectId,
             query.ReportType,
@@ -43,6 +47,7 @@ public sealed class GetProgressReportsQueryHandler(
             query.To,
             query.Page,
             query.PageSize,
+            includeDrafts: canSeeDrafts,
             cancellationToken);
     }
 }

@@ -24,6 +24,13 @@ public sealed class GetProgressReportByIdQueryHandler(
         if (!await projectAccess.CanAccessAsync(actorId, report.ProjectId, cancellationToken))
             throw new ForbiddenException("You cannot access this project's progress reports.");
 
+        if (string.Equals(report.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
+        {
+            var isActiveMember = await repository.IsActiveTeamMemberAsync(report.ProjectId, actorId, cancellationToken);
+            if (!isActiveMember)
+                throw new NotFoundException("ProgressReport", query.Id);
+        }
+
         return report;
     }
 }

@@ -64,6 +64,17 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
         return entity.ToDetailDto() with { WeeklyFocusComparison = comparison };
     }
 
+    public Task<PagedResult<ProgressReportDto>> GetReportsAsync(
+        long projectId,
+        string? reportType,
+        string? status,
+        DateOnly? from,
+        DateOnly? to,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken) =>
+        GetReportsAsync(projectId, reportType, status, from, to, page, pageSize, includeDrafts: true, cancellationToken);
+
     public async Task<PagedResult<ProgressReportDto>> GetReportsAsync(
         long projectId,
         string? reportType,
@@ -72,6 +83,7 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
         DateOnly? to,
         int page,
         int pageSize,
+        bool includeDrafts,
         CancellationToken cancellationToken)
     {
         var query = context.ProgressReports
@@ -80,6 +92,11 @@ public sealed class ProgressReportRepository(AipmsDbContext context) : IProgress
             .Include(r => r.ProgressReportPeriod)
             .Include(r => r.Files)
             .Where(r => r.ProjectId == projectId);
+
+        if (!includeDrafts)
+        {
+            query = query.Where(r => r.Status != "DRAFT");
+        }
 
         if (!string.IsNullOrWhiteSpace(reportType))
         {
