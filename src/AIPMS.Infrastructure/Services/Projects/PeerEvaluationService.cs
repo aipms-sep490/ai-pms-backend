@@ -390,10 +390,19 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
             {
                 var totalPoints = input.Items.Sum(i => i.AllocationPoints!.Value);
                 var championVotes = input.Items.Count(i => i.IsChampionVote);
-                if (totalPoints != 100 || championVotes != 1)
+                if (peerCount == 1)
+                {
+                    if (championVotes > 1)
+                        throw new AIPMS.Domain.Exceptions.DomainException(
+                            $"Champion Box Voting allows at most 1 Champion vote (actual: {championVotes}).",
+                            WorkflowErrorCodes.BoxVotingSumInvalid);
+                }
+                else if (totalPoints != 100 || championVotes != 1)
+                {
                     throw new AIPMS.Domain.Exceptions.DomainException(
                         $"Champion Box Voting requires total allocation = 100 (actual: {totalPoints}) and exactly 1 Champion vote (actual: {championVotes}).",
                         WorkflowErrorCodes.BoxVotingSumInvalid);
+                }
             }
 
             // Exact integer check for < 70 / (N - 1) without floor rounding drift
@@ -458,14 +467,23 @@ internal sealed class PeerEvaluationService(AipmsDbContext db, IEvaluationDraftR
                     "Champion Box Voting requires allocation points (0..100) for every peer.",
                     WorkflowErrorCodes.BoxVotingSumInvalid);
 
+            var submitPeerCount = Math.Max(1, expectedTargets.Length);
             var totalPoints = row.Items.Sum(i => i.AllocationPoints!.Value);
             var championVotes = row.Items.Count(i => i.IsChampionVote);
-            if (totalPoints != 100 || championVotes != 1)
+            if (submitPeerCount == 1)
+            {
+                if (championVotes > 1)
+                    throw new AIPMS.Domain.Exceptions.DomainException(
+                        $"Champion Box Voting allows at most 1 Champion vote.",
+                        WorkflowErrorCodes.BoxVotingSumInvalid);
+            }
+            else if (totalPoints != 100 || championVotes != 1)
+            {
                 throw new AIPMS.Domain.Exceptions.DomainException(
                     $"Champion Box Voting requires total allocation = 100 and exactly 1 Champion vote.",
                     WorkflowErrorCodes.BoxVotingSumInvalid);
+            }
 
-            var submitPeerCount = Math.Max(1, expectedTargets.Length);
             if (row.Items.Any(i => i.AllocationPoints!.Value * submitPeerCount < 70 && (string.IsNullOrWhiteSpace(i.Comment) || i.Comment.Trim().Length < 30)))
                 throw new AIPMS.Domain.Exceptions.DomainException(
                     $"Allocations below {Math.Round(70.0 / submitPeerCount, 1)} points require an objective explanation of at least 30 characters.",
