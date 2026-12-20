@@ -190,6 +190,9 @@ public sealed class TaskDependencyImpactEndpointTests(SupervisorDatabaseFixture 
         third.TaskDependencyTasks.Add(new M.TaskDependency { DependsOnTask = second, DependencyType = "FINISH_TO_START" });
         db.Tasks.AddRange(first, second, third);
         await db.SaveChangesAsync();
+        foreach (var tid in new[] { first.Id, second.Id, third.Id })
+            db.Files.Add(new M.File { TaskId = tid, OriginalFileName = $"dep-{tid}.pdf", StoragePath = $"dep-{tid}.pdf", MimeType = "application/pdf", FileSizeBytes = 512, ScanStatus = "READY", UploadedBy = accounts.Student, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
         return new(accounts.Student, member.Id, accounts.OtherLecturer, first.Id, second.Id, third.Id);
     }
     private sealed record Scenario(long Leader, long Member, long Outsider, long First, long Second, long Third);
