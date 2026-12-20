@@ -361,6 +361,7 @@ public static class DependencyInjection
         services.AddScoped<INotificationEmailQueue, NotificationEmailQueue>();
         services.AddSingleton<INotificationEmailSender, SmtpNotificationEmailSender>();
         services.AddScoped<IContributionRepository, ContributionRepository>();
+        services.AddSingleton<AIPMS.Application.Features.Contributions.Abstractions.IContributionWorkbookExporter, ContributionWorkbookExporter>();
         services.AddScoped<Application.Features.Dashboards.Abstractions.IDashboardRepository, DashboardRepository>();
         services.AddScoped<ITaskRepository, TaskRepository>();
         services.AddScoped<AIPMS.Application.Features.Tasks.Abstractions.ITaskDependencyImpactService, TaskDependencyImpactService>();

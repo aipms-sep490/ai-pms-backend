@@ -463,18 +463,30 @@ public sealed class TaskRepository(AipmsDbContext context, TimeProvider? clock =
                     AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.TaskCriteriaIncomplete);
             }
         }
-        if (newStatus == "DONE" && oldStatus != "DONE" && task.GateRequirementId.HasValue)
+        if ((newStatus is "IN_REVIEW" or "DONE" or "COMPLETED") && oldStatus != "DONE")
         {
-            var hasReadyGateEvidence = await context.GateEvidence.AsNoTracking()
+            var hasReadyGateEvidence = task.GateRequirementId.HasValue && await context.GateEvidence.AsNoTracking()
                 .AnyAsync(e => e.RequirementId == task.GateRequirementId.Value && e.ScanStatus == AIPMS.Application.Abstractions.Security.FileScanStatuses.Ready, cancellationToken);
-            var hasReadyTaskFile = await context.Files.AsNoTracking()
-                .AnyAsync(f => f.TaskId == taskId && f.ScanStatus == AIPMS.Application.Abstractions.Security.FileScanStatuses.Ready, cancellationToken);
+            var hasTaskFile = task.GateRequirementId.HasValue && newStatus is "DONE" or "COMPLETED"
+                ? await context.Files.AsNoTracking()
+                    .AnyAsync(f => f.TaskId == taskId && f.ScanStatus == AIPMS.Application.Abstractions.Security.FileScanStatuses.Ready, cancellationToken)
+                : await context.Files.AsNoTracking()
+                    .AnyAsync(f => f.TaskId == taskId
+                        && f.ScanStatus != AIPMS.Application.Abstractions.Security.FileScanStatuses.Quarantined, cancellationToken);
             var hasLedgerEvidence = await context.Set<ProjectEvidence>().AsNoTracking()
                 .AnyAsync(e => e.TaskId == taskId && e.VerificationStatus != "REJECTED", cancellationToken);
-            if (!hasReadyGateEvidence && !hasReadyTaskFile && !hasLedgerEvidence)
+
+            if (!hasReadyGateEvidence && !hasTaskFile && !hasLedgerEvidence)
             {
-                throw new AIPMS.Domain.Exceptions.DomainException(
-                    "Completing a gate-linked mandatory task requires at least one READY evidence attachment.",
+                if (task.GateRequirementId.HasValue && newStatus is "DONE" or "COMPLETED")
+                {
+                    throw new AIPMS.Domain.Exceptions.DomainException(
+                        "Completing a gate-linked mandatory task requires at least one READY evidence attachment.",
+                        AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.EvidenceRequired);
+                }
+
+                throw new AIPMS.Application.Common.Exceptions.ConflictException(
+                    "Công việc cần đính kèm ít nhất 1 tệp minh chứng trước khi chuyển sang Chờ nghiệm thu hoặc Hoàn thành.",
                     AIPMS.Application.Common.Exceptions.WorkflowErrorCodes.EvidenceRequired);
             }
         }
