@@ -43,10 +43,33 @@ public sealed class OpenAiTextGenerationProvider(
     public string ModelVersion => $"OPENAI_{options.OpenAi.Model}";
     public string ConfigurationVersion => $"OPENAI_T{options.TimeoutSeconds}";
 
+    private bool IsAnthropicMessagesEndpoint =>
+        options.OpenAi.Endpoint.TrimEnd('/').EndsWith("/messages", StringComparison.OrdinalIgnoreCase);
+
+    private static object BuildAnthropicUserContent(string userPrompt, IReadOnlyList<AiImageInput> images)
+    {
+        if (images.Count == 0) return userPrompt;
+        var blocks = new List<object> { new { type = "text", text = userPrompt } };
+        blocks.AddRange(images.Select(image => (object)new
+        {
+            type = "image",
+            source = new
+            {
+                type = "base64",
+                media_type = image.MediaType,
+                data = Convert.ToBase64String(image.Content)
+            }
+        }));
+        return blocks;
+    }
+
     public async Task<string> GenerateStreamingAsync(string systemPrompt, string userPrompt, IReadOnlyList<AiImageInput> images,
         Func<string, Task> onDelta, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(options.OpenAi.ApiKey)) throw new InvalidOperationException("OpenAI API key is not configured.");
+        if (IsAnthropicMessagesEndpoint)
+            return await GenerateAnthropicStreamingAsync(systemPrompt, userPrompt, images, onDelta, cancellationToken);
+
         var content = new List<object> { new { type = "text", text = userPrompt } };
         content.AddRange(images.Select(image => (object)new { type = "image_url", image_url = new { url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Content)}" } }));
         using var request = new HttpRequestMessage(HttpMethod.Post, options.OpenAi.Endpoint);
@@ -90,11 +113,72 @@ public sealed class OpenAiTextGenerationProvider(
         throw new IOException("Provider stream ended before completion.");
     }
 
+    private async Task<string> GenerateAnthropicStreamingAsync(string systemPrompt, string userPrompt, IReadOnlyList<AiImageInput> images,
+        Func<string, Task> onDelta, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, options.OpenAi.Endpoint);
+        request.Headers.TryAddWithoutValidation("x-api-key", options.OpenAi.ApiKey);
+        request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+        request.Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            model = options.OpenAi.Model,
+            temperature = 0.1,
+            stream = true,
+            max_tokens = ResolveMaxTokens(systemPrompt),
+            system = systemPrompt,
+            messages = new object[] { new { role = "user", content = BuildAnthropicUserContent(userPrompt, images) } }
+        }), Encoding.UTF8, "application/json");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.TimeoutSeconds, 1, 120)));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token));
+        var output = new StringBuilder();
+        var finished = false;
+        while (await reader.ReadLineAsync(timeout.Token) is { } line)
+        {
+            if (line.Length > 64000) throw new JsonException("Provider frame too large.");
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            var data = line[5..].Trim();
+            if (string.IsNullOrWhiteSpace(data) || !data.StartsWith('{')) continue;
+            JsonDocument frame;
+            try { frame = JsonDocument.Parse(data); }
+            catch (JsonException) { continue; }
+            using (frame)
+            {
+                if (!frame.RootElement.TryGetProperty("type", out var typeProp) || typeProp.ValueKind != JsonValueKind.String) continue;
+                var frameType = typeProp.GetString();
+                if (frameType == "message_stop")
+                {
+                    finished = true;
+                    return output.ToString();
+                }
+                if (frameType == "content_block_delta"
+                    && frame.RootElement.TryGetProperty("delta", out var delta)
+                    && delta.TryGetProperty("text", out var text)
+                    && text.ValueKind == JsonValueKind.String)
+                {
+                    var value = text.GetString() ?? "";
+                    output.Append(value);
+                    if (output.Length > 48000) throw new JsonException("Provider output too large.");
+                    await onDelta(value);
+                }
+            }
+        }
+        if (finished || output.Length > 0) return output.ToString();
+        throw new IOException("Provider stream ended before completion.");
+    }
+
     public Task<string> GenerateTextAsync(string systemPrompt, string userPrompt, CancellationToken cancellationToken = default) =>
-        GenerateAsync(systemPrompt, userPrompt, cancellationToken);
+        IsAnthropicMessagesEndpoint
+            ? GenerateAnthropicAsync(systemPrompt, userPrompt, cancellationToken)
+            : GenerateAsync(systemPrompt, userPrompt, cancellationToken);
 
     public Task<string> GenerateWithImagesAsync(string systemPrompt, string userPrompt, IReadOnlyList<AiImageInput> images, CancellationToken cancellationToken = default)
     {
+        if (IsAnthropicMessagesEndpoint)
+            return GenerateAnthropicAsync(systemPrompt, BuildAnthropicUserContent(userPrompt, images), cancellationToken);
+
         var content = new List<object> { new { type = "text", text = userPrompt } };
         content.AddRange(images.Select(image => (object)new
         {
@@ -102,6 +186,45 @@ public sealed class OpenAiTextGenerationProvider(
             image_url = new { url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Content)}" }
         }));
         return GenerateAsync(systemPrompt, content, cancellationToken);
+    }
+
+    private async Task<string> GenerateAnthropicAsync(string systemPrompt, object userContent, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(options.OpenAi.ApiKey))
+            throw new InvalidOperationException("OpenAI API key is not configured.");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, options.OpenAi.Endpoint);
+        request.Headers.TryAddWithoutValidation("x-api-key", options.OpenAi.ApiKey);
+        request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+        request.Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            model = options.OpenAi.Model,
+            temperature = 0.1,
+            max_tokens = ResolveMaxTokens(systemPrompt),
+            system = systemPrompt,
+            messages = new object[] { new { role = "user", content = userContent } }
+        }), Encoding.UTF8, "application/json");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.TimeoutSeconds, 1, 120)));
+        using var response = await http.SendAsync(request, timeout.Token);
+        var body = await response.Content.ReadAsStringAsync(timeout.Token);
+        response.EnsureSuccessStatusCode();
+
+        using var json = JsonDocument.Parse(body);
+        var sb = new StringBuilder();
+        if (json.RootElement.TryGetProperty("content", out var contentArr) && contentArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var block in contentArr.EnumerateArray())
+            {
+                if (block.TryGetProperty("type", out var t) && t.GetString() == "text"
+                    && block.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
+                {
+                    sb.Append(txt.GetString());
+                }
+            }
+        }
+        return sb.ToString();
     }
 
     private async Task<string> GenerateAsync(string systemPrompt, object userContent, CancellationToken cancellationToken)
