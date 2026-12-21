@@ -40,6 +40,8 @@ internal sealed class AiTelemetryService(
         ["DEPARTMENT_BRIEF"] = "Bản tin điều hành Khoa",
         ["TEAM_SKILL_GAP"] = "Phân tích năng lực đội hình",
         ["WORKING_AGREEMENT"] = "Soạn thỏa thuận nhóm",
+        ["REPORT_DRAFT"] = "Soạn nháp báo cáo tiến độ",
+        ["CONTRIBUTION_FAIRNESS"] = "Rà soát công bằng đóng góp",
     };
 
     public async Task<AiTelemetrySummaryDto> GetSummaryAsync(int windowDays = 30, CancellationToken ct = default)
@@ -222,6 +224,16 @@ internal sealed class AiTelemetryService(
 
         var evalRuns = await ReadEvalRunsInternalAsync(15, ct);
 
+        var safetyFlags = new AiSafetyFlagsSnapshotDto(
+            VerifiedAtUtc: now,
+            ScoringAiEnabled: configuration.GetValue<bool?>("AiAssistant:ScoringAiEnabled") ?? false,
+            AutoGradingEnabled: configuration.GetValue<bool?>("AiAssistant:AutoGradingEnabled") ?? false,
+            RubricScoreSuggestionEnabled: configuration.GetValue<bool?>("AiAssistant:RubricScoreSuggestionEnabled") ?? false,
+            PeerScoreWeightingEnabled: configuration.GetValue<bool?>("AiAssistant:PeerScoreWeightingEnabled") ?? false,
+            DefenseScorePredictionEnabled: configuration.GetValue<bool?>("AiAssistant:DefenseScorePredictionEnabled") ?? false,
+            RiskAlertEnabled: (configuration.GetValue<bool?>("RiskAlert:Enabled") ?? true)
+                && (configuration.GetValue<bool?>("AiAssistant:ProgressRiskEnabled") ?? true));
+
         return new AiTelemetrySummaryDto(
             GeneratedAtUtc: now,
             WindowDays: clampedDays,
@@ -232,7 +244,8 @@ internal sealed class AiTelemetryService(
             ByModelVersion: byModel,
             ByFeatureKind: byKind,
             DailyTrends: daily,
-            RecentEvalRuns: evalRuns);
+            RecentEvalRuns: evalRuns,
+            SafetyFlags: safetyFlags);
     }
 
     public async Task<IReadOnlyList<AiEvalRunDto>> GetEvalRunsAsync(int limit = 20, CancellationToken ct = default)
