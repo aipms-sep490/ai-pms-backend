@@ -17,27 +17,27 @@ public sealed class OpenAiTextGenerationProvider(
 
     private int ResolveMaxTokens(string systemPrompt)
     {
-        var configured = Math.Clamp(options.OpenAi.MaxCompletionTokens, 256, 4096);
+        var configured = Math.Clamp(options.OpenAi.MaxCompletionTokens, 256, 8192);
         if (systemPrompt.Contains("TOPIC_BATCH_SETUP", StringComparison.Ordinal)
-            || systemPrompt.Contains("KNOWLEDGE_DOC_INGEST", StringComparison.Ordinal))
-            return Math.Max(configured, 3200);
-        if (systemPrompt.Contains("PROJECT_SETUP", StringComparison.Ordinal)
+            || systemPrompt.Contains("KNOWLEDGE_DOC_INGEST", StringComparison.Ordinal)
+            || systemPrompt.Contains("PROJECT_SETUP", StringComparison.Ordinal)
             || systemPrompt.Contains("RUBRIC_SETUP", StringComparison.Ordinal)
             || systemPrompt.Contains("REVIEW_GATE_SETUP", StringComparison.Ordinal)
             || systemPrompt.Contains("COLD_TEMPLATE_SETUP", StringComparison.Ordinal)
             || systemPrompt.Contains("MILESTONE_TEMPLATE_SETUP", StringComparison.Ordinal)
-            || systemPrompt.Contains("MEETING_AI_MINUTES", StringComparison.Ordinal)
+            || systemPrompt.Contains("WORK_PLAN", StringComparison.Ordinal))
+            return Math.Max(configured, 6000);
+        if (systemPrompt.Contains("MEETING_AI_MINUTES", StringComparison.Ordinal)
             || systemPrompt.Contains("MEETING_AI_COACH", StringComparison.Ordinal)
-            || systemPrompt.Contains("AI_SUITE_", StringComparison.Ordinal))
-            return Math.Max(configured, 2800);
-        if (systemPrompt.Contains("structuredReport", StringComparison.Ordinal)
+            || systemPrompt.Contains("AI_SUITE_", StringComparison.Ordinal)
+            || systemPrompt.Contains("structuredReport", StringComparison.Ordinal)
             || systemPrompt.Contains("MEETING_AI_PULSE", StringComparison.Ordinal)
             || systemPrompt.Contains("MEETING_AI_ASK", StringComparison.Ordinal)
             || systemPrompt.Contains("DELIVERABLE_REVIEW", StringComparison.Ordinal)
             || systemPrompt.Contains("TOPIC_SIMILARITY", StringComparison.Ordinal)
             || systemPrompt.Contains("CHAT_AI_", StringComparison.Ordinal))
-            return Math.Max(configured, 3000);
-        return configured;
+            return Math.Max(configured, 4096);
+        return Math.Max(configured, 2048);
     }
 
     public string ModelVersion => $"OPENAI_{options.OpenAi.Model}";
@@ -46,10 +46,16 @@ public sealed class OpenAiTextGenerationProvider(
     private bool IsAnthropicMessagesEndpoint =>
         options.OpenAi.Endpoint.TrimEnd('/').EndsWith("/messages", StringComparison.OrdinalIgnoreCase);
 
-    private static object BuildAnthropicUserContent(string userPrompt, IReadOnlyList<AiImageInput> images)
+    private static string BuildAnthropicUserText(string systemPrompt, string userPrompt) =>
+        systemPrompt.Contains("JSON", StringComparison.OrdinalIgnoreCase)
+            ? userPrompt + "\n\n[OUTPUT REQUIREMENT]: Reply in Vietnamese (unless the user wrote a full English question). Output ONLY a single compact, valid raw JSON object starting with '{' and ending with '}' matching the requested schema. No greeting, no prose before or after, no markdown code fences."
+            : userPrompt;
+
+    private static object BuildAnthropicUserContent(string systemPrompt, string userPrompt, IReadOnlyList<AiImageInput> images)
     {
-        if (images.Count == 0) return userPrompt;
-        var blocks = new List<object> { new { type = "text", text = userPrompt } };
+        var finalText = BuildAnthropicUserText(systemPrompt, userPrompt);
+        if (images.Count == 0) return finalText;
+        var blocks = new List<object> { new { type = "text", text = finalText } };
         blocks.AddRange(images.Select(image => (object)new
         {
             type = "image",
@@ -131,7 +137,7 @@ public sealed class OpenAiTextGenerationProvider(
             stream = true,
             max_tokens = ResolveMaxTokens(systemPrompt),
             system = BuildAnthropicSystemPrompt(systemPrompt),
-            messages = new object[] { new { role = "user", content = BuildAnthropicUserContent(userPrompt, images) } }
+            messages = new object[] { new { role = "user", content = BuildAnthropicUserContent(systemPrompt, userPrompt, images) } }
         }), Encoding.UTF8, "application/json");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.TimeoutSeconds, 1, 120)));
@@ -176,13 +182,13 @@ public sealed class OpenAiTextGenerationProvider(
 
     public Task<string> GenerateTextAsync(string systemPrompt, string userPrompt, CancellationToken cancellationToken = default) =>
         IsAnthropicMessagesEndpoint
-            ? GenerateAnthropicAsync(systemPrompt, userPrompt, cancellationToken)
+            ? GenerateAnthropicAsync(systemPrompt, BuildAnthropicUserText(systemPrompt, userPrompt), cancellationToken)
             : GenerateAsync(systemPrompt, userPrompt, cancellationToken);
 
     public Task<string> GenerateWithImagesAsync(string systemPrompt, string userPrompt, IReadOnlyList<AiImageInput> images, CancellationToken cancellationToken = default)
     {
         if (IsAnthropicMessagesEndpoint)
-            return GenerateAnthropicAsync(systemPrompt, BuildAnthropicUserContent(userPrompt, images), cancellationToken);
+            return GenerateAnthropicAsync(systemPrompt, BuildAnthropicUserContent(systemPrompt, userPrompt, images), cancellationToken);
 
         var content = new List<object> { new { type = "text", text = userPrompt } };
         content.AddRange(images.Select(image => (object)new
