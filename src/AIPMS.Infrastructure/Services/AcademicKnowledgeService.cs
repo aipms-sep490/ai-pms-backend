@@ -241,6 +241,7 @@ internal sealed partial class AcademicKnowledgeService(
         string[]? followUpSuggestions = null;
         string? smartConversationTitle = null;
         var deterministicDraft = false;
+        var acceptedPlainText = false;
         string? lastPlainTextRaw = null;
         var answer = "Chưa có đủ nguồn phù hợp để trả lời. Hãy liên hệ Khoa để xác nhận quy định, thời hạn hoặc tiêu chí áp dụng.";
         // Demo fixtures are useful to test retrieval, but they are never a safe
@@ -654,10 +655,10 @@ internal sealed partial class AcademicKnowledgeService(
                         status = "COMPLETED";
                         citations = [];
                         projectEvidence = [];
-                        deterministicDraft = true;
+                        acceptedPlainText = true;
                     }
                 }
-                if (!deterministicDraft && (!hasEvidence || attachments.Count > 0))
+                if (!deterministicDraft && !acceptedPlainText && (!hasEvidence || attachments.Count > 0))
                 {
                     status = answerType = "FALLBACK";
                     answer = ex is JsonException
