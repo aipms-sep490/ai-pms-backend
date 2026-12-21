@@ -241,6 +241,7 @@ internal sealed partial class AcademicKnowledgeService(
         string[]? followUpSuggestions = null;
         string? smartConversationTitle = null;
         var deterministicDraft = false;
+        string? lastPlainTextRaw = null;
         var answer = "Chưa có đủ nguồn phù hợp để trả lời. Hãy liên hệ Khoa để xác nhận quy định, thời hạn hoặc tiêu chí áp dụng.";
         // Demo fixtures are useful to test retrieval, but they are never a safe
         // deterministic answer when the model is unavailable. Showing their raw
@@ -447,6 +448,7 @@ internal sealed partial class AcademicKnowledgeService(
                             ? await provider.GenerateTextAsync(activeSystem, prompt, attemptTimeout.Token)
                             : await ((IAiVisionProvider)provider).GenerateWithImagesAsync(activeSystem, prompt, images, attemptTimeout.Token);
 
+                        lastPlainTextRaw = raw;
                         var cleanedRaw = AiJsonSanitizer.ExtractJsonObject(raw);
                         if (cleanedRaw.Length == 0 || cleanedRaw.Length > 48000)
                             throw new JsonException("Empty or oversized AI JSON output.");
@@ -638,6 +640,22 @@ internal sealed partial class AcademicKnowledgeService(
                     deterministicDraft = true;
                     citations = [];
                     projectEvidence = [];
+                }
+                if (!deterministicDraft && ex is JsonException && expectedDraftKind is null
+                    && !string.IsNullOrWhiteSpace(lastPlainTextRaw))
+                {
+                    var plain = SanitizePersona(lastPlainTextRaw).Trim();
+                    if (plain.Length is >= 2 and <= 12000
+                        && !plain.StartsWith('<')
+                        && !plain.StartsWith('{'))
+                    {
+                        answer = plain;
+                        answerType = "GENERAL";
+                        status = "COMPLETED";
+                        citations = [];
+                        projectEvidence = [];
+                        deterministicDraft = true;
+                    }
                 }
                 if (!deterministicDraft && (!hasEvidence || attachments.Count > 0))
                 {

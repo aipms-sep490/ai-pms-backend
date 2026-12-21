@@ -113,6 +113,11 @@ public sealed class OpenAiTextGenerationProvider(
         throw new IOException("Provider stream ended before completion.");
     }
 
+    private static string BuildAnthropicSystemPrompt(string systemPrompt) =>
+        systemPrompt.Contains("JSON", StringComparison.OrdinalIgnoreCase)
+            ? systemPrompt + "\n\nCRITICAL OUTPUT FORMAT: Respond with ONLY a single raw JSON object starting with '{' and ending with '}'. Do NOT include any greeting, explanation, or markdown code fences outside the JSON object."
+            : systemPrompt;
+
     private async Task<string> GenerateAnthropicStreamingAsync(string systemPrompt, string userPrompt, IReadOnlyList<AiImageInput> images,
         Func<string, Task> onDelta, CancellationToken cancellationToken)
     {
@@ -125,7 +130,7 @@ public sealed class OpenAiTextGenerationProvider(
             temperature = 0.1,
             stream = true,
             max_tokens = ResolveMaxTokens(systemPrompt),
-            system = systemPrompt,
+            system = BuildAnthropicSystemPrompt(systemPrompt),
             messages = new object[] { new { role = "user", content = BuildAnthropicUserContent(userPrompt, images) } }
         }), Encoding.UTF8, "application/json");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -201,7 +206,7 @@ public sealed class OpenAiTextGenerationProvider(
             model = options.OpenAi.Model,
             temperature = 0.1,
             max_tokens = ResolveMaxTokens(systemPrompt),
-            system = systemPrompt,
+            system = BuildAnthropicSystemPrompt(systemPrompt),
             messages = new object[] { new { role = "user", content = userContent } }
         }), Encoding.UTF8, "application/json");
 
