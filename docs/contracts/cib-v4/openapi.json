@@ -96143,6 +96143,34 @@
         },
         "additionalProperties": false
       },
+      "AiSafetyFlagsSnapshotDto": {
+        "type": "object",
+        "properties": {
+          "verifiedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scoringAiEnabled": {
+            "type": "boolean"
+          },
+          "autoGradingEnabled": {
+            "type": "boolean"
+          },
+          "rubricScoreSuggestionEnabled": {
+            "type": "boolean"
+          },
+          "peerScoreWeightingEnabled": {
+            "type": "boolean"
+          },
+          "defenseScorePredictionEnabled": {
+            "type": "boolean"
+          },
+          "riskAlertEnabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "AiSnapshotMetaDto": {
         "type": "object",
         "properties": {
@@ -96288,6 +96316,9 @@
               "$ref": "#/components/schemas/AiEvalRunDto"
             },
             "nullable": true
+          },
+          "safetyFlags": {
+            "$ref": "#/components/schemas/AiSafetyFlagsSnapshotDto"
           }
         },
         "additionalProperties": false

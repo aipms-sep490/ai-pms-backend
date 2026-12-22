@@ -12,7 +12,17 @@ public sealed record AiTelemetrySummaryDto(
     IReadOnlyList<AiModelVersionBreakdownDto> ByModelVersion,
     IReadOnlyList<AiFeatureKindBreakdownDto> ByFeatureKind,
     IReadOnlyList<AiDailyTrendPointDto> DailyTrends,
-    IReadOnlyList<AiEvalRunDto> RecentEvalRuns);
+    IReadOnlyList<AiEvalRunDto> RecentEvalRuns,
+    AiSafetyFlagsSnapshotDto? SafetyFlags = null);
+
+public sealed record AiSafetyFlagsSnapshotDto(
+    DateTime VerifiedAtUtc,
+    bool ScoringAiEnabled,
+    bool AutoGradingEnabled,
+    bool RubricScoreSuggestionEnabled,
+    bool PeerScoreWeightingEnabled,
+    bool DefenseScorePredictionEnabled,
+    bool RiskAlertEnabled);
 
 public sealed record AiTelemetryKpiDto(
     int TotalRuns,
