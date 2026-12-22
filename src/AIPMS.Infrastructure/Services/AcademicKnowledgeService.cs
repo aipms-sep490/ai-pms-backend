@@ -646,7 +646,7 @@ internal sealed partial class AcademicKnowledgeService(
                     && !string.IsNullOrWhiteSpace(lastPlainTextRaw))
                 {
                     var plain = SanitizePersona(lastPlainTextRaw).Trim();
-                    if (plain.Length is >= 2 and <= 12000
+                    if (plain.Length is >= 40 and <= 12000
                         && !plain.StartsWith('<')
                         && !plain.StartsWith('{'))
                     {

@@ -324,8 +324,12 @@ public sealed class TaskDependencyImpactTests
         db.Projects.Add(new M.Project { Id = 1, TeamId = 1, Code = "PRJ", Title = "Demo", Status = "ACTIVE", RowVersion = [1] });
         db.Milestones.Add(new M.Milestone { Id = 1, ProjectId = 1, Title = "Milestone", Status = "IN_PROGRESS", CreatedBy = 1 });
         for (var i = 1; i <= 4; i++)
+        {
             db.Tasks.Add(new M.Task { Id = i, MilestoneId = 1, Title = $"Task {i}", Status = i == 4 ? "TODO" : "DONE", CreatedBy = 1,
                 CompletedAt = i == 4 ? null : DateTime.UtcNow.AddDays(-1), ConcurrencyToken = Guid.NewGuid() });
+            db.Files.Add(new M.File { Id = 100 + i, TaskId = i, OriginalFileName = $"evidence-{i}.pdf", StoragePath = $"evidence-{i}.pdf",
+                MimeType = "application/pdf", FileSizeBytes = 1024, ScanStatus = "READY", UploadedBy = 1, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+        }
         db.TaskAssignees.AddRange(new M.TaskAssignee { Id = 1, TaskId = 1, UserId = 1, AssignedBy = 1 },
             new M.TaskAssignee { Id = 2, TaskId = 2, UserId = 2, AssignedBy = 1 });
         db.TaskDependencies.AddRange(new M.TaskDependency { Id = 1, TaskId = 2, DependsOnTaskId = 1, DependencyType = "FINISH_TO_START" },

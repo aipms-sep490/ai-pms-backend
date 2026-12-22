@@ -123,6 +123,18 @@ public sealed class CoreWorkflowHardeningIntegrationTests(EvaluationDraftDatabas
                 UpdatedAt = Now
             };
             db.TaskCriteria.Add(criterion);
+            db.Files.Add(new M.File
+            {
+                TaskId = taskId,
+                OriginalFileName = "task-evidence.pdf",
+                StoragePath = "task-evidence.pdf",
+                MimeType = "application/pdf",
+                FileSizeBytes = 1024,
+                ScanStatus = "READY",
+                UploadedBy = member2Id,
+                CreatedAt = Now,
+                UpdatedAt = Now
+            });
             await db.SaveChangesAsync();
             criterionId = criterion.Id;
         }
