@@ -40,6 +40,7 @@ public sealed class MilestonesAndTasksEndpointTests : IClassFixture<MilestonesAn
             {
                 // This suite uses in-memory repositories; SQL atomicity is tested separately.
                 services.RemoveAll<AIPMS.Application.Features.Disciplines.Abstractions.IDisciplineService>();
+                services.RemoveAll<MediatR.INotificationHandler<AIPMS.Application.Features.Tasks.Events.TaskStatusChangedNotification>>();
                 foreach (var descriptor in services.Where(d => d.ImplementationType == typeof(AIPMS.Infrastructure.Services.Projects.ExecutionConcurrencyBehavior<,>)).ToArray())
                     services.Remove(descriptor);
                 services.RemoveAll<IMilestoneRepository>();

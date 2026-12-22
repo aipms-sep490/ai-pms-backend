@@ -73,6 +73,11 @@ public sealed class SprintEndpointTests(EvaluationDraftDatabaseFixture database)
         var chart = await Body<SprintBurndownDto>(await leader.GetAsync(Url(x.S.ProjectId) + $"/{s.Id}/burndown"));
         Assert.Equal(3, chart.Points.Last().RemainingPoints); Assert.Equal(1, chart.Points.Last().UnestimatedTasks);
         a = await Board(leader, a, s.Id, 5, "api");
+        await using (var dbEv = database.CreateContext())
+        {
+            dbEv.Files.Add(new M.File { TaskId = a.Id, OriginalFileName = "sprint-a.pdf", StoragePath = "sprint-a.pdf", MimeType = "application/pdf", FileSizeBytes = 512, ScanStatus = "READY", UploadedBy = x.S.Scope.Users.Student, CreatedAt = Now, UpdatedAt = Now });
+            await dbEv.SaveChangesAsync();
+        }
         foreach (var status in new[] { "IN_PROGRESS", "DONE" })
             a = await Body<TaskDto>(await leader.PutAsJsonAsync($"/api/v1/tasks/{a.Id}/status", new UpdateTaskStatusCommand(a.Id, status, "Fixture", a.ConcurrencyToken)));
         Assert.Equal(HttpStatusCode.Conflict, (await leader.PostAsJsonAsync(Url(x.S.ProjectId) + $"/{s.Id}/complete", new CompleteSprintRequest(s.ConcurrencyToken, []))).StatusCode);
@@ -162,6 +167,11 @@ public sealed class SprintEndpointTests(EvaluationDraftDatabaseFixture database)
         s = await Body<SprintDto>(await leader.PostAsJsonAsync(Url(x.S.ProjectId) + $"/{s.Id}/start", new SprintTokenRequest(s.ConcurrencyToken)));
         clock.At = Now.AddDays(1); t = await Board(leader, t, s.Id, 8);
         clock.At = Now.AddDays(2); t = await Body<TaskDto>(await leader.PutAsJsonAsync($"/api/v1/tasks/{t.Id}/status", new UpdateTaskStatusCommand(t.Id, "IN_PROGRESS", null, t.ConcurrencyToken)));
+        await using (var dbEv = database.CreateContext())
+        {
+            dbEv.Files.Add(new M.File { TaskId = t.Id, OriginalFileName = "sprint-t.pdf", StoragePath = "sprint-t.pdf", MimeType = "application/pdf", FileSizeBytes = 512, ScanStatus = "READY", UploadedBy = x.S.Scope.Users.Student, CreatedAt = Now, UpdatedAt = Now });
+            await dbEv.SaveChangesAsync();
+        }
         clock.At = Now.AddDays(3); t = await Body<TaskDto>(await leader.PutAsJsonAsync($"/api/v1/tasks/{t.Id}/status", new UpdateTaskStatusCommand(t.Id, "DONE", null, t.ConcurrencyToken)));
         await Body<SprintDto>(await leader.PostAsJsonAsync(Url(x.S.ProjectId) + $"/{s.Id}/complete", new CompleteSprintRequest(s.ConcurrencyToken, [])));
         var chart = await Body<SprintBurndownDto>(await leader.GetAsync(Url(x.S.ProjectId) + $"/{s.Id}/burndown"));

@@ -621,6 +621,11 @@ public sealed class CoreWorkflowHardeningTests
             CreatedBy = leaderId, ConcurrencyToken = guid, CreatedAt = Now, UpdatedAt = Now
         });
         db.TaskAssignees.Add(new M.TaskAssignee { Id = 7001, TaskId = taskId, UserId = assigneeId, AssignedBy = leaderId, AssignedAt = Now });
+        db.Files.Add(new M.File
+        {
+            Id = 8001, TaskId = taskId, OriginalFileName = "task-evidence.pdf", StoragePath = "task-evidence.pdf",
+            MimeType = "application/pdf", FileSizeBytes = 1024, ScanStatus = "READY", UploadedBy = assigneeId, CreatedAt = Now, UpdatedAt = Now
+        });
         db.SaveChanges();
     }
 
