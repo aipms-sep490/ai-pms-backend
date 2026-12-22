@@ -789,6 +789,14 @@ public sealed class V52BusinessCoreIntegrationTests(SupervisorDatabaseFixture da
         Assert.Equal(HttpStatusCode.Forbidden,
             (await leader.GetAsync($"/api/v1/council-proposals?semesterId={s.SemesterId}")).StatusCode);
 
+        // Mark project ELIGIBLE so it can be assigned to a defense council (PENDING is blocked by V5-T12)
+        await using (var db = database.CreateContext())
+        {
+            var proj = await db.Projects.SingleAsync(p => p.Id == s.ProjectId);
+            proj.DefenseEligibility = "ELIGIBLE";
+            await db.SaveChangesAsync();
+        }
+
         // 2. Create Council A with interdisciplinary project & only IT reviewer -> flags H3_INTERDISCIPLINARY_COVERAGE
         var slotStart = new DateTimeOffset(Now.AddDays(7).Date.AddHours(8), TimeSpan.Zero);
         var councilA = await ReadJsonAsync<CouncilProposalDto>(await itStaff.PostAsJsonAsync("/api/v1/council-proposals",
@@ -823,12 +831,9 @@ public sealed class V52BusinessCoreIntegrationTests(SupervisorDatabaseFixture da
             new AutoSolveCouncilsRequest(s.SemesterId, "MAIN")));
         Assert.Contains(solve2.Conflicts, c => c.ConstraintCode == "H6_ROOM_SWITCH_BUFFER");
 
-        var excelRes = await itStaff.GetAsync($"/api/v1/council-proposals/{s.SemesterId}/export-excel");
-        Assert.Equal(HttpStatusCode.OK, excelRes.StatusCode);
-        var bytes = await excelRes.Content.ReadAsByteArrayAsync();
-        Assert.True(bytes.Length > 100);
-        Assert.Equal((byte)'P', bytes[0]);
-        Assert.Equal((byte)'K', bytes[1]);
+        // V5-T12: Export MUST be blocked with 409 COUNCIL_EXPORT_BLOCKED while conflicts remain
+        var excelBlockedRes = await itStaff.GetAsync($"/api/v1/council-proposals/{s.SemesterId}/export-excel");
+        Assert.Equal(HttpStatusCode.Conflict, excelBlockedRes.StatusCode);
     }
 
     [Fact]
