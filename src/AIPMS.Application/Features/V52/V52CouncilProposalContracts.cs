@@ -317,11 +317,11 @@ public sealed record AutoScheduleDiffItemDto(
     string CouncilCode,
     string Summary);
 
-public sealed record AutoSchedulePreviewRequest(
+public sealed record CouncilAutoSchedulePreviewRequest(
     int? MaxSearchMilliseconds = 1800,
     bool IncludeEarlyDraft = false);
 
-public sealed record AutoSchedulePreviewDto(
+public sealed record CouncilAutoSchedulePreviewDto(
     string PreviewId,
     long PlanId,
     string SourceFingerprint,
@@ -336,7 +336,7 @@ public sealed record AutoSchedulePreviewDto(
     IReadOnlyDictionary<long, IReadOnlyList<ProjectAlternativeOptionDto>> AlternativesByProject,
     IReadOnlyList<CouncilConflictItemDto> Conflicts);
 
-public sealed record ApplyAutoScheduleRequest(
+public sealed record ApplyCouncilAutoScheduleRequest(
     string SourceFingerprint,
     string PlanConcurrencyToken,
     IReadOnlyList<ProposedCouncilDto> ProposedCouncils,

@@ -18,7 +18,7 @@ namespace AIPMS.Infrastructure.Services.V52;
 
 public sealed partial class V52CouncilProposalService
 {
-    public async Task<CouncilPlanDetailDto> ApplyAutoScheduleAsync(long planId, ApplyAutoScheduleRequest request, CancellationToken ct = default)
+    public async Task<CouncilPlanDetailDto> ApplyAutoScheduleAsync(long planId, ApplyCouncilAutoScheduleRequest request, CancellationToken ct = default)
     {
         var (actorDeptId, actorOrgId) = await RequireDepartmentStaffScopeAsync(ct);
         var plan = await LoadPlanTrackedAsync(planId, ct);

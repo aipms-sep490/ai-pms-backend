@@ -54,8 +54,8 @@ public interface IV52CouncilProposalService
     Task<SecondDefenseRegistrationDto> UpsertSecondDefenseRegistrationAsync(UpsertSecondDefenseRegistrationRequest request, CancellationToken ct = default);
     Task<CouncilCandidatePageDto> ListPlanCandidatesAsync(long planId, int page = 1, int pageSize = 20, string? search = null, string? bucket = null, long? majorId = null, CancellationToken ct = default);
     Task<CouncilPlanValidationResultDto> ValidatePlanAsync(long planId, CancellationToken ct = default);
-    Task<AutoSchedulePreviewDto> PreviewAutoScheduleAsync(long planId, AutoSchedulePreviewRequest? request = null, CancellationToken ct = default);
-    Task<CouncilPlanDetailDto> ApplyAutoScheduleAsync(long planId, ApplyAutoScheduleRequest request, CancellationToken ct = default);
+    Task<CouncilAutoSchedulePreviewDto> PreviewAutoScheduleAsync(long planId, CouncilAutoSchedulePreviewRequest? request = null, CancellationToken ct = default);
+    Task<CouncilPlanDetailDto> ApplyAutoScheduleAsync(long planId, ApplyCouncilAutoScheduleRequest request, CancellationToken ct = default);
     Task<CouncilPlanDetailDto> MoveProjectBetweenCouncilsAsync(long planId, MoveProjectBetweenCouncilsRequest request, CancellationToken ct = default);
     Task<CouncilProposalDto> ReplaceOrSwapMemberAsync(long proposalId, ReplaceOrSwapCouncilMemberRequest request, CancellationToken ct = default);
     Task<CouncilProposalDto> ReorderCouncilProjectsAsync(long proposalId, ReorderCouncilProjectsRequest request, CancellationToken ct = default);

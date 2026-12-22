@@ -120,5 +120,6 @@
   "20261222_add_reporting_cycle_templates.sql",
   "20261223_gate_session_script_meeting_link.sql",
   "20261224_v52_business_core_and_box_voting.sql",
-  "20261225_v53_seamless_execution_4_pillars.sql"
+  "20261225_v53_seamless_execution_4_pillars.sql",
+  "20261225_v52_council_proposal_plans_and_exports.sql"
 ]

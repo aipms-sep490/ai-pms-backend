@@ -86,13 +86,13 @@ public sealed class V52CouncilProposalsController(IV52CouncilProposalService ser
         service.ValidatePlanAsync(planId, ct);
 
     [HttpPost("api/v1/council-plans/{planId:long}/auto-schedule/preview")]
-    [ProducesResponseType<AutoSchedulePreviewDto>(200)]
-    public Task<AutoSchedulePreviewDto> PreviewAutoSchedule(long planId, [FromBody] AutoSchedulePreviewRequest? request = null, CancellationToken ct = default) =>
+    [ProducesResponseType<CouncilAutoSchedulePreviewDto>(200)]
+    public Task<CouncilAutoSchedulePreviewDto> PreviewAutoSchedule(long planId, [FromBody] CouncilAutoSchedulePreviewRequest? request = null, CancellationToken ct = default) =>
         service.PreviewAutoScheduleAsync(planId, request, ct);
 
     [HttpPost("api/v1/council-plans/{planId:long}/auto-schedule/apply")]
     [ProducesResponseType<CouncilPlanDetailDto>(200)]
-    public Task<CouncilPlanDetailDto> ApplyAutoSchedule(long planId, [FromBody] ApplyAutoScheduleRequest request, CancellationToken ct) =>
+    public Task<CouncilPlanDetailDto> ApplyAutoSchedule(long planId, [FromBody] ApplyCouncilAutoScheduleRequest request, CancellationToken ct) =>
         service.ApplyAutoScheduleAsync(planId, request, ct);
 
     [HttpPost("api/v1/council-plans/{planId:long}/move-project")]

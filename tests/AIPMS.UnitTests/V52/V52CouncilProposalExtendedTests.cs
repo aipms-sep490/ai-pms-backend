@@ -124,14 +124,14 @@ public sealed class V52CouncilProposalExtendedTests
         Assert.True(preview.AlternativesByProject[501].Count >= 1);
 
         // Apply preview atomically with idempotency key
-        var applied = await staffSvc.ApplyAutoScheduleAsync(plan.Id, new ApplyAutoScheduleRequest(
+        var applied = await staffSvc.ApplyAutoScheduleAsync(plan.Id, new ApplyCouncilAutoScheduleRequest(
             preview.SourceFingerprint, plan.ConcurrencyToken, preview.ProposedCouncils, false, "apply-key-1"));
         Assert.Equal("CONFLICT_FREE", applied.Status);
         Assert.True(applied.CanExport);
         Assert.Equal(3, applied.Coverage.MandatoryScheduled);
 
         // Replay same idempotency key succeeds; different payload with same key throws 409 IDEMPOTENCY_CONFLICT
-        var replay = await staffSvc.ApplyAutoScheduleAsync(plan.Id, new ApplyAutoScheduleRequest(
+        var replay = await staffSvc.ApplyAutoScheduleAsync(plan.Id, new ApplyCouncilAutoScheduleRequest(
             preview.SourceFingerprint, plan.ConcurrencyToken, preview.ProposedCouncils, false, "apply-key-1"));
         Assert.Equal(applied.Id, replay.Id);
 
@@ -272,7 +272,7 @@ public sealed class V52CouncilProposalExtendedTests
         plan = await staffSvc.UpdatePlanAsync(plan.Id, new UpsertCouncilPlanRequest(1, "MAIN", 45, 15, false, windows, plan.ConcurrencyToken));
 
         var sw = Stopwatch.StartNew();
-        var preview = await staffSvc.PreviewAutoScheduleAsync(plan.Id, new AutoSchedulePreviewRequest(MaxSearchMilliseconds: 5000));
+        var preview = await staffSvc.PreviewAutoScheduleAsync(plan.Id, new CouncilAutoSchedulePreviewRequest(MaxSearchMilliseconds: 5000));
         sw.Stop();
 
         Assert.Equal(groupCount, preview.TotalCandidates);

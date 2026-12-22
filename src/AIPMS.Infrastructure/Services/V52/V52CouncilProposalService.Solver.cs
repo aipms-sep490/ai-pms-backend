@@ -40,9 +40,9 @@ public sealed partial class V52CouncilProposalService
         public HashSet<long> MemberMajorIds => Members.Where(m => m.MajorId.HasValue).Select(m => m.MajorId!.Value).ToHashSet();
     }
 
-    public async Task<AutoSchedulePreviewDto> PreviewAutoScheduleAsync(
+    public async Task<CouncilAutoSchedulePreviewDto> PreviewAutoScheduleAsync(
         long planId,
-        AutoSchedulePreviewRequest? request = null,
+        CouncilAutoSchedulePreviewRequest? request = null,
         CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
@@ -348,7 +348,7 @@ public sealed partial class V52CouncilProposalService
         var totalCandidates = toSchedule.Count + lockedProjectIds.Count;
         var scheduledCount = proposedDtos.Sum(p => p.Projects.Count);
 
-        return new AutoSchedulePreviewDto(
+        return new CouncilAutoSchedulePreviewDto(
             Guid.NewGuid().ToString("N"),
             plan.Id,
             fingerprint,
