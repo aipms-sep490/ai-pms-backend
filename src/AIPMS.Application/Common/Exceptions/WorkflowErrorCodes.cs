@@ -165,4 +165,14 @@ public static class WorkflowErrorCodes
     public const string ChatMessageNotPromotable = "CHAT_MESSAGE_NOT_PROMOTABLE";
     public const string WeeklyFocusLimitExceeded = "WEEKLY_FOCUS_LIMIT_EXCEEDED";
     public const string StreamPdfUnsupported = "STREAM_PDF_UNSUPPORTED";
+
+    // AI-PMS V5.2 Extended Defense Council Proposals (V5-T12)
+    public const string CouncilPlanLocked = "COUNCIL_PLAN_LOCKED";
+    public const string CouncilExportBlocked = "COUNCIL_EXPORT_BLOCKED";
+    public const string CouncilStructureInvalid = "COUNCIL_STRUCTURE_INVALID";
+    public const string CouncilRoomInvalid = "COUNCIL_ROOM_INVALID";
+    public const string CouncilTimeWindowInvalid = "COUNCIL_TIME_WINDOW_INVALID";
+    public const string SecondDefenseRecordIncomplete = "SECOND_DEFENSE_RECORD_INCOMPLETE";
+    public const string PreviewExpiredOrStale = "PREVIEW_EXPIRED_OR_STALE";
+    public const string EmptyCouncilNotAllowed = "EMPTY_COUNCIL_NOT_ALLOWED";
 }

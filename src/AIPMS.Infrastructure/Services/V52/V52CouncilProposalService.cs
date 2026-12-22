@@ -18,7 +18,7 @@ using ClosedXML.Excel;
 
 namespace AIPMS.Infrastructure.Services.V52;
 
-public sealed class V52CouncilProposalService(
+public sealed partial class V52CouncilProposalService(
     AipmsDbContext db,
     ICurrentUser current,
     IAuditTrail audit,
@@ -74,6 +74,9 @@ public sealed class V52CouncilProposalService(
         db.LecturerAvailabilityBlocks.Add(block);
         await db.SaveChangesAsync(ct);
 
+        await MarkPlansDirtyForLecturerAsync(request.AcademicSemesterId, ActorId,
+            "Giảng viên vừa thêm lịch bận mới sau khi xuất/kiểm tra phương án. Vui lòng kiểm tra lại.", ct);
+
         return new LecturerAvailabilityBlockDto(block.Id, block.LecturerUserId, block.AcademicSemesterId, block.StartAt, block.EndAt, block.Reason);
     }
 
@@ -81,8 +84,12 @@ public sealed class V52CouncilProposalService(
     {
         var block = await db.LecturerAvailabilityBlocks.SingleOrDefaultAsync(b => b.Id == blockId && b.LecturerUserId == ActorId, ct)
             ?? throw new NotFoundException("LecturerAvailabilityBlock", blockId);
+        var semId = block.AcademicSemesterId;
         db.LecturerAvailabilityBlocks.Remove(block);
         await db.SaveChangesAsync(ct);
+
+        await MarkPlansDirtyForLecturerAsync(semId, ActorId,
+            "Giảng viên vừa cập nhật lịch bận. Vui lòng kiểm tra lại phương án.", ct);
     }
 
     public async Task<IReadOnlyList<CouncilProposalDto>> ListProposalsAsync(long semesterId, string? defenseRound = null, CancellationToken ct = default)
@@ -170,9 +177,11 @@ public sealed class V52CouncilProposalService(
             throw new ConflictException($"Council code '{normalizedCode}' already exists in this semester.");
 
         var round = request.DefenseRound?.Trim().ToUpperInvariant() is "SECOND_DEFENSE" ? "SECOND_DEFENSE" : "MAIN";
+        var plan = await EnsureActivePlanEntityAsync(request.AcademicSemesterId, actorDeptId, round, ActorId, ct);
         var now = Now;
         var row = new DefenseCouncilProposal
         {
+            PlanId = plan.Id,
             AcademicSemesterId = request.AcademicSemesterId,
             LeadDepartmentId = actorDeptId,
             CouncilCode = normalizedCode,
@@ -189,6 +198,7 @@ public sealed class V52CouncilProposalService(
             ConcurrencyToken = Guid.NewGuid()
         };
         db.DefenseCouncilProposals.Add(row);
+        await MarkPlanDirtyAsync(plan, bumpSourceVersion: false, ct);
         await db.SaveChangesAsync(ct);
 
         await audit.RecordAsync(new AuditEntry(ActorId, "COUNCIL_PROPOSAL_CREATED", "DEFENSE_COUNCIL_PROPOSAL", row.Id,
@@ -206,6 +216,8 @@ public sealed class V52CouncilProposalService(
 
         if (proposal.LeadDepartmentId != actorDeptId)
             throw new ForbiddenException("Only the lead department can update this council proposal.", WorkflowErrorCodes.ScopeAccessDenied);
+        if (proposal.IsLocked)
+            throw new ConflictException("Hội đồng đang bị cố định. Vui lòng bỏ cố định có lý do trước khi chỉnh sửa.", WorkflowErrorCodes.CouncilPlanLocked);
 
         ValidateOptionalToken(proposal.ConcurrencyToken, request.ConcurrencyToken);
 
@@ -283,7 +295,15 @@ public sealed class V52CouncilProposalService(
                 throw new ConflictException("Nominated lecturer is a current/former supervisor or mentor of a project in this council (D17).", WorkflowErrorCodes.EvaluatorRoleConflict);
         }
 
+        if (proposal.IsLocked)
+            throw new ConflictException("Hội đồng đang bị cố định. Vui lòng bỏ cố định có lý do trước khi thêm thành viên.", WorkflowErrorCodes.CouncilPlanLocked);
+        if (proposal.Members.Count >= 5)
+            throw new ConflictException("Hội đồng tối đa 5 thành viên theo Quy chế Điều 21.", WorkflowErrorCodes.CouncilStructureInvalid);
+
         var roleCode = request.RoleCode?.Trim().ToUpperInvariant() is "CHAIR" or "SECRETARY" ? request.RoleCode.Trim().ToUpperInvariant() : "MEMBER";
+        if (roleCode is "CHAIR" or "SECRETARY" && proposal.Members.Any(m => string.Equals(m.RoleCode, roleCode, StringComparison.OrdinalIgnoreCase)))
+            throw new ConflictException($"Hội đồng đã có {roleCode}. Hãy dùng thao tác thay thế hoặc hoán đổi chức danh.", WorkflowErrorCodes.CouncilStructureInvalid);
+
         proposal.Members.Add(new DefenseCouncilProposalMember
         {
             ProposalId = proposal.Id,
@@ -352,8 +372,16 @@ public sealed class V52CouncilProposalService(
                 throw new ForbiddenException("Project does not belong to this council proposal's lead department.", WorkflowErrorCodes.ScopeAccessDenied);
         }
 
-        if (string.Equals(project.DefenseEligibility, "NOT_ELIGIBLE", StringComparison.OrdinalIgnoreCase))
-            throw new ConflictException("Projects marked NOT_ELIGIBLE cannot be assigned to a defense council.", WorkflowErrorCodes.DefenseNotEligible);
+        if (proposal.IsLocked)
+            throw new ConflictException("Hội đồng đang bị cố định. Vui lòng bỏ cố định có lý do trước khi gán nhóm.", WorkflowErrorCodes.CouncilPlanLocked);
+
+        if (string.Equals(project.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(project.Status, "ARCHIVED", StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException($"Đồ án đã ở trạng thái {project.Status}, không thể gán mới vào hội đồng.", WorkflowErrorCodes.DefenseNotEligible);
+
+        if (string.Equals(project.DefenseEligibility, "NOT_ELIGIBLE", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(project.DefenseEligibility, "PENDING", StringComparison.OrdinalIgnoreCase))
+            throw new ConflictException($"Đồ án đang ở trạng thái {project.DefenseEligibility}, chưa đủ điều kiện gán vào hội đồng.", WorkflowErrorCodes.DefenseNotEligible);
 
         // Prevent assigning the same project to multiple councils in the same defense round
         var alreadyInSameRound = await db.DefenseCouncilProposalProjects.AsNoTracking()
@@ -378,6 +406,8 @@ public sealed class V52CouncilProposalService(
         {
             ProposalId = proposal.Id,
             ProjectId = project.Id,
+            AcademicSemesterId = proposal.AcademicSemesterId,
+            DefenseRound = proposal.DefenseRound,
             SlotOrder = Math.Max(1, request.SlotOrder),
             AssignedBy = ActorId,
             AssignedAt = Now
@@ -480,12 +510,21 @@ public sealed class V52CouncilProposalService(
             var durationMinutes = Math.Max(1, orderedProjects.Count) * minutesPerProject;
             var roomKey = RoomKey(p.RoomId, p.RoomCode);
 
-            // H5: 3-5 council members
+            // H5: 3-5 council members + exact 1 CHAIR and 1 SECRETARY
             if (p.Members.Count is < 3 or > 5)
             {
                 conflicts.Add(new("H5_MEMBER_COUNT", p.Id, p.CouncilCode,
                     $"Hội đồng {p.CouncilCode} hiện có {p.Members.Count} thành viên (yêu cầu 3–5 thành viên).",
                     "Bổ sung hoặc điều chỉnh danh sách thành viên Hội đồng để đạt 3–5 giảng viên (Chủ tịch, Thư ký, Ủy viên)."));
+                proposalHasConflict = true;
+            }
+            var chairs = p.Members.Count(m => string.Equals(m.RoleCode, "CHAIR", StringComparison.OrdinalIgnoreCase));
+            var secretaries = p.Members.Count(m => string.Equals(m.RoleCode, "SECRETARY", StringComparison.OrdinalIgnoreCase));
+            if (chairs != 1 || secretaries != 1)
+            {
+                conflicts.Add(new("H5_ROLE_STRUCTURE", p.Id, p.CouncilCode,
+                    $"Hội đồng {p.CouncilCode} phải có đúng 1 Chủ tịch (hiện {chairs}) và đúng 1 Thư ký (hiện {secretaries}).",
+                    "Phân công đúng 1 Chủ tịch (CHAIR) và 1 Thư ký (SECRETARY) cho Hội đồng."));
                 proposalHasConflict = true;
             }
 
@@ -763,25 +802,49 @@ public sealed class V52CouncilProposalService(
     {
         var userIds = rows.SelectMany(r => r.Members.Select(m => m.LecturerUserId)).Distinct().ToArray();
         var projectIds = rows.SelectMany(r => r.Projects.Select(p => p.ProjectId)).Distinct().ToArray();
+        var majorIds = rows.SelectMany(r => r.Members.Where(m => m.MajorId.HasValue).Select(m => m.MajorId!.Value)).Distinct().ToArray();
 
-        var userNames = userIds.Length == 0
+        var userInfos = userIds.Length == 0
+            ? new Dictionary<long, (string FullName, string Code)>()
+            : await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => (u.FullName, $"GV{u.Id:00}"), ct);
+
+        var majorCodes = majorIds.Length == 0
             ? new Dictionary<long, string>()
-            : await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+            : await db.Majors.AsNoTracking().Where(m => majorIds.Contains(m.Id))
+                .ToDictionaryAsync(m => m.Id, m => m.Code, ct);
 
         var projInfos = projectIds.Length == 0
-            ? new Dictionary<long, (string Code, string Title)>()
-            : await db.Projects.AsNoTracking().Where(p => projectIds.Contains(p.Id))
-                .ToDictionaryAsync(p => p.Id, p => (p.Code, p.Title), ct);
+            ? new Dictionary<long, (string Code, string Title, string TeamCode, string Mode)>()
+            : (await db.Projects.AsNoTracking().Where(p => projectIds.Contains(p.Id))
+                .Select(p => new
+                {
+                    p.Id,
+                    p.Code,
+                    p.Title,
+                    TeamCode = p.Team.Code,
+                    MajorCodes = p.ProjectMajors.Select(pm => pm.Major.Code).ToArray(),
+                    DeptIds = p.ProjectMajors.Select(pm => pm.Major.DepartmentId).Distinct().ToArray()
+                })
+                .ToListAsync(ct))
+                .ToDictionary(p => p.Id, p => (p.Code, p.Title, p.TeamCode, ClassifyProjectMode(p.MajorCodes.Select(x => x.ToUpperInvariant()).ToArray(), p.DeptIds)));
 
         return rows.Select(r => new CouncilProposalDto(
             r.Id, r.AcademicSemesterId, r.LeadDepartmentId, r.CouncilCode, r.Name, r.DefenseRound,
             r.ScheduledStartAt, r.ScheduledEndAt, r.RoomId, r.RoomCode, r.Status, r.ConcurrencyToken.ToString("N"),
-            r.Members.Select(m => new CouncilProposalMemberDto(m.Id, m.LecturerUserId,
-                userNames.GetValueOrDefault(m.LecturerUserId, $"GV #{m.LecturerUserId}"), m.DepartmentId, m.MajorId, m.RoleCode)).ToArray(),
+            r.Members.Select(m =>
+            {
+                var u = userInfos.GetValueOrDefault(m.LecturerUserId, ($"GV #{m.LecturerUserId}", $"GV{m.LecturerUserId:00}"));
+                return new CouncilProposalMemberDto(
+                    m.Id, m.LecturerUserId, u.Item1, m.DepartmentId, m.MajorId, m.RoleCode,
+                    m.MajorId.HasValue ? majorCodes.GetValueOrDefault(m.MajorId.Value) : null,
+                    u.Item2);
+            }).ToArray(),
             r.Projects.OrderBy(p => p.SlotOrder).Select(p =>
             {
-                var info = projInfos.GetValueOrDefault(p.ProjectId, ($"PRJ#{p.ProjectId}", ""));
-                return new CouncilProposalProjectDto(p.Id, p.ProjectId, info.Item1, info.Item2, p.SlotOrder, p.SlotStartAt, p.SlotEndAt);
-            }).ToArray())).ToArray();
+                var info = projInfos.GetValueOrDefault(p.ProjectId, ($"PRJ#{p.ProjectId}", "", "", ""));
+                return new CouncilProposalProjectDto(p.Id, p.ProjectId, info.Item1, info.Item2, p.SlotOrder, p.SlotStartAt, p.SlotEndAt, info.Item3, info.Item4);
+            }).ToArray(),
+            r.PlanId, r.IsLocked, r.LockReason)).ToArray();
     }
 }
