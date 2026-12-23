@@ -307,7 +307,7 @@ internal sealed partial class ChatService
     private async Task<string?> CallChatAiAsync(string system, string userPayload, CancellationToken ct)
     {
         using var aiCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        aiCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.Value.AiSummaryTimeoutSeconds, 1, 90)));
+        aiCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.Value.AiSummaryTimeoutSeconds, 1, 120)));
         try
         {
             return await aiProvider!.GenerateTextAsync(system, userPayload, aiCts.Token);

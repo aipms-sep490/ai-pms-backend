@@ -19,7 +19,7 @@ public sealed class AiAssistantService(
     ILogger<AiAssistantService>? logger = null) : IAiAssistantService
 {
     private const int MaxOutputLength = 4000;
-    private static readonly TimeSpan DefaultProviderTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan DefaultProviderTimeout = TimeSpan.FromSeconds(90);
 
     public async Task<ReportSummaryDto> SummarizeReportAsync(
         long projectId,

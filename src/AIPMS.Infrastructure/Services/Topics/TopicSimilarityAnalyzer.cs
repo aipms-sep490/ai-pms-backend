@@ -78,7 +78,7 @@ internal static class TopicSimilarityAnalyzer
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue<int?>("AiAssistant:TimeoutSeconds") ?? 30, 1, 90)));
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue<int?>("AiAssistant:TimeoutSeconds") ?? 60, 1, 120)));
             var proposal = Proposal(input);
             var evidence = selected.Select((candidate, index) => new { key = index + 1, text = Evidence(candidate) }).ToArray();
             var raw = await provider.GenerateTextAsync(
