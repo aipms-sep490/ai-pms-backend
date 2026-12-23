@@ -9,6 +9,7 @@ public sealed record GetFinalRequirementsQuery(long ProjectId) : IRequest<FinalR
 public sealed record GetFinalSubmissionChecklistQuery(long ProjectId) : IRequest<FinalSubmissionChecklistDto>;
 public sealed record GetFinalSubmissionQuery(long ProjectId) : IRequest<FinalSubmissionDto>;
 public sealed record DownloadFinalSubmissionFileQuery(long ProjectId, long FileId) : IRequest<FileDownload>;
+public sealed record DownloadFinalSubmissionBundleQuery(long ProjectId) : IRequest<FileDownload>;
 public sealed class GetFinalRequirementsHandler(FinalSubmissionWorkflow workflow) : IRequestHandler<GetFinalRequirementsQuery, FinalRequirementsDto>
 {
     public Task<FinalRequirementsDto> Handle(GetFinalRequirementsQuery request, CancellationToken ct) => workflow.Requirements(request.ProjectId, ct);
@@ -24,4 +25,8 @@ public sealed class GetFinalSubmissionHandler(FinalSubmissionWorkflow workflow) 
 public sealed class DownloadFinalSubmissionFileHandler(FinalSubmissionWorkflow workflow) : IRequestHandler<DownloadFinalSubmissionFileQuery, FileDownload>
 {
     public Task<FileDownload> Handle(DownloadFinalSubmissionFileQuery request, CancellationToken ct) => workflow.Download(request.ProjectId, request.FileId, ct);
+}
+public sealed class DownloadFinalSubmissionBundleHandler(FinalSubmissionWorkflow workflow) : IRequestHandler<DownloadFinalSubmissionBundleQuery, FileDownload>
+{
+    public Task<FileDownload> Handle(DownloadFinalSubmissionBundleQuery request, CancellationToken ct) => workflow.DownloadBundle(request.ProjectId, ct);
 }

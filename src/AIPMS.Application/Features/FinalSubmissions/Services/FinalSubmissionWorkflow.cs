@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using AIPMS.Application.Abstractions.Auditing;
 using AIPMS.Application.Abstractions.Security;
 using AIPMS.Application.Abstractions.Storage;
@@ -42,11 +44,13 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
 
     public Task<FinalRequirementsDto> Requirements(long projectId, CancellationToken ct) => drafts.InTransactionAsync(async () =>
     {
-        await Project(projectId, ActorId, false, ct);
+        var actor = ActorId;
+        await Project(projectId, actor, false, ct);
         var requirements = await repository.RequirementsAsync(projectId, ct);
         var items = await repository.DeliverablesAsync(projectId, requirements?.DeliverableIds ?? [], ct);
+        var canManage = await repository.CanManageAsync(projectId, actor, ct);
         return new FinalRequirementsDto(projectId, requirements?.ConcurrencyToken,
-            items.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray());
+            items.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray(), canManage);
     }, ct);
 
     public Task<FinalRequirementsDto> Configure(long projectId, ConfigureFinalRequirementsRequest input, CancellationToken ct) => drafts.InTransactionAsync(async () =>
@@ -54,7 +58,8 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
         var actor = ActorId;
         await drafts.LockProjectAsync(projectId, ct);
         var project = await Project(projectId, actor, false, ct);
-        if (!await repository.CanManageAsync(projectId, actor, ct)) throw new ForbiddenException("Only the managed department staff or administrator can configure final requirements.");
+        if (!await repository.CanManageAsync(projectId, actor, ct))
+            throw new ForbiddenException("Chỉ Cán bộ Khoa chủ trì mới được cấu hình hạng mục bàn giao cuối kỳ.", WorkflowErrorCodes.ScopeAccessDenied);
         if (project.Status != "ACTIVE" || !project.AcademicScopeActive || await repository.GetAsync(projectId, ct) is not null)
             throw new ConflictException("Requirements can only change before submission on an ACTIVE project.");
         var before = await repository.RequirementsAsync(projectId, ct);
@@ -62,11 +67,13 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
         else if (input.ConcurrencyToken is not null) throw new ConflictException("The required checklist does not exist. Reload before creating it.");
         var items = await repository.DeliverablesAsync(projectId, input.DeliverableIds, ct);
         if (items.Count != input.DeliverableIds.Count) throw new ConflictException("Required deliverables must belong to this project.");
-        var saved = await repository.ConfigureAsync(projectId, input.DeliverableIds, actor, Now, ct);
+        var now = Now;
+        var saved = await repository.ConfigureAsync(projectId, input.DeliverableIds, actor, now, ct);
         await audit.RecordAsync(new(actor, "FINAL_REQUIREMENTS_CONFIGURED", "PROJECT", projectId,
             new Dictionary<string, object?> { ["before"] = before, ["after"] = saved }), ct);
+        await repository.NotifyRequirementsPublishedAsync(projectId, actor, null, saved.DeliverableIds.Count, now, ct);
         return new FinalRequirementsDto(projectId, saved.ConcurrencyToken,
-            items.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray());
+            items.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray(), true);
     }, ct);
 
     public Task<CreatedRequiredDeliverableDto> CreateRequiredDeliverable(long projectId, CreateRequiredDeliverableRequest input, CancellationToken ct) => drafts.InTransactionAsync(async () =>
@@ -75,7 +82,7 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
         await drafts.LockProjectAsync(projectId, ct);
         var project = await Project(projectId, actor, false, ct);
         if (!await repository.CanManageAsync(projectId, actor, ct))
-            throw new ForbiddenException("Only the managed department staff or administrator can create required deliverables.");
+            throw new ForbiddenException("Chỉ Cán bộ Khoa chủ trì mới được tạo hạng mục bàn giao cuối kỳ.", WorkflowErrorCodes.ScopeAccessDenied);
         if (project.Status != "ACTIVE" || !project.AcademicScopeActive || await repository.GetAsync(projectId, ct) is not null)
             throw new ConflictException("Required deliverables can only be created before submission on an ACTIVE project.");
         var title = input.Title?.Trim() ?? string.Empty;
@@ -98,11 +105,13 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
             projectId, title, description, deliverableType, dueAtUtc, input.MarkAsRequired, actor, now, ct);
         await audit.RecordAsync(new(actor, "FINAL_REQUIREMENT_DELIVERABLE_CREATED", "DELIVERABLE", created.Id,
             new Dictionary<string, object?> { ["projectId"] = projectId, ["deliverable"] = created, ["markAsRequired"] = input.MarkAsRequired }), ct);
+        if (input.MarkAsRequired)
+            await repository.NotifyRequirementsPublishedAsync(projectId, actor, title, savedReqs.DeliverableIds.Count, now, ct);
         var reqItems = await repository.DeliverablesAsync(projectId, savedReqs.DeliverableIds, ct);
         return new CreatedRequiredDeliverableDto(
             created,
             new FinalRequirementsDto(projectId, savedReqs.ConcurrencyToken,
-                reqItems.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray()));
+                reqItems.Select(i => new FinalRequirementDefinitionDto(i.Id, i.Title)).ToArray(), true));
     }, ct);
 
     public Task<FinalSubmissionChecklistDto> Checklist(long projectId, CancellationToken ct) => drafts.InTransactionAsync(async () =>
@@ -281,5 +290,82 @@ public sealed class FinalSubmissionWorkflow(IFinalSubmissionRepository repositor
         try { return new(await storage.OpenReadAsync(file.StorageKey, ct), file.Metadata.ContentType, file.Metadata.FileName); }
         catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         { throw new NotFoundException("File content", fileId); }
+    }
+
+    public async Task<FileDownload> DownloadBundle(long projectId, CancellationToken ct)
+    {
+        var scoped = await drafts.InTransactionAsync(async () =>
+        {
+            var (snapshot, scope) = await Read(projectId, ct);
+            return ApplyReadScope(snapshot, scope);
+        }, ct);
+
+        var zipBuffer = new MemoryStream();
+        using (var archive = new ZipArchive(zipBuffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var manifest = new StringBuilder();
+            manifest.AppendLine("============================================================");
+            manifest.AppendLine("PHIEU XAC NHAN PHIEN BAN BAN GIAO CUOI KY (AI-PMS -> EDUNEXT)");
+            manifest.AppendLine("============================================================");
+            manifest.AppendLine($"Ma do an (Project ID): {scoped.ProjectId}");
+            manifest.AppendLine($"Thoi diem xac nhan (UTC+7): {scoped.SubmittedAt.AddHours(7):dd/MM/yyyy HH:mm:ss}");
+            manifest.AppendLine($"Han nop (UTC+7): {scoped.Deadline.AddHours(7):dd/MM/yyyy HH:mm:ss}");
+            manifest.AppendLine($"So hang muc: {scoped.Items.Count}");
+            manifest.AppendLine();
+            manifest.AppendLine("DANH SACH TEP TRONG GOI DA XAC NHAN:");
+
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var idx = 0;
+            foreach (var item in scoped.Items)
+            {
+                var safeFolder = SanitizeZipSegment($"{item.Title}_v{item.VersionNumber}", 60);
+                foreach (var file in item.Files)
+                {
+                    idx++;
+                    var safeFile = SanitizeZipSegment(file.Metadata.FileName, 100);
+                    var entryPath = $"{safeFolder}/{safeFile}";
+                    var suffix = 2;
+                    while (!usedNames.Add(entryPath))
+                    {
+                        entryPath = $"{safeFolder}/{suffix}_{safeFile}";
+                        suffix++;
+                    }
+                    manifest.AppendLine($"{idx}. [{item.Title} - v{item.VersionNumber}] {file.Metadata.FileName} ({file.Metadata.SizeBytes} bytes) | SHA-256: {file.Metadata.Sha256}");
+
+                    try
+                    {
+                        await using var src = await storage.OpenReadAsync(file.StorageKey, ct);
+                        var entry = archive.CreateEntry(entryPath, CompressionLevel.Optimal);
+                        await using var dest = entry.Open();
+                        await src.CopyToAsync(dest, ct);
+                    }
+                    catch (IOException)
+                    {
+                        manifest.AppendLine($"   [CANH BAO: Khong doc duoc noi dung tep tu bo nho luu tru]");
+                    }
+                }
+            }
+
+            var manifestEntry = archive.CreateEntry("PHIEU_XAC_NHAN_BAN_CUOI.txt", CompressionLevel.Optimal);
+            await using var writer = new StreamWriter(manifestEntry.Open(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            await writer.WriteAsync(manifest.ToString());
+        }
+
+        zipBuffer.Position = 0;
+        return new FileDownload(zipBuffer, "application/zip", $"AI-PMS_Project_{projectId}_Final_Confirmed.zip");
+    }
+
+    private static string SanitizeZipSegment(string raw, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "item";
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(Math.Min(raw.Length, maxLen));
+        foreach (var ch in raw.Trim())
+        {
+            if (sb.Length >= maxLen) break;
+            sb.Append(Array.IndexOf(invalid, ch) >= 0 || ch is '/' or '\\' ? '_' : ch);
+        }
+        var res = sb.ToString().Trim('.', ' ');
+        return string.IsNullOrWhiteSpace(res) ? "item" : res;
     }
 }

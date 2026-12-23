@@ -14,7 +14,7 @@ public sealed record SubmitFinalSubmissionRequest(string DraftConcurrencyToken, 
 public sealed record FinalRequirementDto(long DeliverableId, string Title, long? SelectedVersionId, bool IsComplete,
     int? SelectedVersionNumber = null);
 public sealed record FinalRequirementDefinitionDto(long DeliverableId, string Title);
-public sealed record FinalRequirementsDto(long ProjectId, string? ConcurrencyToken, IReadOnlyList<FinalRequirementDefinitionDto> Items);
+public sealed record FinalRequirementsDto(long ProjectId, string? ConcurrencyToken, IReadOnlyList<FinalRequirementDefinitionDto> Items, bool CanManage = true);
 public sealed record FinalSubmissionChecklistDto(long ProjectId, long? ProjectPeriodId, DateTime? Deadline,
     string? DraftConcurrencyToken, string? RequirementsConcurrencyToken, bool CanSubmit,
     IReadOnlyList<string> Blockers, IReadOnlyList<FinalRequirementDto> Items);

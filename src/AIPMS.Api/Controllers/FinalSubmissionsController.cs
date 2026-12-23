@@ -62,4 +62,13 @@ public sealed class FinalSubmissionsController(ISender sender) : ControllerBase
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         return File(file.Content, file.ContentType, file.FileName);
     }
+
+    [HttpGet("download-bundle")]
+    [ProducesResponseType(typeof(FileStreamResult), 200)]
+    public async Task<IActionResult> DownloadBundle(long projectId, CancellationToken ct)
+    {
+        var file = await sender.Send(new DownloadFinalSubmissionBundleQuery(projectId), ct);
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return File(file.Content, file.ContentType, file.FileName);
+    }
 }

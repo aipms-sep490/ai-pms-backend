@@ -16,4 +16,6 @@ public interface IFinalSubmissionRepository
     Task<FinalSubmissionRecord?> GetAsync(long projectId, CancellationToken ct);
     Task<IReadOnlyList<FinalSnapshotFile>> FilesAsync(IReadOnlyList<long> versionIds, CancellationToken ct);
     Task<FinalSubmissionRecord> SubmitAsync(FinalSubmissionRecord submission, CancellationToken ct);
+    Task NotifyRequirementsPublishedAsync(long projectId, long actorId, string? createdTitle, int requiredCount, DateTime now, CancellationToken ct) =>
+        Task.CompletedTask;
 }
