@@ -30,6 +30,7 @@ public sealed class MeetingVideoAiController(IMeetingVideoAiService service) : C
     private const long MaxAudioClipBytes = UploadPolicies.MeetingAudioClipLimit;
 
     [HttpGet("workspace")]
+    [DisableRateLimiting]
     [ProducesResponseType<MeetingTranscriptFeedDto>(StatusCodes.Status200OK)]
     public Task<MeetingTranscriptFeedDto> Workspace(
         long meetingId,
@@ -38,6 +39,7 @@ public sealed class MeetingVideoAiController(IMeetingVideoAiService service) : C
         service.GetWorkspaceAsync(meetingId, afterSegmentId, ct);
 
     [HttpPost("transcript")]
+    [DisableRateLimiting]
     [ProducesResponseType<MeetingTranscriptSegmentDto>(StatusCodes.Status200OK)]
     public Task<MeetingTranscriptSegmentDto> AppendTranscript(
         long meetingId,
@@ -87,6 +89,7 @@ public sealed class MeetingVideoAiController(IMeetingVideoAiService service) : C
     }
 
     [HttpGet("insights")]
+    [DisableRateLimiting]
     [ProducesResponseType<IReadOnlyList<MeetingAiInsightDto>>(StatusCodes.Status200OK)]
     public Task<IReadOnlyList<MeetingAiInsightDto>> Insights(
         long meetingId,

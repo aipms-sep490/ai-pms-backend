@@ -6,27 +6,50 @@ using AIPMS.Application.Features.FinalSubmissions.Models;
 using AIPMS.Infrastructure.Persistence.Generated;
 using AIPMS.Infrastructure.Persistence.Mappers;
 using AIPMS.Infrastructure.Persistence.Models;
+using AIPMS.Infrastructure.Services.Projects;
 using Microsoft.EntityFrameworkCore;
 
 namespace AIPMS.Infrastructure.Persistence.Repositories;
 
 internal sealed class FinalSubmissionRepository(AipmsDbContext db) : IFinalSubmissionRepository
 {
-    public Task<bool> CanManageAsync(long projectId, long actorId, CancellationToken ct) =>
-        db.Users.AnyAsync(u => u.Id == actorId && u.Status == "ACTIVE" &&
-            (u.UserRoleUsers.Any(r => r.Role.Code == "ADMIN") ||
-             (u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF") && u.Department != null
-                && u.Department.IsActive && u.Department.Organization.IsActive
-                && db.ProjectMajors.Any(m => m.ProjectId == projectId && m.Major.IsActive
-                    && m.Major.DepartmentId == u.DepartmentId
-                    && m.Major.Department.OrganizationId == m.Project.Team.AcademicSemester.OrganizationId))), ct);
+    public async Task<bool> CanManageAsync(long projectId, long actorId, CancellationToken ct)
+    {
+        var actor = await db.Users.AsNoTracking()
+            .Where(u => u.Id == actorId && u.Status == "ACTIVE")
+            .Select(u => new
+            {
+                u.DepartmentId,
+                DeptActive = u.Department != null && u.Department.IsActive && u.Department.Organization.IsActive,
+                DeptOrgId = u.Department == null ? (long?)null : u.Department.OrganizationId,
+                IsStaff = u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF")
+            })
+            .SingleOrDefaultAsync(ct);
+
+        if (actor is null || !actor.IsStaff || !actor.DeptActive || !actor.DepartmentId.HasValue)
+            return false;
+
+        var scope = await ProjectAcademicScopeReader.ReadAsync(db, projectId, ct);
+        if (scope.LeadDepartmentId is long leadDeptId)
+            return actor.DepartmentId.Value == leadDeptId;
+
+        return await db.ProjectMajors.AsNoTracking().AnyAsync(m =>
+            m.ProjectId == projectId && m.Major.IsActive
+            && m.Major.DepartmentId == actor.DepartmentId.Value
+            && m.Major.Department.OrganizationId == m.Project.Team.AcademicSemester.OrganizationId, ct);
+    }
 
     public async Task<bool> CanReadAsync(long projectId, long actorId, CancellationToken ct)
     {
         if (await CanManageAsync(projectId, actorId, ct)) return true;
-        return await db.Users.AnyAsync(u => u.Id == actorId && u.Status == "ACTIVE" && u.Department != null
-            && u.Department.IsActive && u.Department.Organization.IsActive
-            && db.Projects.Any(p => p.Id == projectId && p.Team.AcademicSemester.OrganizationId == u.Department.OrganizationId
+        return await db.Users.AnyAsync(u => u.Id == actorId && u.Status == "ACTIVE" &&
+            (u.UserRoleUsers.Any(r => r.Role.Code == "ADMIN") ||
+             (u.Department != null && u.Department.IsActive && u.Department.Organization.IsActive &&
+              ((u.UserRoleUsers.Any(r => r.Role.Code == "DEPARTMENT_STAFF")
+                && db.ProjectMajors.Any(m => m.ProjectId == projectId && m.Major.IsActive
+                    && m.Major.DepartmentId == u.DepartmentId
+                    && m.Major.Department.OrganizationId == m.Project.Team.AcademicSemester.OrganizationId))
+              || db.Projects.Any(p => p.Id == projectId && p.Team.AcademicSemester.OrganizationId == u.Department.OrganizationId
                 && ((u.UserRoleUsers.Any(r => r.Role.Code == "STUDENT") && p.Team.TeamMembers.Any(m => m.UserId == actorId && m.LeftAt == null))
                     || (u.UserRoleUsers.Any(r => r.Role.Code == "LECTURER")
                         && p.ProjectMajors.Any(m => m.Major.DepartmentId == u.DepartmentId && m.Major.IsActive)
@@ -37,7 +60,7 @@ internal sealed class FinalSubmissionRepository(AipmsDbContext db) : IFinalSubmi
                                 && a.DepartmentId == u.DepartmentId && a.Status == "ACTIVE"
                                 && a.Scope != "UNKNOWN"
                                 && (a.EvaluationType != "SUPERVISOR" || db.SupervisorAssignments.Any(s => s.ProjectId == projectId
-                                    && s.IsPrimary && (s.EndedAt == null || p.Status == "ARCHIVED") && s.SupervisorProfile.UserId == actorId))))))), ct);
+                                    && s.IsPrimary && (s.EndedAt == null || p.Status == "ARCHIVED") && s.SupervisorProfile.UserId == actorId)))))))))), ct);
     }
 
     public async Task<FinalReadScope> GetReadScopeAsync(long projectId, long actorId, CancellationToken ct)
@@ -253,5 +276,47 @@ internal sealed class FinalSubmissionRepository(AipmsDbContext db) : IFinalSubmi
         await AIPMS.Infrastructure.Services.Projects.PolicyVersions.CaptureAsync(db, input.ProjectPeriodId,
             "FINAL_SUBMISSION", row.Id, input.SubmittedAt, ct);
         return Map(row);
+    }
+
+    public async Task NotifyRequirementsPublishedAsync(
+        long projectId,
+        long actorId,
+        string? createdTitle,
+        int requiredCount,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var project = await db.Projects.AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => new { p.Code, p.Title, p.TeamId })
+            .SingleOrDefaultAsync(ct);
+        if (project is null) return;
+
+        var studentIds = await db.TeamMembers.AsNoTracking()
+            .Where(m => m.TeamId == project.TeamId && m.LeftAt == null)
+            .Select(m => m.UserId)
+            .Distinct()
+            .ToArrayAsync(ct);
+        if (studentIds.Length == 0) return;
+
+        var title = string.IsNullOrWhiteSpace(createdTitle)
+            ? $"Khoa chủ trì đã cập nhật hạng mục bàn giao cuối kỳ - {project.Code}"
+            : $"Khoa chủ trì thêm hạng mục cuối kỳ \"{createdTitle}\" - {project.Code}";
+        var content = string.IsNullOrWhiteSpace(createdTitle)
+            ? $"Khoa chủ trì vừa cập nhật danh sách {requiredCount} hạng mục bắt buộc bàn giao cuối kỳ cho đồ án {project.Code} - {project.Title}. Sinh viên vào mục Bàn giao cuối EduNext để tải tệp và gửi GVHD chính / Mentor xác nhận."
+            : $"Khoa chủ trì vừa tạo hạng mục bắt buộc \"{createdTitle}\" (tổng {requiredCount} hạng mục cuối kỳ) cho đồ án {project.Code} - {project.Title}. Sinh viên vào mục Bàn giao cuối EduNext để nộp bài.";
+
+        await V4WorkflowNotificationHelper.EmitAsync(
+            db,
+            actorId,
+            "FINAL_REQUIREMENTS_PUBLISHED",
+            title.Length > 200 ? title[..200] : title,
+            content,
+            "PROJECT",
+            projectId,
+            studentIds,
+            now,
+            true,
+            ct);
     }
 }

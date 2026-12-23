@@ -647,7 +647,7 @@ internal sealed partial class ProjectChecklistService
                 ("Nhóm thực hiện", NotificationDetailFormatter.FormatTeam(project.Team.Code, project.Team.Name)),
                 ("Người gửi yêu cầu", reqActorName),
                 ("Thời điểm gửi", $"{NotificationDetailFormatter.FormatVnDateTime(now)} (Việt Nam, UTC+7)"),
-                ("Trạng thái hồ sơ", activeMentors.Count > 0 ? "Chờ Mentor MKT kiểm tra phần chuyên môn" : "Chờ GVHD Chính Xác nhận phiên bản cuối")
+                ("Trạng thái hồ sơ", activeMentors.Count > 0 ? "Chờ Cố vấn chuyên ngành kiểm tra phần chuyên môn" : "Chờ GVHD Chính Xác nhận phiên bản cuối")
             ]);
         await V4WorkflowNotificationHelper.EmitAsync(
             db, ActorId, "FINAL_LOCK_REQUESTED",

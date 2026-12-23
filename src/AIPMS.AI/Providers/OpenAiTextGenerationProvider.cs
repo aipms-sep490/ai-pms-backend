@@ -133,7 +133,6 @@ public sealed class OpenAiTextGenerationProvider(
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
             model = options.OpenAi.Model,
-            temperature = 0.1,
             stream = true,
             max_tokens = ResolveMaxTokens(systemPrompt),
             system = BuildAnthropicSystemPrompt(systemPrompt),
@@ -210,7 +209,6 @@ public sealed class OpenAiTextGenerationProvider(
         request.Content = new StringContent(JsonSerializer.Serialize(new
         {
             model = options.OpenAi.Model,
-            temperature = 0.1,
             max_tokens = ResolveMaxTokens(systemPrompt),
             system = BuildAnthropicSystemPrompt(systemPrompt),
             messages = new object[] { new { role = "user", content = userContent } }

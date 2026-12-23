@@ -240,6 +240,8 @@ internal static class AssistantMeetingDraftParser
             details.Add($"Liên kết họp: {meeting.OnlineUrl}");
         if (meeting.InviteAll)
             details.Add("Thành phần mời: Chọn sẵn tất cả thành viên và giảng viên được phép mời của đồ án.");
+        else if (meeting.InviteeNames is { Count: > 0 })
+            details.Add($"Thành phần mời: Chọn sẵn {string.Join(", ", meeting.InviteeNames)}.");
 
         var description = cleaned.Length > 0
             ? (details.Count > 0
@@ -281,6 +283,8 @@ internal static class AssistantMeetingDraftParser
         var location = existing?.Location;
         var onlineUrl = existing?.OnlineUrl;
         var inviteAll = existing?.InviteAll ?? false;
+        var inviteeNames = existing?.InviteeNames;
+        var inviteeUserIds = existing?.InviteeUserIds;
 
         var trimmed = StripLeadingMeetingCommand(query);
         if (trimmed.Length > 0)
@@ -350,7 +354,137 @@ internal static class AssistantMeetingDraftParser
         if (startAt is null || (endAt.HasValue && endAt.Value < startAt.Value))
             endAt = null;
 
-        return new AssistantMeetingDraftDto(startAt, endAt, mode, channel, location, onlineUrl, inviteAll);
+        return new AssistantMeetingDraftDto(startAt, endAt, mode, channel, location, onlineUrl, inviteAll, inviteeUserIds, inviteeNames);
+    }
+
+    internal sealed record MeetingCandidateInfo(
+        long UserId,
+        string FullName,
+        string RoleGroup,
+        string? MajorCode,
+        string? MajorName,
+        string? DeptCode);
+
+    public static AssistantMeetingDraftDto ResolveInvitees(
+        AssistantMeetingDraftDto meeting,
+        string query,
+        IReadOnlyList<MeetingCandidateInfo> candidates)
+    {
+        if (meeting.InviteAll || candidates.Count == 0)
+            return meeting;
+
+        var matched = new List<MeetingCandidateInfo>();
+        var seen = new HashSet<long>();
+        void Add(MeetingCandidateInfo c)
+        {
+            if (seen.Add(c.UserId)) matched.Add(c);
+        }
+
+        // 1. Match explicit inviteeNames proposed by AI.
+        if (meeting.InviteeNames is { Count: > 0 })
+        {
+            foreach (var rawName in meeting.InviteeNames)
+            {
+                var foldedName = FoldVietnamese(rawName.Trim().ToLowerInvariant());
+                if (foldedName.Length < 2) continue;
+                foreach (var c in candidates)
+                {
+                    var foldedFull = FoldVietnamese(c.FullName.Trim().ToLowerInvariant());
+                    if (foldedFull == foldedName || foldedFull.Contains(foldedName, StringComparison.Ordinal) || foldedName.Contains(foldedFull, StringComparison.Ordinal))
+                        Add(c);
+                }
+            }
+        }
+
+        // 2. Match explicit names or major/role group filters from the user's Vietnamese/English query.
+        var trimmed = StripLeadingMeetingCommand(query);
+        if (trimmed.Length > 0)
+        {
+            var foldedQuery = FoldVietnamese(trimmed.ToLowerInvariant());
+
+            // 2a. Direct candidate full-name or last-2-word name match in query.
+            foreach (var c in candidates)
+            {
+                var foldedFull = FoldVietnamese(c.FullName.Trim().ToLowerInvariant());
+                if (foldedFull.Length >= 3 && foldedQuery.Contains(foldedFull, StringComparison.Ordinal))
+                {
+                    Add(c);
+                    continue;
+                }
+                var words = foldedFull.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length >= 2)
+                {
+                    var shortName = $"{words[^2]} {words[^1]}";
+                    if (shortName.Length >= 5 && Regex.IsMatch(foldedQuery, $@"\b{Regex.Escape(shortName)}\b", RegexOptions.CultureInvariant))
+                        Add(c);
+                }
+            }
+
+            // 2b. Role + Major filter intent (e.g. "chỉ mời sinh viên IT", "mời nhóm MKT", "mời GVHD và Mentor").
+            var wantsIt = Regex.IsMatch(foldedQuery, @"\b(it|se|cntt|cong nghe thong tin|ky thuat phan mem|phan mem|software|dev|lap trinh|backend|frontend)\b", RegexOptions.CultureInvariant);
+            var wantsMkt = Regex.IsMatch(foldedQuery, @"\b(mkt|marketing|digital|truyen thong|kinh doanh)\b", RegexOptions.CultureInvariant);
+
+            var wantsStudent = Regex.IsMatch(foldedQuery, @"\b(sinh vien|sv|thanh vien|member|nhom|team|ban)\b", RegexOptions.CultureInvariant);
+            var wantsSupervisor = Regex.IsMatch(foldedQuery, @"\b(gvhd|giang vien huong dan|giang vien|gv|supervisor|thay|co)\b", RegexOptions.CultureInvariant);
+            var wantsMentor = Regex.IsMatch(foldedQuery, @"\b(mentor|co van)\b", RegexOptions.CultureInvariant);
+            var wantsReviewer = Regex.IsMatch(foldedQuery, @"\b(reviewer|tham dinh|phan bien)\b", RegexOptions.CultureInvariant);
+            var hasExplicitRole = wantsStudent || wantsSupervisor || wantsMentor || wantsReviewer;
+            var hasExplicitMajor = wantsIt || wantsMkt;
+
+            static bool IsItCandidate(MeetingCandidateInfo c)
+            {
+                var blob = FoldVietnamese($"{c.MajorCode} {c.MajorName} {c.DeptCode}".ToLowerInvariant());
+                return Regex.IsMatch(blob, @"\b(it|se|is|ai|ia|cs|cntt|software|cong nghe thong tin|ky thuat phan mem)\b", RegexOptions.CultureInvariant);
+            }
+
+            static bool IsMktCandidate(MeetingCandidateInfo c)
+            {
+                var blob = FoldVietnamese($"{c.MajorCode} {c.MajorName} {c.DeptCode}".ToLowerInvariant());
+                return Regex.IsMatch(blob, @"\b(mkt|mc|dm|ib|marketing|digital|truyen thong|kinh doanh)\b", RegexOptions.CultureInvariant);
+            }
+
+            bool MatchesRole(MeetingCandidateInfo c) =>
+                (wantsStudent && c.RoleGroup == "STUDENT")
+                || (wantsSupervisor && c.RoleGroup is "SUPERVISOR" or "MENTOR")
+                || (wantsMentor && c.RoleGroup == "MENTOR")
+                || (wantsReviewer && c.RoleGroup == "REVIEWER");
+
+            bool MatchesMajor(MeetingCandidateInfo c) =>
+                (wantsIt && IsItCandidate(c)) || (wantsMkt && IsMktCandidate(c));
+
+            if (hasExplicitMajor && hasExplicitRole)
+            {
+                foreach (var c in candidates.Where(c => MatchesRole(c) && MatchesMajor(c)))
+                    Add(c);
+            }
+            else if (hasExplicitMajor)
+            {
+                // When user says "mời bên IT" / "họp IT" without specifying role, include matching students (and supervisors if none).
+                var majorStudents = candidates.Where(c => c.RoleGroup == "STUDENT" && MatchesMajor(c)).ToArray();
+                if (majorStudents.Length > 0)
+                {
+                    foreach (var c in majorStudents) Add(c);
+                }
+                else
+                {
+                    foreach (var c in candidates.Where(MatchesMajor)) Add(c);
+                }
+            }
+            else if (hasExplicitRole && matched.Count == 0)
+            {
+                foreach (var c in candidates.Where(MatchesRole))
+                    Add(c);
+            }
+        }
+
+        if (matched.Count == 0)
+            return meeting;
+
+        return meeting with
+        {
+            InviteeUserIds = matched.Select(c => c.UserId).ToArray(),
+            InviteeNames = matched.Select(c => c.FullName).ToArray()
+        };
     }
 
     private static string DeriveLocalMeetingTitle(string cleanedQuery)
@@ -433,9 +567,24 @@ internal static class AssistantMeetingDraftParser
         if (mode is "REMOTE" or "HYBRID" && channel == "NONE") channel = null;
         var url = Text("onlineUrl", 2048);
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0) url = null;
+        IReadOnlyList<string>? inviteeNames = null;
+        if (meeting.TryGetProperty("inviteeNames", out var namesProp) && namesProp.ValueKind == JsonValueKind.Array)
+        {
+            var parsedNames = namesProp.EnumerateArray()
+                .Where(x => x.ValueKind == JsonValueKind.String)
+                .Select(x => x.GetString()?.Trim())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(30)
+                .ToArray();
+            if (parsedNames.Length > 0) inviteeNames = parsedNames;
+        }
         return new(start, end, mode, channel, mode == "REMOTE" ? null : Text("location"),
             channel == "EXTERNAL_LINK" ? url : null,
-            meeting.TryGetProperty("inviteAll", out var all) && all.ValueKind == JsonValueKind.True);
+            meeting.TryGetProperty("inviteAll", out var all) && all.ValueKind == JsonValueKind.True,
+            null,
+            inviteeNames);
     }
 
     private static (DateTimeOffset? StartAt, DateTimeOffset? EndAt) TryExtractDateTimeRange(string lower, string folded, DateTimeOffset localNow)

@@ -89,8 +89,12 @@ internal sealed class AiFeatureGateFilter(
                 WorkflowErrorCodes.AiFeatureDisabled);
         }
 
-        // Only consume 1 quota unit per HTTP request even if both class-level and method-level attributes are present.
-        if (opts.DailyQuotaPerUser > 0 && !context.HttpContext.Items.ContainsKey(QuotaConsumedItemKey))
+        // Only consume 1 quota unit per AI-generation POST request (skip read/polling GETs,
+        // metadata PATCH/DELETE, and plain caption persistence /video/ai/transcript which makes no LLM call).
+        var req = context.HttpContext.Request;
+        var consumesQuota = HttpMethods.IsPost(req.Method)
+            && !(req.Path.Value?.EndsWith("/video/ai/transcript", StringComparison.OrdinalIgnoreCase) ?? false);
+        if (consumesQuota && opts.DailyQuotaPerUser > 0 && !context.HttpContext.Items.ContainsKey(QuotaConsumedItemKey))
         {
             context.HttpContext.Items[QuotaConsumedItemKey] = true;
             var actorKey = ResolveActorKey(context.HttpContext);
