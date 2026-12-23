@@ -258,8 +258,9 @@ public sealed partial class V52CouncilProposalService
         };
         target.Projects.Add(newEntry);
 
-        RecalculateCouncilSlots(source, minutes);
-        RecalculateCouncilSlots(target, minutes);
+        var slotBuffer = Math.Max(0, plan.RoomSwitchBufferMinutes);
+        RecalculateCouncilSlots(source, minutes, slotBuffer);
+        RecalculateCouncilSlots(target, minutes, slotBuffer);
 
         source.Status = "DRAFT";
         source.UpdatedAt = now;
@@ -436,7 +437,8 @@ public sealed partial class V52CouncilProposalService
         for (var i = 0; i < suppliedIds.Length; i++)
             map[suppliedIds[i]].SlotOrder = i + 1;
 
-        RecalculateCouncilSlots(proposal, minutes);
+        var slotBuffer = plan is not null ? Math.Max(0, plan.RoomSwitchBufferMinutes) : 15;
+        RecalculateCouncilSlots(proposal, minutes, slotBuffer);
         proposal.Status = "DRAFT";
         proposal.UpdatedAt = Now;
         proposal.ConcurrencyToken = Guid.NewGuid();
@@ -478,7 +480,7 @@ public sealed partial class V52CouncilProposalService
         return (await MapProposalsAsync([proposal], ct))[0];
     }
 
-    private static void RecalculateCouncilSlots(DefenseCouncilProposal proposal, int minutesPerProject)
+    private static void RecalculateCouncilSlots(DefenseCouncilProposal proposal, int minutesPerProject, int bufferMinutes)
     {
         var ordered = proposal.Projects.OrderBy(p => p.SlotOrder).ThenBy(p => p.Id).ToList();
         for (var i = 0; i < ordered.Count; i++)
@@ -486,8 +488,11 @@ public sealed partial class V52CouncilProposalService
 
         if (!proposal.ScheduledStartAt.HasValue) return;
         var cursor = proposal.ScheduledStartAt.Value;
-        foreach (var pr in ordered)
+        for (var i = 0; i < ordered.Count; i++)
         {
+            var pr = ordered[i];
+            if (i > 0 && bufferMinutes > 0)
+                cursor = cursor.AddMinutes(bufferMinutes);
             pr.SlotStartAt = cursor;
             pr.SlotEndAt = cursor.AddMinutes(minutesPerProject);
             cursor = pr.SlotEndAt.Value;

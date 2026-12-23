@@ -468,7 +468,7 @@ public sealed partial class V52CouncilProposalService
 
                     var slotStart = pr.SlotStartAt ?? cursor;
                     var slotEnd = pr.SlotEndAt ?? slotStart.AddMinutes(minutesPerProject);
-                    cursor = slotEnd;
+                    cursor = slotEnd.AddMinutes(bufferMinutes);
 
                     if (slotStart < pStart || slotEnd > pEnd)
                     {
