@@ -196,7 +196,7 @@ public sealed partial class V52CouncilProposalService
                 if (plan.DefenseRound == "SECOND_DEFENSE" && existing.Members.Count != targetMemberCount) continue;
                 if (!CanProjectFitCouncilPanel(cand, existing.Members)) continue;
 
-                var slotStart = existing.EndUtc;
+                var slotStart = existing.Projects.Count > 0 ? existing.EndUtc.AddMinutes(bufferMinutes) : existing.EndUtc;
                 var slotEnd = slotStart.AddMinutes(minutesPerProject);
                 if (!IsInsideWorkingWindows(slotStart, slotEnd, windows)) continue;
                 if (!IsProjectDateValidForRound(plan.DefenseRound, cand, slotStart)) continue;
@@ -212,7 +212,7 @@ public sealed partial class V52CouncilProposalService
                 var avgLoad = existing.Members.Average(m => lecturerLoad.GetValueOrDefault(m.LecturerUserId));
                 var score = 100.0 - avgLoad * 3.0 - existing.Projects.Count * 1.5;
                 options.Add((true, existing, existing.Room, slotStart, slotEnd, existing.Members.ToList(), score,
-                    $"Ghép nối tiếp vào {existing.CouncilCode} ({existing.Room.Code}, {FormatVn(slotStart)}–{FormatVn(slotEnd)} UTC+7), không trùng D17/lịch."));
+                    $"Ghép nối tiếp vào {existing.CouncilCode} ({existing.Room.Code}, {FormatVn(slotStart)}–{FormatVn(slotEnd)} UTC+7, đệm {bufferMinutes}p), không trùng D17/lịch."));
             }
 
             // 2. Try creating a new council only until we have up to 3 total ranked options
