@@ -43,7 +43,10 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<OnnxMultilingualEmbeddingProvider>>());
         });
         services.TryAddScoped<IAiContextRetriever, AiContextRetriever>();
-        services.AddHttpClient<OpenAiTextGenerationProvider>();
+        services.AddHttpClient<OpenAiTextGenerationProvider>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(130);
+        });
         services.AddScoped<IAiTextGenerationProvider>(sp =>
         {
             var options = sp.GetRequiredService<IOptions<AiAssistantOptions>>().Value;
