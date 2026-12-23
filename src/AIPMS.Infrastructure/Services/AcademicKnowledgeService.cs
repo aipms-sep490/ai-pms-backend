@@ -349,8 +349,9 @@ internal sealed partial class AcademicKnowledgeService(
                 "For WEEKLY_REPORT description is the summary; add draft.report:{periodStart,periodEnd,completedWork,inProgressWork,blockers,risks,nextActions,plannedWork}. Period dates use yyyy-MM-dd only when user specifies the week/dates. " +
                 "For MEETING_MINUTES description is the full editable minutes. Never infer attendance, unprovided decisions, approvals or completed work. Mark missing facts [Cần bổ sung]. The user selects the actual meeting on the form. " +
                 "For WORK_PLAN add draft.tasks containing up to 8 objects {kind:TASK,title,description,task:{startAt,dueAt,priority,milestoneTitle,assigneeNames,primaryMajorName,supportingMajorNames,storyPoints,taskCategory,disciplineSubStatus,handoffFlag,labels,acceptanceCriteria}}. Do not assign invented people or dates to proposed tasks. User reviews and saves each task separately. " +
-                "For MEETING also add draft.meeting:{startAt,endAt,meetingDeliveryMode,videoChannel,location,onlineUrl,inviteAll}. " +
+                "For MEETING also add draft.meeting:{startAt,endAt,meetingDeliveryMode,videoChannel,location,onlineUrl,inviteAll,inviteeNames}. " +
                 "Use only details supplied by the user; leave unknown fields null and inviteAll false unless the user explicitly asks to invite everyone. " +
+                "When the user invites specific people, roles or majors (e.g. 'chỉ mời sinh viên IT', 'mời nhóm MKT', 'mời GVHD', or specific names), set inviteAll=false and populate inviteeNames with matching exact fullName values from projectOverview.overview.members (if available). " +
                 "Resolve relative dates (e.g. tomorrow) using currentTime in Vietnam; dates must be ISO8601 with explicit +07:00 offset. Do not invent an end time. " +
                 "meetingDeliveryMode is ONSITE, REMOTE or HYBRID. Online/onl means REMOTE; for online without a specified external platform/link propose IN_APP_VIDEO and clearly say this is the editable default. " +
                 "videoChannel is NONE for onsite, IN_APP_VIDEO for AI-PMS video, EXTERNAL_LINK for a user-specified external platform/link. Never invent a meeting URL. " +
@@ -414,7 +415,7 @@ internal sealed partial class AcademicKnowledgeService(
                         if (expectedDraftKind == "MEETING")
                         {
                             activeSystem += " MANDATORY MEETING DRAFT SCHEMA: You MUST include `draft` with a non-null nested `meeting` object: " +
-                                "{\"draft\":{\"kind\":\"MEETING\",\"title\":\"...\",\"description\":\"...\",\"meeting\":{\"startAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"endAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"meetingDeliveryMode\":\"ONSITE|REMOTE|HYBRID or null\",\"videoChannel\":\"NONE|IN_APP_VIDEO|EXTERNAL_LINK or null\",\"location\":\"... or null\",\"onlineUrl\":\"https://... or null\",\"inviteAll\":true|false}}}. " +
+                                "{\"draft\":{\"kind\":\"MEETING\",\"title\":\"...\",\"description\":\"...\",\"meeting\":{\"startAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"endAt\":\"yyyy-MM-ddTHH:mm:00+07:00 or null\",\"meetingDeliveryMode\":\"ONSITE|REMOTE|HYBRID or null\",\"videoChannel\":\"NONE|IN_APP_VIDEO|EXTERNAL_LINK or null\",\"location\":\"... or null\",\"onlineUrl\":\"https://... or null\",\"inviteAll\":true|false,\"inviteeNames\":[\"Exact FullName if inviting specific people/majors/roles, else []\"]}}}. " +
                                 "Resolve relative Vietnam dates/times using `currentTime` (+07:00). Never omit `draft.meeting` and never flatten its fields onto `draft`. " +
                                 "Set `answerType` to \"GENERAL\" and `insufficientEvidence` to false unless citing explicit PROJECT-n facts; concisely summarize the drafted meeting details in Vietnamese and remind the user to review and save on the meeting form (never claim the meeting is already created or invitations already sent).";
                         }
@@ -671,6 +672,11 @@ internal sealed partial class AcademicKnowledgeService(
         if (draft?.TopicBatchSetup is not null)
         {
             draft = await EnrichTopicBatchWithSimilarityAsync(draft, actor.DepartmentId, ct);
+        }
+        if (draft?.Kind == "MEETING" && draft.Meeting is not null && request.ProjectId.HasValue)
+        {
+            var resolvedMeeting = await ResolveMeetingInviteesAsync(request.ProjectId.Value, draft.Meeting, query, ct);
+            draft = draft with { Meeting = resolvedMeeting };
         }
         // Retrieved project context is not a relevant answer by itself. Only a
         // validated model citation or the explicit progress tool may expose it.
@@ -1175,6 +1181,87 @@ internal sealed partial class AcademicKnowledgeService(
         }
 
         return (labels, projectMajors, isInterdisciplinary, projectMembers);
+    }
+
+    private async Task<AssistantMeetingDraftDto> ResolveMeetingInviteesAsync(
+        long projectId,
+        AssistantMeetingDraftDto meeting,
+        string query,
+        CancellationToken ct)
+    {
+        if (meeting.InviteAll) return meeting;
+        try
+        {
+            var teamId = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => (long?)p.TeamId)
+                .SingleOrDefaultAsync(ct);
+
+            var candidates = new List<AssistantMeetingDraftParser.MeetingCandidateInfo>();
+            if (teamId.HasValue)
+            {
+                var members = await db.TeamMembers.AsNoTracking()
+                    .Where(m => m.TeamId == teamId.Value && m.LeftAt == null)
+                    .Select(m => new
+                    {
+                        m.UserId,
+                        m.User.FullName,
+                        MajorCode = m.User.Major == null ? null : m.User.Major.Code,
+                        MajorName = m.User.Major == null ? null : m.User.Major.Name,
+                        DeptCode = m.User.Department == null ? null : m.User.Department.Code
+                    })
+                    .ToArrayAsync(ct);
+                foreach (var m in members)
+                {
+                    if (!string.IsNullOrWhiteSpace(m.FullName))
+                        candidates.Add(new(m.UserId, m.FullName, "STUDENT", m.MajorCode, m.MajorName, m.DeptCode));
+                }
+            }
+
+            var supervisors = await db.SupervisorAssignments.AsNoTracking()
+                .Where(a => a.ProjectId == projectId && a.EndedAt == null)
+                .Select(a => new
+                {
+                    a.SupervisorProfile.UserId,
+                    a.SupervisorProfile.User.FullName,
+                    a.IsPrimary,
+                    a.AssignmentType,
+                    DeptCode = a.SupervisorProfile.User.Department == null ? null : a.SupervisorProfile.User.Department.Code
+                })
+                .ToArrayAsync(ct);
+            foreach (var s in supervisors)
+            {
+                if (string.IsNullOrWhiteSpace(s.FullName)) continue;
+                var roleGroup = !s.IsPrimary && !string.Equals(s.AssignmentType, "PRIMARY", StringComparison.OrdinalIgnoreCase)
+                    ? "MENTOR"
+                    : "SUPERVISOR";
+                candidates.Add(new(s.UserId, s.FullName, roleGroup, null, null, s.DeptCode));
+            }
+
+            var reviewers = await db.GateReviewerAssignments.AsNoTracking()
+                .Where(r => r.GateInstance.ProjectId == projectId && r.Status != "REVOKED")
+                .Join(db.Users.AsNoTracking().Where(u => u.Status == "ACTIVE"),
+                    r => r.ReviewerId, u => u.Id,
+                    (r, u) => new
+                    {
+                        u.Id,
+                        u.FullName,
+                        DeptCode = u.Department == null ? null : u.Department.Code
+                    })
+                .ToArrayAsync(ct);
+            foreach (var r in reviewers)
+            {
+                if (!string.IsNullOrWhiteSpace(r.FullName))
+                    candidates.Add(new(r.Id, r.FullName, "REVIEWER", null, null, r.DeptCode));
+            }
+
+            return AssistantMeetingDraftParser.ResolveInvitees(meeting, query, candidates);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Failed to resolve selective meeting invitees for project {ProjectId}.", projectId);
+            return meeting;
+        }
     }
 
     private static IReadOnlyList<SetupMemberInfo> ResolveSetupMembers(

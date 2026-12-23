@@ -29,7 +29,9 @@ public sealed record AssistantConversationDto(long Id, string Title, long? Proje
 public sealed record AssistantTurnDto(long Id, string Query, DateTime SentAt, AcademicAssistantResponseDto Response);
 public sealed record AssistantConversationDetailDto(AssistantConversationDto Conversation, IReadOnlyList<AssistantTurnDto> Turns, bool HasMore);
 public sealed record AssistantMeetingDraftDto(DateTimeOffset? StartAt, DateTimeOffset? EndAt,
-    string? MeetingDeliveryMode, string? VideoChannel, string? Location, string? OnlineUrl, bool InviteAll);
+    string? MeetingDeliveryMode, string? VideoChannel, string? Location, string? OnlineUrl, bool InviteAll,
+    IReadOnlyList<long>? InviteeUserIds = null,
+    IReadOnlyList<string>? InviteeNames = null);
 public sealed record AssistantTaskDraftDto(
     DateTimeOffset? DueAt,
     string? Priority,
